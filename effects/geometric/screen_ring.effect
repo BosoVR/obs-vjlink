@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Screen Ring
  * Monochrome harsh-contrast logo tunnel with repeated glyph rings,
  * barcode columns, scanlines, smoke noise, and optional tearing.
@@ -544,7 +544,7 @@ float4 PSHaloTextLogoTunnelMesh(VertMeshOut vert_in) : TARGET
         : 0.0;
     float3 n = normalize(vert_in.normal);
     float shade = 0.30 + saturate(dot(n, normalize(float3(-0.25, 0.45, -0.86)))) * 0.55;
-    shade += pow(1.0 - saturate(abs(n.z)), 1.5) * 0.35;
+    shade += pow(saturate(1.0 - saturate(abs(n.z))), 1.5) * 0.35;
 
     float mask = 0.0;
     if (mesh_kind < 1.5) {
@@ -701,28 +701,81 @@ float4 PSHaloTextLogoTunnel(VertInOut vert_in) : TARGET
     float3 logo_rd = rd;
     logo_ro = rotZ3(rotY3(rotX3(logo_ro, -rx), -ry), -rz);
     logo_rd = rotZ3(rotY3(rotX3(logo_rd, -rx), -ry), -rz);
-    float box_t = boxIntersect(logo_ro, logo_rd,
-                               float3(ls * 0.58, ls * 0.44,
-                                      0.20 + hit * beat_pulse * 0.08));
+
+    /* Extruded-logo slab: manual AABB so we get entry AND exit. */
+    float3 bext = float3(ls * 0.58, ls * 0.44,
+                         0.20 + hit * beat_pulse * 0.08);
+    float3 inv_r = 1.0 / max(abs(logo_rd), float3(1e-4, 1e-4, 1e-4)) *
+                   sign(logo_rd);
+    float3 ta_s = (-bext - logo_ro) * inv_r;
+    float3 tb_s = ( bext - logo_ro) * inv_r;
+    float3 tn_s = min(ta_s, tb_s);
+    float3 tf_s = max(ta_s, tb_s);
+    float bt_near = max(max(tn_s.x, tn_s.y), tn_s.z);
+    float bt_far  = min(min(tf_s.x, tf_s.y), tf_s.z);
+    bool box_ok = (bt_far >= max(bt_near, 0.0)) && (bt_near < best_t);
+
     float logo_mask = 0.0;
     float logo_shade = 0.0;
-    if (box_t > 0.0 && box_t < best_t) {
-        float3 hp = logo_ro + logo_rd * box_t;
-        float2 luv = hp.xy / max(ls, 0.001) + 0.5;
-        float4 l = sampleLogo(center_logo_slot, luv);
-        float lum = dot(l.rgb, float3(0.299, 0.587, 0.114));
-        if (!isFallback(l))
-            logo_mask = smoothstep(0.08, 0.45, max(l.a, lum));
-        float2 lp = luv - 0.5;
-        float fallback_logo = smoothstep(0.46, 0.38, length(lp)) -
-                              smoothstep(0.18, 0.24, length(lp));
-        fallback_logo = max(fallback_logo,
-                            smoothstep(0.06, 0.03, abs(lp.x)) *
-                            smoothstep(0.36, 0.18, abs(lp.y)) * 0.7);
-        logo_mask = max(logo_mask, fallback_logo);
-        float side_depth = saturate(abs(hp.z) / (0.20 + hit * 0.08));
-        float rim = pow(saturate(1.0 - max(abs(lp.x), abs(lp.y)) * 2.0), 0.7);
-        logo_shade = 0.72 + side_depth * 0.28 + rim * 0.20;
+    if (box_ok) {
+        float3 entry = logo_ro + logo_rd * max(bt_near, 0.0);
+        float ddx_e = bext.x - abs(entry.x);
+        float ddy_e = bext.y - abs(entry.y);
+        float ddz_e = bext.z - abs(entry.z);
+        bool frontal = (ddz_e <= ddx_e && ddz_e <= ddy_e);
+
+        /* March the slab: first covered sample = surface, earlier
+         * uncovered travel builds the extrusion wall silhouette. */
+        const int LSTEPS = 12;
+        float t0m = max(bt_near, 0.0);
+        float span_m = max(bt_far - t0m, 0.0);
+        float first_t = -1.0;
+        float2 first_uv = float2(0.5, 0.5);
+        float wall_acc = 0.0;
+
+        for (int si = 0; si < LSTEPS; si++) {
+            float tt = t0m + span_m * ((float)si + 0.5) / (float)LSTEPS;
+            float3 qm = logo_ro + logo_rd * tt;
+            float2 luq = qm.xy / max(ls, 0.001) + 0.5;
+            if (abs(luq.x - 0.5) > 0.55 || abs(luq.y - 0.5) > 0.55)
+                continue;
+
+            float cov = 0.0;
+            float4 lq = sampleLogo(center_logo_slot, saturate(luq));
+            if (!isFallback(lq)) {
+                float lq_lum = dot(lq.rgb, float3(0.299, 0.587, 0.114));
+                cov = smoothstep(0.08, 0.45, max(lq.a, lq_lum));
+            }
+            float2 lpq = luq - 0.5;
+            float fl = smoothstep(0.46, 0.38, length(lpq)) -
+                       smoothstep(0.18, 0.24, length(lpq));
+            fl = max(fl, smoothstep(0.06, 0.03, abs(lpq.x)) *
+                         smoothstep(0.36, 0.18, abs(lpq.y)) * 0.7);
+            cov = max(cov, fl);
+
+            if (cov > 0.02) {
+                wall_acc = max(wall_acc, cov);
+                if (first_t < 0.0) {
+                    first_t = tt;
+                    first_uv = luq;
+                }
+            }
+        }
+
+        if (wall_acc > 0.01) {
+            float2 lp = first_uv - 0.5;
+            float rim = pow(saturate(1.0 - max(abs(lp.x), abs(lp.y)) * 2.0), 0.7);
+            if (frontal && first_t >= 0.0) {
+                /* Front/back face: crisp logo, back slightly dimmer */
+                logo_mask = max(smoothstep(0.05, 0.25, wall_acc), wall_acc);
+                logo_shade = 0.78 + rim * 0.20;
+                if (entry.z < 0.0) logo_shade *= 0.84;
+            } else {
+                /* Extrusion wall: darker glyph-shaped silhouette */
+                logo_mask = wall_acc * 0.92;
+                logo_shade = 0.34 + 0.14 * rim;
+            }
+        }
     }
 
     float depth_text = volumetricTextMask(uv, aspect, glitch_drive + hit);

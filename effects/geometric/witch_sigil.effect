@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Witch Sigil
  * Animated occult sigil: rotating pentagram + outer circle + glyphs.
  * Beat-driven blood drips, palette-aware accent. Dark Hardtechno aesthetic.
@@ -88,7 +88,7 @@ float4 PSWitchSigil(VertInOut vert_in) : TARGET
 
     float bass = bands.x;
     float drive = audio_drive * (0.5 + bass + kick_onset * 0.5);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     float3 accent = palette_witch((int)palette_id);
 

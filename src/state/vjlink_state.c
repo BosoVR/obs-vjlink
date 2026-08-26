@@ -31,6 +31,7 @@ static void set_default_state(void)
 	copy_string(g_state.ui_mode, sizeof(g_state.ui_mode), "basic");
 	copy_string(g_state.ai_mode, sizeof(g_state.ai_mode), "off");
 	g_state.strobe_safety = 1.0;
+	g_state.strobe_rate_limit_hz = 0.0;
 	copy_string(g_state.audio_response_profile,
 	            sizeof(g_state.audio_response_profile), "balanced");
 	g_state.audio_attack_rate = 0.65;
@@ -80,36 +81,52 @@ static void apply_audio_response_to_context(void)
 	                                           0.80, 0.9999);
 }
 
+static void build_legacy_state_path(char *out, size_t out_size)
+{
+	char *anchor;
+
+	out[0] = '\0';
+
+	/* Legacy location: <module data dir>/state/vjlink_state_v2.json.
+	 * Often unwritable (Program Files) - kept only for migration. */
+	anchor = obs_module_file("web-ui/vjlink-control.html");
+	if (!anchor)
+		return;
+
+	char *last_sep = strrchr(anchor, '/');
+	if (!last_sep)
+		last_sep = strrchr(anchor, '\\');
+	if (last_sep)
+		*last_sep = '\0';
+
+	last_sep = strrchr(anchor, '/');
+	if (!last_sep)
+		last_sep = strrchr(anchor, '\\');
+	if (last_sep)
+		*last_sep = '\0';
+
+	snprintf(out, out_size, "%s/state/vjlink_state_v2.json", anchor);
+	bfree(anchor);
+}
+
 static void build_state_path(void)
 {
+	char *path;
+
 	if (g_state_path[0])
 		return;
 
-	char *anchor = obs_module_file("web-ui/vjlink-control.html");
-	if (anchor) {
-		char *last_sep = strrchr(anchor, '/');
-		if (!last_sep)
-			last_sep = strrchr(anchor, '\\');
-		if (last_sep)
-			*last_sep = '\0';
-
-		last_sep = strrchr(anchor, '/');
-		if (!last_sep)
-			last_sep = strrchr(anchor, '\\');
-		if (last_sep)
-			*last_sep = '\0';
-
-		snprintf(g_state_path, sizeof(g_state_path),
-		         "%s/state/vjlink_state_v2.json", anchor);
-		bfree(anchor);
-		return;
-	}
-
-	char *path = obs_module_config_path("state/vjlink_state_v2.json");
+	/* Prefer the per-user plugin config directory (%APPDATA%/obs-studio/
+	 * plugin_config/obs-vjlink) - always writable, unlike the plugin
+	 * data directory inside the OBS install. */
+	path = obs_module_config_path("state/vjlink_state_v2.json");
 	if (path) {
 		copy_string(g_state_path, sizeof(g_state_path), path);
 		bfree(path);
+		return;
 	}
+
+	build_legacy_state_path(g_state_path, sizeof(g_state_path));
 }
 
 static bool ensure_state_dir(void)
@@ -219,6 +236,7 @@ static cJSON *state_to_json(void)
 	cJSON_AddStringToObject(root, "ui_mode", g_state.ui_mode);
 	cJSON_AddStringToObject(root, "ai_mode", g_state.ai_mode);
 	cJSON_AddNumberToObject(root, "strobe_safety", g_state.strobe_safety);
+	cJSON_AddNumberToObject(root, "strobe_rate_limit", g_state.strobe_rate_limit_hz);
 	cJSON_AddStringToObject(root, "state_path", g_state_path);
 
 	cJSON *audio_response = cJSON_AddObjectToObject(root, "audio_response");
@@ -363,6 +381,10 @@ static void parse_state(cJSON *root)
 	item = cJSON_GetObjectItem(root, "strobe_safety");
 	if (cJSON_IsNumber(item))
 		g_state.strobe_safety = item->valuedouble;
+
+	item = cJSON_GetObjectItem(root, "strobe_rate_limit");
+	if (cJSON_IsNumber(item))
+		g_state.strobe_rate_limit_hz = clamp_double(item->valuedouble, 0.0, 40.0);
 
 	cJSON *audio_response = cJSON_GetObjectItem(root, "audio_response");
 	if (cJSON_IsObject(audio_response)) {
@@ -550,6 +572,13 @@ static void parse_state(cJSON *root)
 	}
 
 	apply_audio_response_to_context();
+
+	/* Push strobe safety values live */
+	{
+		struct vjlink_context *ctx = vjlink_get_context();
+		ctx->strobe_rate_limit_hz =
+			(float)clamp_double(g_state.strobe_rate_limit_hz, 0.0, 40.0);
+	}
 }
 
 bool vjlink_state_init(void)
@@ -577,6 +606,22 @@ bool vjlink_state_load_default(void)
 
 	char *json = os_quick_read_utf8_file(g_state_path);
 	if (!json) {
+		/* Nothing at the config path yet: migrate a legacy state
+		 * file from the plugin data dir if one exists. */
+		char legacy_path[1024];
+		build_legacy_state_path(legacy_path, sizeof(legacy_path));
+
+		if (legacy_path[0] && os_file_exists(legacy_path)) {
+			json = os_quick_read_utf8_file(legacy_path);
+			if (json) {
+				bool ok = vjlink_state_apply_json(json);
+				bfree(json);
+				if (ok)
+					vjlink_state_save_default();
+				return ok;
+			}
+		}
+
 		set_default_state();
 		return vjlink_state_save_default();
 	}
@@ -584,6 +629,59 @@ bool vjlink_state_load_default(void)
 	bool ok = vjlink_state_apply_json(json);
 	bfree(json);
 	return ok;
+}
+
+/*
+ * Atomic file write: writes to <path>.tmp first, rotates the previous
+ * file to <path>.bak, then renames the temp file into place. A crash
+ * mid-save can no longer destroy the previous good state - at worst
+ * the .bak from the last successful save remains.
+ */
+static bool atomic_write_file(const char *path, const char *json)
+{
+	char tmp_path[1100];
+	char bak_path[1100];
+	FILE *file;
+	size_t len;
+	bool ok = false;
+
+	if (!path || !json)
+		return false;
+
+	if (snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >=
+	    (int)sizeof(tmp_path))
+		return false;
+	if (snprintf(bak_path, sizeof(bak_path), "%s.bak", path) >=
+	    (int)sizeof(bak_path))
+		return false;
+
+	file = os_fopen(tmp_path, "wb");
+	if (!file)
+		return false;
+
+	len = strlen(json);
+	ok = fwrite(json, 1, len, file) == len;
+	if (fclose(file) != 0)
+		ok = false;
+
+	if (!ok) {
+		os_unlink(tmp_path);
+		return false;
+	}
+
+	/* Rotate: target -> .bak, tmp -> target */
+	os_unlink(bak_path);
+	if (os_file_exists(path))
+		os_rename(path, bak_path);
+
+	if (os_rename(tmp_path, path) != 0) {
+		/* Roll forward failed: restore the backup */
+		if (os_file_exists(bak_path))
+			os_rename(bak_path, path);
+		return false;
+	}
+
+	return true;
 }
 
 bool vjlink_state_save_default(void)
@@ -600,12 +698,7 @@ bool vjlink_state_save_default(void)
 	if (!vjlink_state_export_json(&json) || !json)
 		return false;
 
-	FILE *file = fopen(g_state_path, "wb");
-	if (file) {
-		size_t len = strlen(json);
-		ok = fwrite(json, 1, len, file) == len;
-		ok = fclose(file) == 0 && ok;
-	}
+	ok = atomic_write_file(g_state_path, json);
 
 	bfree(json);
 	return ok;
@@ -647,8 +740,10 @@ bool vjlink_state_apply_json(const char *json)
 		return false;
 
 	schema = cJSON_GetObjectItem(root, "schema_version");
-	if (!cJSON_IsNumber(schema) ||
-	    schema->valueint != VJLINK_STATE_SCHEMA_VERSION) {
+	if (cJSON_IsNumber(schema) &&
+	    schema->valueint > VJLINK_STATE_SCHEMA_VERSION) {
+		/* Written by a newer plugin version: refuse instead of
+		 * misinterpreting unknown fields. */
 		cJSON_Delete(root);
 		return false;
 	}
@@ -668,23 +763,13 @@ const char *vjlink_state_get_path(void)
 bool vjlink_state_save_profile(const char *name, const char *json)
 {
 	char path[1024];
-	FILE *file;
-	size_t len;
-	bool ok;
 
 	if (!json || !*json)
 		return false;
 	if (!build_profile_path(name, path, sizeof(path)))
 		return false;
 
-	file = fopen(path, "wb");
-	if (!file)
-		return false;
-
-	len = strlen(json);
-	ok = fwrite(json, 1, len, file) == len;
-	ok = fclose(file) == 0 && ok;
-	return ok;
+	return atomic_write_file(path, json);
 }
 
 bool vjlink_state_load_profile(const char *name, char **out_json)

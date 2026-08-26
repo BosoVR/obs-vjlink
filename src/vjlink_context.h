@@ -14,6 +14,7 @@ extern "C" {
 struct vjlink_band_effects;
 struct vjlink_source_triggers;
 struct vjlink_media_layers;
+struct vjlink_bpm_detector;
 
 /* Audio texture dimensions */
 #define VJLINK_AUDIO_TEX_WIDTH  512
@@ -121,6 +122,10 @@ struct vjlink_context {
     struct vjlink_source_triggers *active_source_triggers;
     struct vjlink_media_layers    *active_media_layers;
 
+    /* Active BPM detector (set by the audio analyzer filter) so
+     * TapBPM can relock detection tempo/phase. May be NULL. */
+    struct vjlink_bpm_detector    *active_bpm_detector;
+
     /* WebSocket -> Compositor effect override */
     char             pending_effect[64];
     volatile bool    effect_pending;
@@ -165,6 +170,7 @@ struct vjlink_context {
     float            macro_speed;           /* 0..1 — Performance macro: speed multiplier */
     float            macro_color;           /* 0..1 — Performance macro: hue/saturation shift */
     float            strobe_safety_max;     /* 0..1 — Max strobe brightness, 1.0 = no limit */
+    float            strobe_rate_limit_hz;  /* 0 = OFF. >0 caps flash_rate/strobe_rate params */
 
     float            pad_trigger;           /* 0..1 momentary pad signal for shader overlays */
     float            pad_velocity;          /* 0..1 pad pressure/velocity */
@@ -214,6 +220,11 @@ float *vjlink_audio_buffer_read(void);
 
 /* Accumulate elapsed time (call from video_tick with delta seconds) */
 void vjlink_tick_time(float seconds);
+
+/* Strobe safety helper: clamps known rate params (flash_rate,
+ * strobe_rate) to strobe_rate_limit_hz when a limit is active.
+ * Returns the possibly clamped value. */
+float vjlink_strobe_limit_rate(const char *param_name, float value);
 
 #ifdef __cplusplus
 }

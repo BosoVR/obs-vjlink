@@ -1,7 +1,7 @@
-/*
+﻿/*
  * VJLink - Liquid Sim
  * Form-aware liquid simulation: caustics, refraction, surface ripples,
- * sub-surface glow. Different from plasma_classic — has actual implied
+ * sub-surface glow. Different from plasma_classic â€” has actual implied
  * surface depth + density, like ink in water.
  */
 
@@ -16,7 +16,7 @@ uniform float     kick_onset;
 uniform float     onset_strength;
 uniform float     palette_id;
 
-uniform float viscosity;          /* 0.5 - 3, default 1.4 — flow smoothness */
+uniform float viscosity;          /* 0.5 - 3, default 1.4 â€” flow smoothness */
 uniform float surface_height;     /* 0.2 - 1, default 0.6 */
 uniform float caustic_strength;   /* 0 - 2, default 1.0 */
 uniform float audio_drive;        /* 0 - 2, default 1.0 */
@@ -79,10 +79,10 @@ float4 PSLiquidSim(VertInOut vert_in) : TARGET
     float drive = ad * (0.5 + bass + kick_onset * ad * 0.6);
 
     float bs = beat_sync;
-    float beat = pow(1.0 - beat_phase, 3.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
     float beat_q = (bs < 0.5) ? 0.0
-                  : (bs < 1.5 ? pow(1.0 - beat_1_4, 4.0)
-                              : pow(1.0 - beat_1_8, 4.0));
+                  : (bs < 1.5 ? pow(saturate(1.0 - beat_1_4), 4.0)
+                              : pow(saturate(1.0 - beat_1_8), 4.0));
 
     float visc = max(viscosity, 0.3);
     float t = time * 0.5;

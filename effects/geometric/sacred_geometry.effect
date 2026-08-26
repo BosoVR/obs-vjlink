@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Sacred Geometry (Pro v2)
  * Layered concentric rings + radial spokes forming flower-of-life-style
  * mandala. Palette-aware, beat-driven pulse, audio-reactive line glow.
@@ -53,8 +53,8 @@ float4 PSSacredGeometry(VertInOut vert_in) : TARGET
     float bass = bands.x;
     float treble = bands.w;
     float drive = audio_drive * (0.5 + bass + kick_onset * 0.5);
-    float beat = pow(1.0 - beat_phase, 3.0);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     float scale = max(pattern_scale, 0.3);
     float lw_base = max(line_width, 0.003);

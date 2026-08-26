@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Kaleidoscope (Pro v2)
  * Radial mirror symmetry over a domain-warped FBM source.
  * Audio-reactive segments, beat-driven zoom pulse, palette-aware coloring.
@@ -70,10 +70,10 @@ float4 PSKaleidoscope(VertInOut vert_in) : TARGET
 
     /* Beat-aware zoom pulse */
     float bs = beat_sync;
-    float beat = pow(1.0 - beat_phase, 3.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
     float beat_q = (bs < 0.5) ? beat
-                  : (bs < 1.5 ? pow(1.0 - beat_1_4, 4.0)
-                              : pow(1.0 - beat_1_8, 4.0));
+                  : (bs < 1.5 ? pow(saturate(1.0 - beat_1_4), 4.0)
+                              : pow(saturate(1.0 - beat_1_8), 4.0));
 
     float zoom_eff = max(zoom, 0.1) * (1.0 - beat_q * bass * 0.18);
     p /= zoom_eff;

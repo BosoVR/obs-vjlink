@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Wireframe City
  * Cyberpunk skyline rendered as wireframe grid + neon edge glow.
  * Forward fly-through with palette-aware sky and grid color.
@@ -101,7 +101,7 @@ float4 PSWireframeCity(VertInOut vert_in) : TARGET
     float kick = kick_onset * ad;
     float onset = onset_strength * ad;
     float drive = ad * (0.5 + bass + kick * 0.4);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     float3 sky_top, sky_bot, grid_col, window_col;
     palette_city((int)palette_id, sky_top, sky_bot, grid_col, window_col);
@@ -170,7 +170,7 @@ float4 PSWireframeCity(VertInOut vert_in) : TARGET
                 /* Building wall: y from horizon up to horizon - bh */
                 float wall_y = horizon - bh * 0.4;
                 if (uv.y < horizon && uv.y > wall_y) {
-                    /* Building body — dark with windows */
+                    /* Building body â€” dark with windows */
                     side = 1.0;
                     col = sky_top * 0.3;
 

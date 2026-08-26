@@ -7,8 +7,13 @@
  * VJLink Audio Analyzer Filter
  *
  * Attaches to any audio source (Desktop Audio, Mic, Media Source).
- * Captures PCM audio via obs_source_add_audio_capture_callback,
- * feeds it to the audio engine for FFT and BPM detection.
+ * Feeds PCM audio to the audio engine for FFT and BPM detection via
+ * the standard filter_audio callback.
+ *
+ * IMPORTANT: filter_audio is the ONLY analysis feed. Do not also
+ * register an obs_source_add_audio_capture_callback - both paths fire
+ * for filtered sources and would push every sample into the engine
+ * twice (corrupting onsets, band history speed and BPM detection).
  *
  * The filter passes audio through unchanged (no modification).
  */
@@ -23,59 +28,6 @@ static const char *vjlink_audio_filter_name(void *unused)
 {
 	UNUSED_PARAMETER(unused);
 	return obs_module_text("VJLinkAudioFilter");
-}
-
-static void audio_capture_callback(void *param, obs_source_t *source,
-                                   const struct audio_data *audio_data,
-                                   bool muted)
-{
-	UNUSED_PARAMETER(source);
-	struct vjlink_audio_filter_data *filter = param;
-
-	if (!filter->engine || muted)
-		return;
-
-	/*
-	 * OBS audio data: float planar format.
-	 * audio_data->data[0] = channel 0 (left)
-	 * audio_data->data[1] = channel 1 (right)
-	 * audio_data->frames = number of sample frames
-	 *
-	 * We need to mix to mono. OBS uses planar float format,
-	 * so we interleave and average channels.
-	 */
-	uint32_t frames = audio_data->frames;
-	uint32_t channels = 0;
-
-	/* Count active channels */
-	for (int c = 0; c < MAX_AV_PLANES; c++) {
-		if (audio_data->data[c])
-			channels++;
-		else
-			break;
-	}
-
-	if (channels == 0 || frames == 0)
-		return;
-
-	/* Mix to mono in a temporary buffer */
-	float *mono_buf = malloc(frames * sizeof(float));
-	if (!mono_buf)
-		return;
-
-	for (uint32_t f = 0; f < frames; f++) {
-		float sum = 0.0f;
-		for (uint32_t c = 0; c < channels; c++) {
-			const float *ch_data = (const float *)audio_data->data[c];
-			sum += ch_data[f];
-		}
-		mono_buf[f] = sum / (float)channels;
-	}
-
-	/* Feed mono audio to engine (channels=1 since we already mixed) */
-	vjlink_audio_engine_process(filter->engine, mono_buf, frames, 1);
-
-	free(mono_buf);
 }
 
 static void *vjlink_audio_filter_create(obs_data_t *settings, obs_source_t *source)
@@ -103,6 +55,11 @@ static void *vjlink_audio_filter_create(obs_data_t *settings, obs_source_t *sour
 		return NULL;
 	}
 
+	/* Expose the engine's BPM detector so TapBPM (hotkey / WebSocket)
+	 * can relock the PLL to a manually tapped tempo. */
+	struct vjlink_context *ctx = vjlink_get_context();
+	ctx->active_bpm_detector = vjlink_audio_engine_get_bpm_detector(filter->engine);
+
 	blog(LOG_INFO, "[VJLink] Audio filter created");
 	return filter;
 }
@@ -113,12 +70,11 @@ static void vjlink_audio_filter_destroy(void *data)
 	if (!filter)
 		return;
 
-	/* Remove audio capture callback BEFORE destroying engine */
-	obs_source_t *parent = obs_filter_get_parent(filter->source);
-	if (parent) {
-		obs_source_remove_audio_capture_callback(parent,
-			audio_capture_callback, filter);
-	}
+	/* Detach the BPM detector before destroying the engine */
+	struct vjlink_context *ctx = vjlink_get_context();
+	if (ctx->active_bpm_detector &&
+	    ctx->active_bpm_detector == vjlink_audio_engine_get_bpm_detector(filter->engine))
+		ctx->active_bpm_detector = NULL;
 
 	/* Null out engine pointer first to prevent filter_audio from using it */
 	struct vjlink_audio_engine *engine = filter->engine;
@@ -128,7 +84,6 @@ static void vjlink_audio_filter_destroy(void *data)
 		vjlink_audio_engine_destroy(engine);
 
 	/* Reset global audio state */
-	struct vjlink_context *ctx = vjlink_get_context();
 	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
 		ctx->bands[i] = 0.0f;
 		ctx->bands_peak[i] = 0.0f;
@@ -148,7 +103,19 @@ static void vjlink_audio_filter_destroy(void *data)
 static void vjlink_audio_filter_update(void *data, obs_data_t *settings)
 {
 	struct vjlink_audio_filter_data *filter = data;
+	if (!filter || !filter->engine)
+		return;
+
 	filter->bpm_enabled = obs_data_get_bool(settings, "bpm_enabled");
+
+	float gains[VJLINK_NUM_BANDS];
+	gains[VJLINK_BAND_BASS]    = (float)obs_data_get_double(settings, "bass_gain");
+	gains[VJLINK_BAND_LOWMID]  = (float)obs_data_get_double(settings, "lowmid_gain");
+	gains[VJLINK_BAND_HIGHMID] = (float)obs_data_get_double(settings, "highmid_gain");
+	gains[VJLINK_BAND_TREBLE]  = (float)obs_data_get_double(settings, "treble_gain");
+
+	vjlink_audio_engine_set_band_gains(filter->engine, gains);
+	vjlink_audio_engine_set_bpm_enabled(filter->engine, filter->bpm_enabled);
 }
 
 static obs_properties_t *vjlink_audio_filter_properties(void *data)
@@ -156,10 +123,6 @@ static obs_properties_t *vjlink_audio_filter_properties(void *data)
 	UNUSED_PARAMETER(data);
 
 	obs_properties_t *props = obs_properties_create();
-
-	obs_properties_add_float_slider(props, "smoothing",
-		obs_module_text("VJLinkAudioFilter.Smoothing"),
-		0.0, 1.0, 0.01);
 
 	obs_properties_add_bool(props, "bpm_enabled",
 		obs_module_text("VJLinkAudioFilter.BPMEnabled"));
@@ -187,7 +150,6 @@ static obs_properties_t *vjlink_audio_filter_properties(void *data)
 static void vjlink_audio_filter_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_bool(settings, "bpm_enabled", true);
-	obs_data_set_default_double(settings, "smoothing", 0.5);
 	obs_data_set_default_double(settings, "bass_gain", 1.0);
 	obs_data_set_default_double(settings, "lowmid_gain", 1.0);
 	obs_data_set_default_double(settings, "highmid_gain", 1.0);
@@ -195,9 +157,9 @@ static void vjlink_audio_filter_defaults(obs_data_t *settings)
 }
 
 /*
- * The filter callback is required for audio filters.
- * We add the audio capture callback when activated and remove on deactivate.
- * The filter_audio callback passes audio through unchanged.
+ * The only analysis feed: OBS calls this on its audio thread for every
+ * frame that passes through the filter chain. Audio is mixed to mono,
+ * fed to the engine and passed through unchanged.
  */
 static struct obs_audio_data *vjlink_audio_filter_audio(void *data,
                                                         struct obs_audio_data *audio)
@@ -242,31 +204,6 @@ static struct obs_audio_data *vjlink_audio_filter_audio(void *data,
 	return audio;
 }
 
-static void vjlink_audio_filter_activate(void *data)
-{
-	struct vjlink_audio_filter_data *filter = data;
-
-	/* Register audio capture on the parent source */
-	obs_source_t *parent = obs_filter_get_parent(filter->source);
-	if (parent) {
-		obs_source_add_audio_capture_callback(parent,
-			audio_capture_callback, filter);
-		blog(LOG_INFO, "[VJLink] Audio capture registered on parent source");
-	}
-}
-
-static void vjlink_audio_filter_deactivate(void *data)
-{
-	struct vjlink_audio_filter_data *filter = data;
-
-	obs_source_t *parent = obs_filter_get_parent(filter->source);
-	if (parent) {
-		obs_source_remove_audio_capture_callback(parent,
-			audio_capture_callback, filter);
-		blog(LOG_INFO, "[VJLink] Audio capture removed from parent source");
-	}
-}
-
 struct obs_source_info vjlink_audio_filter_info = {
 	.id             = "vjlink_audio_filter",
 	.type           = OBS_SOURCE_TYPE_FILTER,
@@ -278,6 +215,4 @@ struct obs_source_info vjlink_audio_filter_info = {
 	.get_properties = vjlink_audio_filter_properties,
 	.get_defaults   = vjlink_audio_filter_defaults,
 	.filter_audio   = vjlink_audio_filter_audio,
-	.activate       = vjlink_audio_filter_activate,
-	.deactivate     = vjlink_audio_filter_deactivate,
 };

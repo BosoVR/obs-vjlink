@@ -1,0 +1,84 @@
+{
+    "effect_id":  "hex_cell_reactor_3d",
+    "name":  "Hex Cell Reactor",
+    "category":  "3d",
+    "role":  "generator",
+    "requires_input":  false,
+    "performance_group":  "main_visual",
+    "description":  "Festival-stage honeycomb ceiling: hex cells ignite in radial waves, seams glow, zoom breathes with the beat",
+    "author":  "VJLink",
+    "params":  [
+                   {
+                       "id":  "cell_scale",
+                       "name":  "Cell Scale",
+                       "type":  "float",
+                       "default":  14.0,
+                       "min":  3.0,
+                       "max":  40.0,
+                       "step":  1.0
+                   },
+                   {
+                       "id":  "pulse_speed",
+                       "name":  "Pulse Speed",
+                       "type":  "float",
+                       "default":  1.2,
+                       "min":  0.05,
+                       "max":  5.0,
+                       "step":  0.05
+                   },
+                   {
+                       "id":  "wave_density",
+                       "name":  "Wave Density",
+                       "type":  "float",
+                       "default":  3.0,
+                       "min":  0.5,
+                       "max":  10.0,
+                       "step":  0.1
+                   },
+                   {
+                       "id":  "edge_glow",
+                       "name":  "Edge Glow",
+                       "type":  "float",
+                       "default":  0.55,
+                       "min":  0.0,
+                       "max":  2.0,
+                       "step":  0.05
+                   },
+                   {
+                       "id":  "depth_zoom",
+                       "name":  "Depth Zoom",
+                       "type":  "float",
+                       "default":  0.35,
+                       "min":  0.0,
+                       "max":  1.0,
+                       "step":  0.01
+                   },
+                   {
+                       "id":  "cell_sparsity",
+                       "name":  "Dark Cells",
+                       "type":  "float",
+                       "default":  0.15,
+                       "min":  0.0,
+                       "max":  0.8,
+                       "step":  0.01
+                   },
+                   {
+                       "id":  "intensity",
+                       "name":  "Intensity",
+                       "type":  "float",
+                       "default":  1.0,
+                       "min":  0.0,
+                       "max":  2.0,
+                       "step":  0.01
+                   },
+                   {
+                       "name":  "audio_drive",
+                       "label":  "Audio Drive",
+                       "type":  "float",
+                       "default":  1,
+                       "min":  0,
+                       "max":  2,
+                       "step":  0.05
+                   }
+               ]
+}

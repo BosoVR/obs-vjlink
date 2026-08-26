@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Laser Scan (Pro)
  * Real laser-style beams: sharp core + halo + scatter haze.
  * Multiple scan modes, beat-triggered bursts, smoke volume.
@@ -99,7 +99,7 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
     float bass = bands.x * react;
     float low = bands.y * react;
     float treble = bands.w * react;
-    float beat = pow(1.0 - beat_phase, 3.0) * burst;
+    float beat = pow(saturate(1.0 - beat_phase), 3.0) * burst;
     float onset = saturate(onset_strength * burst);
 
     int mode = (int)scan_mode;
@@ -242,7 +242,7 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
         alpha_acc = max(alpha_acc, (core2 + halo2) * 0.5);
     }
 
-    /* Volumetric haze — beams reveal in air */
+    /* Volumetric haze â€” beams reveal in air */
     if (haze > 0.01) {
         float h = fbm(p * 3.0 + time * 0.05);
         h = pow(h, 2.0);

@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Particle Storm (Pro v2)
  * Layered moving particle field with palette-aware coloring,
  * kick-driven bursts and turbulence-modulated motion.
@@ -58,8 +58,8 @@ float4 PSParticleStorm(VertInOut vert_in) : TARGET
     float kick = kick_onset * ad;
     float onset = onset_strength * ad;
     float drive = ad * (0.5 + bass + kick * 0.7);
-    float beat = pow(1.0 - beat_phase, 3.0);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     float intens = max(storm_intensity, 0.0);
     float spd = max(particle_speed, 0.0);
@@ -115,7 +115,7 @@ float4 PSParticleStorm(VertInOut vert_in) : TARGET
                (0.6 + drive * 0.6 + beat_4 * bass * 0.4);
     }
 
-    /* Beat burst — bright streak shockwave from center on kick */
+    /* Beat burst â€” bright streak shockwave from center on kick */
     float r = length(p);
     float burst = exp(-abs(r - kick * 0.8) * 8.0) * kick * 0.5;
     col += palette_storm((int)palette_id, time * 0.1) * burst;

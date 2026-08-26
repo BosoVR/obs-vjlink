@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Feedback (Pro v3)
  * Recursive feedback with zoom, rotation, hue shift trails.
  * Audio-reactive zoom on kicks, palette accent, beat-locked rotation.
@@ -77,10 +77,10 @@ float4 PSFeedback(VertInOut vert_in) : TARGET
     float energy = (chronotensity.x + chronotensity.y) * 0.5;
 
     float bs = beat_sync;
-    float beat = pow(1.0 - beat_phase, 3.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
     float beat_q = (bs < 0.5) ? beat
-                  : (bs < 1.5 ? pow(1.0 - beat_1_4, 4.0)
-                              : pow(1.0 - beat_1_8, 4.0));
+                  : (bs < 1.5 ? pow(saturate(1.0 - beat_1_4), 4.0)
+                              : pow(saturate(1.0 - beat_1_8), 4.0));
 
     float zoom = fb_zoom + bass * 0.005 + kick * 0.008;
     float rot = fb_rotation + beat_q * bass * 0.012;

@@ -62,7 +62,14 @@ void vjlink_media_layer_set(struct vjlink_media_layers *ml, int index,
 
 	struct vjlink_media_layer *layer = &ml->layers[index];
 
-	/* Clear previous if path changed */
+	/*
+	 * Called from the WebSocket/HTTP threads: all image/texture
+	 * operations MUST run inside the graphics context. Entering it
+	 * also serializes against the render thread, which reads
+	 * layer->image.texture every frame.
+	 */
+	obs_enter_graphics();
+
 	if (layer->loaded && strcmp(layer->path, path) != 0) {
 		gs_image_file_free(&layer->image);
 		layer->loaded = false;
@@ -83,6 +90,8 @@ void vjlink_media_layer_set(struct vjlink_media_layers *ml, int index,
 		}
 	}
 
+	obs_leave_graphics();
+
 	layer->trigger_mode = trigger_mode;
 	layer->trigger_band = (trigger_band >= 0 && trigger_band < VJLINK_NUM_BANDS)
 		? trigger_band : 0;
@@ -96,10 +105,14 @@ void vjlink_media_layer_clear(struct vjlink_media_layers *ml, int index)
 		return;
 
 	struct vjlink_media_layer *layer = &ml->layers[index];
+
+	obs_enter_graphics();
 	if (layer->loaded) {
 		gs_image_file_free(&layer->image);
 		layer->loaded = false;
 	}
+	obs_leave_graphics();
+
 	layer->enabled = false;
 	layer->path[0] = '\0';
 }

@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Displacement (Pro v3)
  * UV warp via animated noise + audio-reactive swirl + chromatic split.
  * Standalone: warp-field visualization with palette colors.
@@ -119,8 +119,8 @@ float4 PSDisplacement(VertInOut vert_in) : TARGET
     float drive = ad * (0.5 + bass + kick * 0.5);
     int pid = (int)palette_id;
 
-    float beat = pow(1.0 - beat_phase, 3.0);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     float transient = max(onset, max(bands_raw.x * ad, bands_raw.z * ad));
     float amount = disp_amount + bass * disp_amount * 1.65 +

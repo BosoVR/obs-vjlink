@@ -61,7 +61,8 @@ float4 PSStrobeInvert(VertInOut vert_in) : TARGET
         lerp(0.75, 1.55, macro_energy));
     float rate = max(strobe_rate, 0.0);
     float width = clamp(pulse_width, 0.02, 0.95);
-    float phase = frac(beat_1_8 + time * rate * lerp(0.2, 1.2, macro_speed) * 0.012);
+    /* strobe_rate is real Hz (matches hardtechno_strobe.flash_rate). */
+    float phase = frac(beat_1_8 + time * rate * lerp(0.5, 1.5, macro_speed));
     float pulse = phase < width ? 1.0 : 0.0;
 
     /* Binary inversion on beat/onset activation. */

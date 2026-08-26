@@ -1870,6 +1870,22 @@
           <div id="settingsStrobeSafetyVal" class="settings-note" style="text-align:right">100%</div>
         </div>
       </div>
+      <div class="settings-row">
+        <div>
+          <div class="settings-label">Flash Rate Limiter</div>
+          <div class="settings-note">Caps flash_rate / strobe_rate parameters in Hz. 0 = limiter off (full hardness). Default: OFF.</div>
+        </div>
+        <div style="min-width:150px">
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:6px">
+            <input id="settingsStrobeRateLimitEnabled" type="checkbox"
+              onchange="onStrobeRateLimitToggle(this.checked)">
+            <span id="settingsStrobeRateLimitState">OFF</span>
+          </label>
+          <input id="settingsStrobeRateLimit" type="number" min="1" max="40" step="0.5" value="12"
+            oninput="onStrobeRateLimitInput()" style="width:100%" disabled>
+          <div id="settingsStrobeRateLimitVal" class="settings-note" style="text-align:right">max 12.0 Hz</div>
+        </div>
+      </div>
       <div class="settings-note">Use text status plus the slider value; no safety state depends on color alone.</div>
     </div>
   </div>
@@ -3653,6 +3669,9 @@ function applyCanonicalStateToUI(data) {
       if (settings) settings.value = pct;
       if (settingsVal) settingsVal.textContent = pct + '%';
     }
+    if (typeof state.strobe_rate_limit === 'number' && !document.activeElement?.closest?.('#settingsPane_strobe')) {
+      syncStrobeRateLimitFromState(state.strobe_rate_limit);
+    }
 
     if (Array.isArray(state.bands)) {
       state.bands.slice(0, 4).forEach((saved, i) => {
@@ -3866,10 +3885,20 @@ const specCtx = specCanvas.getContext('2d');
 let spectrumData = new Array(64).fill(0);
 
 function resizeCanvas() {
-  specCanvas.width = specCanvas.parentElement.clientWidth;
-  specCanvas.height = specCanvas.parentElement.clientHeight;
+  /* HiDPI: scale backing store by devicePixelRatio so the spectrum
+   * stays crisp on high-DPI displays. */
+  const dpr = window.devicePixelRatio || 1;
+  const cssW = specCanvas.parentElement.clientWidth;
+  const cssH = specCanvas.parentElement.clientHeight;
+  specCanvas.width = Math.max(1, Math.round(cssW * dpr));
+  specCanvas.height = Math.max(1, Math.round(cssH * dpr));
+  specCanvas.style.width = cssW + 'px';
+  specCanvas.style.height = cssH + 'px';
 }
 window.addEventListener('resize', resizeCanvas);
+if (window.ResizeObserver) {
+  new ResizeObserver(resizeCanvas).observe(specCanvas.parentElement);
+}
 resizeCanvas();
 
 function drawSpectrum() {
@@ -3907,8 +3936,12 @@ let connectTimeout = null;
 function connect() {
   const url = document.getElementById('wsUrl').value;
   const btn = document.getElementById('connectBtn');
+  userDisconnectRequested = false;
+  reconnectAttempts = 0;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   btn.textContent = 'Connecting...';
   btn.disabled = true;
+  updateConnStatus('connecting', 'Connecting');
 
   try {
     ws = new WebSocket(url);
@@ -3956,10 +3989,39 @@ function connect() {
     setConnected(false);
     btn.disabled = false;
     if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+
+    // Auto-reconnect with capped exponential backoff (unless user disconnected)
+    if (!userDisconnectRequested) {
+      reconnectAttempts = Math.min(reconnectAttempts + 1, 6);
+      const delay = Math.min(1000 * Math.pow(2, reconnectAttempts - 1), 30000);
+      updateConnStatus('connecting', 'Reconnect in ' + Math.round(delay / 1000) + 's');
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        if (!connected && !userDisconnectRequested) {
+          console.log('[VJLink] Auto-reconnect attempt', reconnectAttempts);
+          connect();
+        }
+      }, delay);
+    }
   };
 }
 
+let reconnectTimer = null;
+let reconnectAttempts = 0;
+let userDisconnectRequested = false;
+
+function updateConnStatus(kind, text) {
+  const dot = document.getElementById('statusDot');
+  const label = document.getElementById('statusText');
+  if (label) label.textContent = text ||
+    (kind === 'ok' ? 'Connected' : (kind === 'connecting' ? 'Connecting' : 'Disconnected'));
+  if (dot) dot.style.background = kind === 'ok' ? '#22c55e' : (kind === 'connecting' ? '#eab308' : '#ef4444');
+}
+
 function disconnect() {
+  userDisconnectRequested = true;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  reconnectAttempts = 0;
   if (ws) { ws.close(); ws = null; }
   setConnected(false);
 }
@@ -4029,12 +4091,16 @@ async function handleMessage(msg) {
     // Identified - success!
     console.log('[VJLink] Identified! Connected successfully.');
     if (connectTimeout) { clearTimeout(connectTimeout); connectTimeout = null; }
+    userDisconnectRequested = false;
+    reconnectAttempts = 0;
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     setConnected(true);
     await bootstrapCanonicalState();
     startPolling();
     fetchSceneSources();
     syncSensitivityFromServer();
     syncAudioControlsFromServer();
+    syncProControlsFromServer();
   }
   else if (op === 5) {
     // Event
@@ -7085,8 +7151,67 @@ function setStrobeSafetyFromUI() {
   if (settingsLabel) settingsLabel.textContent = (v * 100).toFixed(0) + '%';
   if (strobeSafetyTimer) clearTimeout(strobeSafetyTimer);
   strobeSafetyTimer = setTimeout(() => {
-    sendRequest('SetMacros', { strobe_safety: v });
+    sendRequest('SetMacros', { strobe_safety: v, ...collectStrobeRateLimitPayload() });
   }, 70);
+}
+
+/* ===== Strobe Rate Limiter (optional Hz cap, default OFF) ===== */
+let strobeRateLimitTimer = null;
+
+function collectStrobeRateLimitPayload() {
+  const enabledEl = document.getElementById('settingsStrobeRateLimitEnabled');
+  const hzEl = document.getElementById('settingsStrobeRateLimit');
+  const enabled = !!(enabledEl && enabledEl.checked);
+  let hz = parseFloat(hzEl ? hzEl.value : '12');
+  if (!isFinite(hz)) hz = 12;
+  hz = Math.min(40, Math.max(1, hz));
+  return { strobe_rate_limit: enabled ? hz : 0 };
+}
+
+function updateStrobeRateLimitUI() {
+  const enabledEl = document.getElementById('settingsStrobeRateLimitEnabled');
+  const hzEl = document.getElementById('settingsStrobeRateLimit');
+  const stateEl = document.getElementById('settingsStrobeRateLimitState');
+  const valEl = document.getElementById('settingsStrobeRateLimitVal');
+  const enabled = !!(enabledEl && enabledEl.checked);
+  if (stateEl) stateEl.textContent = enabled ? 'ON' : 'OFF';
+  if (hzEl) hzEl.disabled = !enabled;
+  if (valEl) {
+    valEl.textContent = enabled
+      ? ('max ' + (parseFloat(hzEl && hzEl.value) || 12).toFixed(1) + ' Hz')
+      : 'limiter off';
+  }
+}
+
+function onStrobeRateLimitToggle(enabled) {
+  updateStrobeRateLimitUI();
+  sendStrobeRateLimitDebounced();
+}
+
+function onStrobeRateLimitInput() {
+  updateStrobeRateLimitUI();
+  sendStrobeRateLimitDebounced();
+}
+
+function sendStrobeRateLimitDebounced() {
+  if (strobeRateLimitTimer) clearTimeout(strobeRateLimitTimer);
+  strobeRateLimitTimer = setTimeout(() => {
+    sendRequest('SetMacros', collectStrobeRateLimitPayload());
+    scheduleAutosave();
+  }, 120);
+}
+
+function syncStrobeRateLimitFromState(rateLimitHz) {
+  const enabledEl = document.getElementById('settingsStrobeRateLimitEnabled');
+  const hzEl = document.getElementById('settingsStrobeRateLimit');
+  if (!enabledEl || !hzEl) return;
+  const active = typeof rateLimitHz === 'number' && rateLimitHz > 0;
+  enabledEl.checked = active;
+  if (active) {
+    const rounded = Math.max(1, Math.min(40, Math.round(rateLimitHz * 2) / 2));
+    if (document.activeElement !== hzEl) hzEl.value = rounded;
+  }
+  updateStrobeRateLimitUI();
 }
 
 /* ===== Performance Pads (v1.3.1: banks + edit + labels + colors + drag) ===== */
@@ -7570,6 +7695,9 @@ async function syncProControlsFromServer() {
       document.getElementById('strobeSafety').value = Math.round(d.strobe_safety * 100);
       document.getElementById('strobeSafetyVal').textContent = Math.round(d.strobe_safety * 100) + '%';
     }
+    if (typeof d.strobe_rate_limit === 'number') {
+      syncStrobeRateLimitFromState(d.strobe_rate_limit);
+    }
   }
 }
 
@@ -7596,6 +7724,12 @@ if (_origCaptureSettings) {
       color: parseFloat(document.getElementById('macroColor')?.value || '50') / 100,
     };
     s.strobe_safety = parseFloat(document.getElementById('strobeSafety')?.value || '100') / 100;
+    {
+      const enabledEl = document.getElementById('settingsStrobeRateLimitEnabled');
+      const hzEl = document.getElementById('settingsStrobeRateLimit');
+      s.strobe_rate_limit = (enabledEl && enabledEl.checked)
+        ? (parseFloat(hzEl?.value) || 12) : 0;
+    }
     s.perf_pads = perfPads;
     return s;
   };
@@ -7627,7 +7761,10 @@ if (_origApplyProfile) {
       const lbl = document.getElementById('strobeSafetyVal');
       if (el) el.value = Math.round(settings.strobe_safety * 100);
       if (lbl) lbl.textContent = Math.round(settings.strobe_safety * 100) + '%';
-      await sendRequest('SetMacros', { strobe_safety: settings.strobe_safety });
+    }
+    if (typeof settings.strobe_rate_limit === 'number') {
+      syncStrobeRateLimitFromState(settings.strobe_rate_limit);
+      await sendRequest('SetMacros', { strobe_rate_limit: settings.strobe_rate_limit });
     }
     if (Array.isArray(settings.perf_pads)) {
       perfPads = settings.perf_pads;
@@ -7660,6 +7797,61 @@ setTimeout(() => { syncProControlsFromServer(); }, 1500);
   if (effectCategories.flash && !effectCategories.flash.effects.includes('beat_cuts')) {
     effectCategories.flash.effects.push('beat_cuts');
   }
+
+  /* === v1.5.x NEW 3D RAVE EFFECTS === */
+  if (effectCategories['3d']) {
+    if (!effectCategories['3d'].effects.includes('particle_screen_3d'))
+      effectCategories['3d'].effects.push('particle_screen_3d');
+    if (!effectCategories['3d'].effects.includes('hex_cell_reactor_3d'))
+      effectCategories['3d'].effects.push('hex_cell_reactor_3d');
+    if (!effectCategories['3d'].effects.includes('laser_fan_rig_3d'))
+      effectCategories['3d'].effects.push('laser_fan_rig_3d');
+  }
+  effectNames.particle_screen_3d = 'Particle Screen';
+  effectNames.hex_cell_reactor_3d = 'Hex Cell Reactor';
+  effectNames.laser_fan_rig_3d = 'Laser Fan Rig';
+  if (typeof NEW_EFFECTS !== 'undefined') {
+    NEW_EFFECTS.add('particle_screen_3d');
+    NEW_EFFECTS.add('hex_cell_reactor_3d');
+    NEW_EFFECTS.add('laser_fan_rig_3d');
+  }
+  if (typeof effectProGroups !== 'undefined' && effectProGroups.pro_main) {
+    effectProGroups.pro_main.effects.push('particle_screen_3d', 'hex_cell_reactor_3d', 'laser_fan_rig_3d');
+  }
+  effectParams.particle_screen_3d = [
+    { name: 'cell_size', label: 'Cell Count', min: 16, max: 240, step: 4, default: 96 },
+    { name: 'dot_softness', label: 'Dot Softness', min: 0.02, max: 0.95, step: 0.01, default: 0.35 },
+    { name: 'size_pulse', label: 'Bass Size Pulse', min: 0, max: 2, step: 0.05, default: 0.6 },
+    { name: 'brightness_boost', label: 'Brightness', min: 0.2, max: 3, step: 0.05, default: 1.3 },
+    { name: 'kick_scatter', label: 'Kick Scatter', min: 0, max: 1, step: 0.01, default: 0.25 },
+    { name: 'color_mode', label: 'Color Mode', min: 0, max: 2, step: 1, default: 0, options: ['Input Color','Palette Duotone','Palette Scan'] },
+    { name: 'gap_darkness', label: 'Gap Darkness', min: 0, max: 0.4, step: 0.01, default: 0.06 },
+    { name: 'mix_amount', label: 'Mix', min: 0, max: 1, step: 0.01, default: 1.0 },
+    { name: 'audio_drive', label: 'Audio Drive', min: 0, max: 2, step: 0.05, default: 1.0 },
+  ];
+  effectParams.hex_cell_reactor_3d = [
+    { name: 'cell_scale', label: 'Cell Scale', min: 3, max: 40, step: 1, default: 14 },
+    { name: 'pulse_speed', label: 'Pulse Speed', min: 0.05, max: 5, step: 0.05, default: 1.2 },
+    { name: 'wave_density', label: 'Wave Density', min: 0.5, max: 10, step: 0.1, default: 3.0 },
+    { name: 'edge_glow', label: 'Edge Glow', min: 0, max: 2, step: 0.05, default: 0.55 },
+    { name: 'depth_zoom', label: 'Depth Zoom', min: 0, max: 1, step: 0.01, default: 0.35 },
+    { name: 'cell_sparsity', label: 'Dark Cells', min: 0, max: 0.8, step: 0.01, default: 0.15 },
+    { name: 'intensity', label: 'Intensity', min: 0, max: 2, step: 0.01, default: 1.0 },
+    { name: 'audio_drive', label: 'Audio Drive', min: 0, max: 2, step: 0.05, default: 1.0 },
+  ];
+  effectParams.laser_fan_rig_3d = [
+    { name: 'beam_count', label: 'Beam Count', min: 1, max: 16, step: 1, default: 9 },
+    { name: 'scan_speed', label: 'Scan Speed', min: 0, max: 4, step: 0.05, default: 0.8 },
+    { name: 'fan_width', label: 'Fan Width', min: 0.2, max: 3.1, step: 0.05, default: 2.2 },
+    { name: 'beam_sharpness', label: 'Beam Sharpness', min: 0.05, max: 1, step: 0.01, default: 0.55 },
+    { name: 'fog_glow', label: 'Fog Glow', min: 0, max: 2, step: 0.05, default: 0.7 },
+    { name: 'flicker_amount', label: 'Scanner Dropout', min: 0, max: 1, step: 0.01, default: 0.35 },
+    { name: 'snap_on_beat', label: 'Snap On Beat', min: 0, max: 1, step: 0.01, default: 0.6 },
+    { name: 'origin_x', label: 'Rig Position X', min: 0, max: 1, step: 0.01, default: 0.5 },
+    { name: 'origin_y', label: 'Rig Position Y', min: -0.5, max: 1.5, step: 0.01, default: 1.25 },
+    { name: 'intensity', label: 'Intensity', min: 0, max: 2, step: 0.01, default: 1.0 },
+    { name: 'audio_drive', label: 'Audio Drive', min: 0, max: 2, step: 0.05, default: 1.0 },
+  ];
 
   /* Add display names */
   effectNames.concrete_pulse = 'Concrete Pulse';
@@ -8237,7 +8429,7 @@ function renderEffectChain() {
 
   effectChain.forEach((slot, idx) => {
     const div = document.createElement('div');
-    div.style.cssText = 'display:grid;grid-template-columns:auto 1fr auto auto auto auto;gap:4px;align-items:center;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:5px 6px';
+    div.style.cssText = 'display:grid;grid-template-columns:auto 1fr auto auto auto auto auto;gap:4px;align-items:center;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:5px 6px';
     div.innerHTML = `
       <span style="font-size:10px;font-weight:700;color:var(--text-dim);width:18px;text-align:center">${idx + 1}</span>
       <select onchange="chainSetEffect(${idx}, this.value)" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:4px;font-size:11px;min-width:0">
@@ -8250,7 +8442,9 @@ function renderEffectChain() {
         oninput="chainSetAlpha(${idx}, this.value/100)"
         style="width:60px"
         title="Alpha: ${slot.alpha.toFixed(2)}">
-      <button onclick="chainMove(${idx}, -1)" title="Move down (toward bottom)" ${idx === 0 ? 'disabled' : ''}
+      <button onclick="chainMove(${idx}, -1)" title="Move up (toward top of stack)" ${idx === 0 ? 'disabled' : ''}
+        style="background:var(--surface);border:1px solid var(--border);color:var(--text);padding:2px 5px;border-radius:3px;font-size:9px;cursor:pointer">↑</button>
+      <button onclick="chainMove(${idx}, +1)" title="Move down (toward bottom)" ${idx === effectChain.length - 1 ? 'disabled' : ''}
         style="background:var(--surface);border:1px solid var(--border);color:var(--text);padding:2px 5px;border-radius:3px;font-size:9px;cursor:pointer">↓</button>
       <button onclick="chainRemove(${idx})" title="Remove"
         style="background:var(--surface);border:1px solid var(--red);color:var(--red);padding:2px 5px;border-radius:3px;font-size:9px;cursor:pointer">✕</button>
@@ -8823,6 +9017,12 @@ async function tickVjAi(state) {
     const pickedPal = VJ_AI.pickPalette(state);
 
     if (picked && picked !== activeEffect) {
+      /* Same click-lock as manual selection so the GetState poll does
+       * not overwrite the pending effect with the stale server value
+       * (caused visible flicker). */
+      effectClickLock = true;
+      if (effectClickTimer) clearTimeout(effectClickTimer);
+      effectClickTimer = setTimeout(() => { effectClickLock = false; }, 3000);
       activeEffect = picked;
       await sendRequest('SetEffect', { effect_id: picked });
       renderEffects();
@@ -8874,6 +9074,10 @@ async function tickAutoVj(state) {
   const candidates = autoVjPool.filter(e => e !== activeEffect);
   if (candidates.length === 0) return;
   const next = candidates[Math.floor(Math.random() * candidates.length)];
+  /* Click-lock: prevent poll from reverting to the stale server effect */
+  effectClickLock = true;
+  if (effectClickTimer) clearTimeout(effectClickTimer);
+  effectClickTimer = setTimeout(() => { effectClickLock = false; }, 3000);
   activeEffect = next;
   await sendRequest('SetEffect', { effect_id: next });
   renderEffects();

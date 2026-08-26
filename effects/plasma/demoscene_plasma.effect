@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Demoscene Plasma
  * Classic 90s demoscene plasma: layered sin/cos oscillators with XOR pattern,
  * palette cycling. Authentic Amiga/PC demo aesthetic.
@@ -18,7 +18,7 @@ uniform float     palette_id;
 
 uniform float plasma_speed;       /* 0 - 3, default 1.0 */
 uniform float layer_count;        /* 2 - 8, default 5 */
-uniform float xor_pattern;        /* 0 - 1, default 0.4 — pixel art feel */
+uniform float xor_pattern;        /* 0 - 1, default 0.4 â€” pixel art feel */
 uniform float audio_drive;        /* 0 - 2, default 1.0 */
 
 sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
@@ -54,7 +54,7 @@ float4 PSDemoPlasma(VertInOut vert_in) : TARGET
     float kick = kick_onset * ad;
     float onset = onset_strength * ad;
     float drive = ad * (0.5 + bass + kick * 0.4);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     float t = time * plasma_speed * (1.0 + bass * 0.4);
 

@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Smoke Volume (Pro)
  * Volumetric smoke with light shafts. Bass-driven density,
  * onset-driven brightness pulses. Underground rave atmosphere.
@@ -74,9 +74,9 @@ float4 PSSmokeVolume(VertInOut vert_in) : TARGET
 
     float bs = beat_sync;
     float beat;
-    if (bs < 0.5) beat = pow(1.0 - beat_phase, 3.0);
-    else if (bs < 1.5) beat = pow(1.0 - beat_1_4, 3.0);
-    else beat = pow(1.0 - beat_1_8, 3.0);
+    if (bs < 0.5) beat = pow(saturate(1.0 - beat_phase), 3.0);
+    else if (bs < 1.5) beat = pow(saturate(1.0 - beat_1_4), 3.0);
+    else beat = pow(saturate(1.0 - beat_1_8), 3.0);
 
     /* Smoke FBM with drift */
     float2 drift = float2(time * drift_speed * 0.05, time * drift_speed * 0.08);

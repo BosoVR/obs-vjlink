@@ -1,7 +1,7 @@
-/*
+﻿/*
  * VJLink - Vaporwave Sunset (True Synthwave)
  * Iconic 80s "Retrosun": large circular sun with horizontal slits across
- * full disk, gradient yellow→magenta. Deep purple→pink 3-stop sky.
+ * full disk, gradient yellowâ†’magenta. Deep purpleâ†’pink 3-stop sky.
  * Triangular wireframe mountains. Magenta H + Cyan V "laser grid".
  *
  * Reference: Synthwave Aesthetics Wiki, "Outrun" Wikipedia.
@@ -119,8 +119,8 @@ void palette_synth(int pid,
         mtn_col = float3(0.10, 0.10, 0.10);
         return;
     }
-    /* DEFAULT — classic Synthwave / Outrun:
-     * deep-purple sky → magenta middle → hot-pink near horizon,
+    /* DEFAULT â€” classic Synthwave / Outrun:
+     * deep-purple sky â†’ magenta middle â†’ hot-pink near horizon,
      * yellow-orange-magenta sun, magenta H + cyan V grid */
     sky_top = float3(0.04, 0.0, 0.20);
     sky_mid = float3(0.40, 0.05, 0.50);
@@ -186,7 +186,7 @@ float4 PSVaporwaveSunset(VertInOut vert_in) : TARGET
     float onset = onset_strength * ad;
     float transient = saturate(max(kick, onset));
     float drive = ad * (0.5 + bass + raw_bass * 0.45 + transient * 0.6);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
     bool bg_off = (bg_disable > 0.5);
     int smode = (int)floor(stage_mode + 0.5);
 
@@ -198,12 +198,12 @@ float4 PSVaporwaveSunset(VertInOut vert_in) : TARGET
     float3 col;
     float x_aspect = (uv.x - 0.5) * aspect;
 
-    /* === SKY (above horizon) — only when bg enabled === */
+    /* === SKY (above horizon) â€” only when bg enabled === */
     if (uv.y < horizon) {
         if (bg_off) {
             col = float3(0.0, 0.0, 0.0);
         } else {
-            /* 3-stop sky gradient (deep-purple → magenta → hot-pink) */
+            /* 3-stop sky gradient (deep-purple â†’ magenta â†’ hot-pink) */
             float t = uv.y / horizon;
             float3 sky;
             if (t < 0.5) {
@@ -232,7 +232,7 @@ float4 PSVaporwaveSunset(VertInOut vert_in) : TARGET
             float sr = max(sun_size, 0.15);
 
             if (sun_dist < sr) {
-                /* Vertical 3-stop gradient through sun: yellow top → orange mid → magenta bottom */
+                /* Vertical 3-stop gradient through sun: yellow top â†’ orange mid â†’ magenta bottom */
                 float sun_t = (uv.y - (sun_c.y - sr)) / (sr * 2.0);
                 sun_t = saturate(sun_t);
                 float3 sun_grad;
@@ -244,7 +244,7 @@ float4 PSVaporwaveSunset(VertInOut vert_in) : TARGET
                     sun_grad = lerp(sun_mid, sun_bot, pow(ti, 0.9));
                 }
 
-                /* Iconic horizontal SLITS — full disk coverage,
+                /* Iconic horizontal SLITS â€” full disk coverage,
                  * progressively thicker toward bottom (retro look). */
                 float slit_pos = sd.y / sr;  /* -1 (top) to +1 (bottom) */
                 float slit_density = (smode > 0) ? (28.0 + raw_bass * 18.0)
@@ -286,14 +286,14 @@ float4 PSVaporwaveSunset(VertInOut vert_in) : TARGET
         }
 
         /* === MOUNTAINS BEHIND grid (only if bg enabled, and only just above ground) === */
-        /* (mountains drawn by checking pixels just BEFORE horizon — render in sky branch
+        /* (mountains drawn by checking pixels just BEFORE horizon â€” render in sky branch
          * means we'd need to redo. Instead: detect "is this pixel a mountain seen
          * from above" by checking if uv.y is just above horizon and a mountain peak is here.
          * We do this in the sky branch normally, but since uv.y >= horizon here, skip.) */
 
         /* === LASER GRID === */
 
-        /* Vertical (cyan) lines — converge to vanishing point */
+        /* Vertical (cyan) lines â€” converge to vanishing point */
         float vx_p = x_aspect * persp;
         float v_count = grid_density;
         float v_pos = vx_p * v_count;
@@ -304,7 +304,7 @@ float4 PSVaporwaveSunset(VertInOut vert_in) : TARGET
                      + exp(-v_dist / max(v_w_glow, 1e-5)) * 0.55;
         v_line = saturate(v_line);
 
-        /* Horizontal (magenta) lines — scroll toward camera */
+        /* Horizontal (magenta) lines â€” scroll toward camera */
         float scroll = time * scroll_speed * (1.0 + bass * 0.5);
         float hp = sqrt(gy + 0.001) * 11.0 + scroll;
         float h_dist = abs(hp - floor(hp + 0.5)) / 11.0;
@@ -403,7 +403,7 @@ float4 PSVaporwaveSunset(VertInOut vert_in) : TARGET
     col = lerp(col, float3(1.0, 1.0, 1.0), impact * 0.28);
     col += grid_h * impact * 0.35;
 
-    /* HDR + saturation boost — Synthwave wants saturation */
+    /* HDR + saturation boost â€” Synthwave wants saturation */
     col = col / (1.0 + col * 0.32);
     float lum = dot(col, float3(0.299, 0.587, 0.114));
     col = lerp(float3(lum, lum, lum), col, 1.30);

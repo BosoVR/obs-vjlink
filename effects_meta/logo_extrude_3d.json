@@ -7,7 +7,7 @@
   "performance_group": "logo_fx",
   "quality_cost": "medium",
   "requires_input": false,
-  "description": "Turns a 2D logo or input alpha mask into a thick pseudo-3D object with bevel, material shading, glow, and beat bounce.",
+  "description":  "Turns a 2D logo into a true ray-marched 3D object: rotate around its own X/Y/Z axes, real extrusion depth, mirrored back face, stable lighting while spinning.",
   "author": "VJLink",
   "controls": [
     { "param": "logo_slot", "label": "Logo Slot", "type": "select", "default": 0, "min": 0, "max": 2, "step": 1, "group": "Texture/Input", "basic": true, "advanced": false, "audio_target": null, "save": true, "options": ["Logo 1", "Logo 2", "Logo 3"] },

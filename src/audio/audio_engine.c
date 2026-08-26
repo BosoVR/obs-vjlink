@@ -58,6 +58,10 @@ struct vjlink_audio_engine {
 
 	/* BPM detector */
 	struct vjlink_bpm_detector *bpm;
+	bool             bpm_enabled;
+
+	/* Per-band user gains from filter properties (default 1.0) */
+	float            user_band_gains[VJLINK_NUM_BANDS];
 
 	/* Sample rate */
 	uint32_t         sample_rate;
@@ -103,6 +107,9 @@ struct vjlink_audio_engine *vjlink_audio_engine_create(uint32_t sample_rate)
 		return NULL;
 
 	engine->sample_rate = sample_rate;
+	engine->bpm_enabled = true;
+	for (int i = 0; i < VJLINK_NUM_BANDS; i++)
+		engine->user_band_gains[i] = 1.0f;
 
 	/* Initialize FFT */
 	engine->fft_cfg = kiss_fft_alloc(VJLINK_FFT_SIZE, 0, NULL, NULL);
@@ -207,7 +214,12 @@ static void extract_bands(struct vjlink_audio_engine *engine)
 		master_gain = 5.0f;
 	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
 		float mixed = rms_vals[i] * 0.6f + peak_vals[i] * 0.4f;
-		mixed *= band_gains[i] * master_gain;
+		float user_gain = engine->user_band_gains[i];
+		if (user_gain < 0.0f)
+			user_gain = 0.0f;
+		if (user_gain > 4.0f)
+			user_gain = 4.0f;
+		mixed *= band_gains[i] * master_gain * user_gain;
 		float sens = ctx->band_sensitivity[i];
 		if (sens > 0.01f)
 			mixed *= sens;
@@ -420,12 +432,12 @@ void vjlink_audio_engine_process(struct vjlink_audio_engine *engine,
 		extract_bands(engine);
 
 		/* Feed spectral flux to BPM detector */
-		if (engine->bpm) {
+		struct vjlink_context *ctx = vjlink_get_context();
+		if (engine->bpm && engine->bpm_enabled) {
 			vjlink_bpm_detector_process(engine->bpm,
 				engine->fft_magnitudes,
 				VJLINK_FFT_SIZE / 2 + 1);
 
-			struct vjlink_context *ctx = vjlink_get_context();
 			float old_phase = ctx->beat_phase;
 			float new_phase = vjlink_bpm_detector_get_beat_phase(engine->bpm);
 			ctx->beat_phase = new_phase;
@@ -447,6 +459,19 @@ void vjlink_audio_engine_process(struct vjlink_audio_engine *engine,
 			ctx->beat_1_16 = p4 - (float)((int)p4);
 			ctx->beat_2_1 = ((float)(ctx->beat_count & 1) + new_phase) * 0.5f;
 			ctx->beat_4_1 = ((float)(ctx->beat_count & 3) + new_phase) * 0.25f;
+		} else if (!engine->bpm_enabled) {
+			/* BPM disabled: decay beat outputs so beat-synced
+			 * effects stop pulsing instead of freezing mid-phase. */
+			ctx->bpm = 0.0f;
+			ctx->beat_confidence = 0.0f;
+			ctx->beat_phase *= 0.9f;
+			ctx->beat_1_4 = ctx->beat_phase;
+			ctx->beat_1_8 *= 0.9f;
+			ctx->beat_1_16 *= 0.9f;
+			ctx->beat_2_1 *= 0.9f;
+			ctx->beat_4_1 *= 0.9f;
+			engine->onset_strength *= 0.9f;
+			ctx->onset_strength = engine->onset_strength;
 		}
 
 		/* Update band history */
@@ -475,4 +500,31 @@ void vjlink_audio_engine_get_bands(struct vjlink_audio_engine *engine,
 float vjlink_audio_engine_get_rms(struct vjlink_audio_engine *engine)
 {
 	return engine ? engine->rms : 0.0f;
+}
+
+void vjlink_audio_engine_set_band_gains(struct vjlink_audio_engine *engine,
+                                        const float gains[VJLINK_NUM_BANDS])
+{
+	if (!engine || !gains)
+		return;
+	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
+		float g = gains[i];
+		if (g < 0.0f) g = 0.0f;
+		if (g > 4.0f) g = 4.0f;
+		engine->user_band_gains[i] = g;
+	}
+}
+
+void vjlink_audio_engine_set_bpm_enabled(struct vjlink_audio_engine *engine,
+                                         bool enabled)
+{
+	if (!engine)
+		return;
+	engine->bpm_enabled = enabled;
+}
+
+struct vjlink_bpm_detector *vjlink_audio_engine_get_bpm_detector(
+        struct vjlink_audio_engine *engine)
+{
+	return engine ? engine->bpm : NULL;
 }

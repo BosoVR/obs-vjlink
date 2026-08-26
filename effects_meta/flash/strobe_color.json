@@ -52,6 +52,15 @@
                        "step":  0.01
                    },
                    {
+                       "name":  "strobe_rate",
+                       "label":  "Strobe Rate (Hz)",
+                       "type":  "float",
+                       "default":  1.0,
+                       "min":  0.0,
+                       "max":  8.0,
+                       "step":  0.05
+                   },
+                   {
                        "name":  "audio_drive",
                        "label":  "Audio Drive",
                        "type":  "float",

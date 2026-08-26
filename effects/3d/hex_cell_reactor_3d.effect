@@ -1,0 +1,165 @@
+/*
+ * VJLink Hex Cell Reactor 3D
+ *
+ * Honeycomb ceiling reactor in the style of large techno festival
+ * stage designs ("The Cells"): a hexagonal cell field where individual
+ * cells ignite in waves radiating from the center, driven by bass and
+ * beat. Edge glow traces the honeycomb seams; a slow perspective zoom
+ * breathes depth into the grid.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d audio_tex;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float4    bands_raw;
+uniform float     kick_onset;
+uniform float     snare_onset;
+uniform float     hat_onset;
+uniform float     beat_1_4;
+uniform float     beat_1_8;
+uniform float     beat_1_16;
+uniform float     palette_id;
+uniform float     audio_drive;
+uniform float     macro_energy;
+uniform float     macro_speed;
+
+/* Custom params */
+uniform float cell_scale;      /* hex cells across screen (default 14) */
+uniform float pulse_speed;     /* wave speed (default 1.2) */
+uniform float wave_density;    /* rings per screen radius (default 3.0) */
+uniform float edge_glow;       /* seam brightness (default 0.55) */
+uniform float depth_zoom;      /* breathing zoom amount (default 0.35) */
+uniform float cell_sparsity;   /* fraction of dark cells (default 0.15) */
+uniform float intensity;       /* master output gain (default 1.0) */
+
+sampler_state texSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertInOut {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut vert_out;
+    vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = vert_in.uv;
+    return vert_out;
+}
+
+float hash21(float2 p)
+{
+    p = frac(p * float2(233.34, 851.73));
+    p += dot(p, p + 23.45);
+    return frac(p.x * p.y);
+}
+
+float3 palette_color(float t, int pid)
+{
+    float3 a, b;
+    if (pid == 1)      { a = float3(0.9, 0.05, 0.10); b = float3(1.0, 0.75, 0.15); }
+    else if (pid == 2) { a = float3(0.8, 0.02, 0.35); b = float3(0.1, 0.95, 0.55); }
+    else if (pid == 3) { a = float3(0.05, 0.7, 0.25); b = float3(0.9, 1.0, 0.2);   }
+    else if (pid == 4) { a = float3(0.0, 0.45, 1.0);  b = float3(0.55, 0.0, 1.0);  }
+    else if (pid == 5) { a = float3(0.75, 0.78, 0.82);b = float3(1.0, 1.0, 1.0);   }
+    else               { a = float3(0.1, 0.5, 1.0);  b = float3(0.0, 1.0, 0.85);   }
+    return saturate(a + b * t);
+}
+
+/* Distance to nearest hex center + local cell coords (axial trick) */
+float2 hex_coords(float2 st, out float2 cell_id)
+{
+    float2 s = float2(1.0, 1.7320508); /* sqrt(3) */
+    float4 h = floor(st / s.xyxy) + 0.5; /* candidate cells A and B rows */
+    float2 h1 = h.xy;
+    float2 h2 = h.zw;
+
+    float2 a = frac(st / s.xyxx) - 0.5;
+    float2 b = frac(st / s.xyxx + 0.5) - 0.5;
+    float2 g = dot(a, a) < dot(b, b) ? a : b;
+
+    cell_id = (dot(a, a) < dot(b, b)) ? h1 : h2;
+    return g;
+}
+
+float4 PHexReactor(VertInOut vert_in) : TARGET
+{
+    float drive = max(audio_drive, 0.0);
+
+    float2 uv = vert_in.uv - 0.5;
+    uv.x *= resolution.x / max(resolution.y, 1.0);
+
+    /* Breathing perspective zoom: pulls in on the beat */
+    float beat_env = pow(saturate(1.0 - beat_phase), 2.0);
+    float zoom = 1.0 - depth_zoom * (0.25 + 0.35 * macro_energy) *
+                 (0.5 + 0.5 * sin(time * 0.21)) - beat_env * 0.12 * drive;
+    uv *= max(zoom, 0.35);
+
+    /* Hex lattice */
+    float scale = max(cell_scale, 3.0);
+    float2 st = uv * scale;
+    float2 cell_id;
+    float2 g = hex_coords(st, cell_id);
+
+    float cell_rnd = hash21(cell_id + 7.31);
+    bool dead = cell_rnd < clamp(cell_sparsity, 0.0, 0.8);
+
+    /* Radial wave from center: ring distance of this cell */
+    float2 cc = (cell_id + 0.5) / scale;
+    float r = length(cc);
+    float speed = max(pulse_speed, 0.05) * lerp(0.6, 1.6, macro_speed);
+
+    /* Wave phase: bright crest sweeping outward, bass tightens spacing */
+    float wave_t = time * speed - r * max(wave_density, 0.5) *
+                   (3.14159 * (1.6 - bands.x * drive * 0.5));
+    float wave = pow(saturate(sin(wave_t)), 3.0);
+
+    /* Per-cell flicker on hats + kick global punch */
+    float hat_flick = step(0.82, hash21(cell_id * 1.7 + floor(time * 14.0))) *
+                      hat_onset * drive;
+    float kick_flash = kick_onset * drive * saturate(1.0 - r * 1.4) * 0.9;
+
+    float energy = dead ? 0.0 : saturate(
+        wave * (0.55 + 0.45 * macro_energy) +
+        hat_flick * 0.5 +
+        kick_flash +
+        beat_env * 0.18
+    );
+
+    /* Cell fill mask with soft hex edge */
+    float hex_edge = min(min(abs(g.x), abs(g.y)), abs(g.x + g.y));
+    float fill = smoothstep(0.485, 0.44, hex_edge);          /* interior */
+    float seam = smoothstep(0.485, 0.5, hex_edge);           /* near seam */
+
+    /* Colors */
+    float3 hot = palette_color(saturate(energy * 1.2), (int)palette_id);
+    float3 cool = palette_color(frac(cell_rnd + time * 0.03), (int)palette_id) * 0.22;
+    float3 bg = float3(0.008, 0.008, 0.014);
+
+    float3 col = cool;
+    col += hot * energy * fill;
+    col += hot * seam * max(edge_glow, 0.0) * (0.25 + 0.75 * energy);
+
+    /* Center bloom haze */
+    col += hot * 0.06 * exp(-r * 3.0) * (0.4 + drive * 0.6);
+
+    col *= max(intensity, 0.0);
+    col = col / (1.0 + col * 0.35);
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader  = PHexReactor(vert_in);
+    }
+}

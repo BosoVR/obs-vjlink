@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Beat Cuts (Pro)
  * Hard B/W frame cuts synchronized to BPM subdivisions.
  * Quantized cuts on 1/4, 1/8, 1/16. Hardtechno disciplined strobe.
@@ -78,7 +78,7 @@ float4 PSBeatCuts(VertInOut vert_in) : TARGET
 
     /* Hard gate within subdivision: bright at start, fade fast */
     float subphase = frac(phase * (float)sub_count);
-    float gate = step(subphase, 0.45) * pow(1.0 - subphase / 0.45, 2.0);
+    float gate = step(subphase, 0.45) * pow(saturate(1.0 - subphase / 0.45), 2.0);
     float pad = pad_trigger * max(0.25, pad_velocity);
     float drive = saturate(max(band_activation, max(kick_onset, pad)) *
         lerp(0.75, 1.5, macro_energy));

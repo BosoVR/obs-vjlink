@@ -1,0 +1,186 @@
+/*
+ * VJLink Laser Fan Rig 3D
+ *
+ * Club laser rig: a fan of sharp beams sweeping from an overhead
+ * origin point. Beams scan, snap to new angles on kicks, drop out
+ * randomly like failing scanners, and glow through haze. Pure
+ * analytic line math - no raymarch loop, cheap at any resolution.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d audio_tex;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float4    bands_raw;
+uniform float     kick_onset;
+uniform float     snare_onset;
+uniform float     hat_onset;
+uniform float     beat_1_4;
+uniform float     beat_1_8;
+uniform float     beat_1_16;
+uniform float     palette_id;
+uniform float     audio_drive;
+uniform float     macro_energy;
+uniform float     macro_speed;
+
+/* Custom params */
+uniform float beam_count;      /* beams in the fan (default 9) */
+uniform float scan_speed;      /* sweep speed (default 0.8) */
+uniform float fan_width;       /* fan spread in radians (default 2.2) */
+uniform float beam_sharpness;  /* core tightness (default 0.55) */
+uniform float fog_glow;        /* haze around beams (default 0.7) */
+uniform float flicker_amount;  /* scanner dropout intensity (default 0.35) */
+uniform float snap_on_beat;    /* re-aim beams on kick (default 0.6) */
+uniform float origin_x;        /* rig position X (default 0.5) */
+uniform float origin_y;        /* rig position Y (default 1.25) */
+uniform float intensity;       /* master gain (default 1.0) */
+
+sampler_state texSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertInOut {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut vert_out;
+    vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = vert_in.uv;
+    return vert_out;
+}
+
+float hash11(float p)
+{
+    p = frac(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return frac(p);
+}
+
+float3 palette_color(float t, int pid)
+{
+    float3 a, b;
+    if (pid == 1)      { a = float3(0.95, 0.05, 0.08); b = float3(1.0, 0.8, 0.2);   }
+    else if (pid == 2) { a = float3(0.85, 0.02, 0.4);  b = float3(0.1, 1.0, 0.6);   }
+    else if (pid == 3) { a = float3(0.05, 0.85, 0.3);  b = float3(0.95, 1.0, 0.25); }
+    else if (pid == 4) { a = float3(0.0, 0.5, 1.0);    b = float3(0.6, 0.0, 1.0);   }
+    else if (pid == 5) { a = float3(0.8, 0.83, 0.87);  b = float3(1.0, 1.0, 1.0);   }
+    else               { a = float3(0.0, 0.9, 0.6);    b = float3(0.2, 0.4, 1.0);   }
+    return saturate(a + b * t);
+}
+
+/* Signed distance from point p to beam ray (origin o, unit dir d).
+ * Returns x = perpendicular distance, y = along-beam distance. */
+float2 beam_dist(float2 p, float2 o, float2 d)
+{
+    float t = dot(p - o, d);
+    t = max(t, 0.0);
+    float2 proj = o + d * t;
+    return float2(length(p - proj), t);
+}
+
+float4 PLaserFan(VertInOut vert_in) : TARGET
+{
+    float drive = max(audio_drive, 0.0);
+
+    float2 p = vert_in.uv;
+    p.x *= resolution.x / max(resolution.y, 1.0);
+
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 origin = float2(origin_x * aspect, origin_y);
+    float2 rel = p - origin;
+
+    int n = (int)clamp(round(beam_count), 1.0, 16.0);
+    float spread = clamp(fan_width, 0.2, 3.14159);
+    float speed = max(scan_speed, 0.0) * lerp(0.5, 1.6, macro_speed);
+
+    /* Kick re-aim: quantized random target angles per beat group */
+    float kick_gate = saturate(kick_onset * drive);
+    float aim_group = floor(time * 0.5 + beat_phase * 0.999);
+    float snap_mix = clamp(snap_on_beat, 0.0, 1.0);
+
+    float beat_env = pow(saturate(1.0 - beat_phase), 2.0);
+
+    float core = 0.0;
+    float glow_acc = 0.0;
+    float3 col_core = float3(0, 0, 0);
+    float3 col_glow = float3(0, 0, 0);
+
+    for (int i = 0; i < 16; i++) {
+        if (i >= n) break;
+
+        float fi = (float)i / max((float)(n - 1), 1.0);
+
+        /* Sweep angle with per-beam phase offset */
+        float sweep = sin(time * speed + fi * 6.28318) * spread * 0.5;
+        float base_angle = 3.14159 * 0.5 + (fi - 0.5) * spread + sweep;
+
+        /* Snap: blend toward random aim on kick */
+        float rnd_a = (hash11(fi * 17.31 + aim_group) - 0.5) * spread * 1.4;
+        base_angle = lerp(base_angle, 3.14159 * 0.5 + rnd_a,
+                          snap_mix * kick_gate * 0.85);
+
+        /* Bass bends the whole fan slightly */
+        base_angle += (bands.x * drive - 0.15) * 0.25;
+
+        float2 dir = float2(cos(base_angle), sin(base_angle));
+
+        /* Scanner dropout flicker */
+        float fl = hash11(fi * 91.7 + floor(time * 22.0));
+        float alive = step(flicker_amount * 0.65, fl) +
+                      (1.0 - step(flicker_amount * 0.65, fl)) *
+                      step(0.5, frac(fl * 40.0)) * 0.5;
+        alive = saturate(alive);
+
+        float2 bd = beam_dist(rel, float2(0, 0), dir);
+        float perp = bd.x;
+        float along = bd.y;
+
+        /* Beam widens slightly with distance (divergence) */
+        float width = 0.0025 + along * 0.004;
+        float sharp = clamp(beam_sharpness, 0.05, 1.0);
+        float w = width / sharp;
+
+        float c = exp(-(perp * perp) / max(w * w, 1e-6));
+        float g = exp(-(perp * perp) / max(w * w * 26.0, 1e-6));
+
+        float energy_i = alive * (0.55 + 0.45 * macro_energy) *
+                         (0.7 + beat_env * 0.5 + kick_gate * 0.4);
+
+        float3 bc = palette_color(fract(fi * 0.61803 + time * 0.04),
+                                  (int)palette_id);
+
+        col_core += bc * c * energy_i;
+        col_glow += bc * g * energy_i * max(fog_glow, 0.0) * 0.30;
+        core += c * energy_i;
+        glow_acc += g * energy_i;
+    }
+
+    /* Haze near the rig origin */
+    float origin_haze = exp(-length(rel) * 2.2) * 0.10 * (0.5 + drive);
+
+    float3 col = col_core + col_glow + palette_color(0.5, (int)palette_id) * origin_haze;
+
+    /* Hot white core where beams overlap densely */
+    col += float3(1, 1, 1) * saturate(core - 1.2) * 0.25;
+
+    col *= max(intensity, 0.0);
+    col = col / (1.0 + col * 0.28);
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader  = PLaserFan(vert_in);
+    }
+}

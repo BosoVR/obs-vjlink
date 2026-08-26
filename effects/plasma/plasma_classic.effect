@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Plasma Classic (Pro v2)
  * Domain-warped FBM plasma with audio-reactive flow,
  * palette-aware coloring, beat-pulse highlights.
@@ -81,10 +81,10 @@ float4 PSPlasmaClassic(VertInOut vert_in) : TARGET
     float drive = ad * (0.5 + bass + kick * 0.6 + rms * 0.3);
 
     float bs = beat_sync;
-    float beat = pow(1.0 - beat_phase, 3.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
     float beat_q = (bs < 0.5) ? beat
-                  : (bs < 1.5 ? pow(1.0 - beat_1_4, 4.0)
-                              : pow(1.0 - beat_1_8, 4.0));
+                  : (bs < 1.5 ? pow(saturate(1.0 - beat_1_4), 4.0)
+                              : pow(saturate(1.0 - beat_1_8), 4.0));
 
     float scale = max(plasma_scale, 0.3);
     float dist = max(distortion, 0.0);

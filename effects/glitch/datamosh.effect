@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Datamosh (Pro v3)
  * Filter: codec-corruption simulation on input.
  * Standalone: generates compressed/moshed visuals.
@@ -140,10 +140,10 @@ float4 PSDatamosh(VertInOut vert_in) : TARGET
     int pid = (int)palette_id;
 
     float bs = beat_sync;
-    float beat = pow(1.0 - beat_phase, 2.0);
+    float beat = pow(saturate(1.0 - beat_phase), 2.0);
     float beat_q = (bs < 0.5) ? beat
-                  : (bs < 1.5 ? pow(1.0 - beat_1_4, 3.0)
-                              : pow(1.0 - beat_1_8, 3.0));
+                  : (bs < 1.5 ? pow(saturate(1.0 - beat_1_4), 3.0)
+                              : pow(saturate(1.0 - beat_1_8), 3.0));
 
     bool has_input = (has_input_source > 0.5);
 
@@ -185,7 +185,7 @@ float4 PSDatamosh(VertInOut vert_in) : TARGET
 
     float base_alpha = curr.a;
 
-    /* Use prev frame on strong beats — that's the actual "datamosh" feel */
+    /* Use prev frame on strong beats â€” that's the actual "datamosh" feel */
     float4 color;
     if (block_hash < intens * 0.5 && (beat_q > 0.4 || transient > 0.5)) {
         color = prev_tex.Sample(texSampler, displaced_uv);

@@ -1,7 +1,7 @@
-/*
+﻿/*
  * VJLink - Iridescent Mesh
  * Procedural mesh-like surface with view-angle iridescent shimmer.
- * No real 3D — uses pseudo-normals from FBM gradient. Gives the
+ * No real 3D â€” uses pseudo-normals from FBM gradient. Gives the
  * illusion of an oil-on-metal surface tilted in light.
  */
 
@@ -75,7 +75,7 @@ float4 PSIridescentMesh(VertInOut vert_in) : TARGET
     float kick = kick_onset * ad;
     float onset = onset_strength * ad;
     float drive = ad * (0.5 + bass + kick * 0.5);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     float t = time * ripple_speed * 0.3;
     float scale = max(surface_scale, 0.3);
@@ -96,12 +96,12 @@ float4 PSIridescentMesh(VertInOut vert_in) : TARGET
     float fresnel = 1.0 - max(dot(normal, view), 0.0);
     fresnel = pow(saturate(fresnel), 2.5);
 
-    /* View-angle "thin film interference" — color shifts with angle + height */
+    /* View-angle "thin film interference" â€” color shifts with angle + height */
     float view_t = h_center * 1.4 + fresnel * 1.2 + time * 0.04 + bass * 0.3;
     float3 col_film = iridescent(view_t, (int)palette_id);
 
     /* Spec highlight aligned to a moving "light" direction
-     * — higher exponent for tighter, brighter highlight peaks */
+     * â€” higher exponent for tighter, brighter highlight peaks */
     float3 light = normalize(float3(sin(time * 0.3) * 0.4,
                                     cos(time * 0.4) * 0.4,
                                     1.0));
@@ -111,7 +111,7 @@ float4 PSIridescentMesh(VertInOut vert_in) : TARGET
 
     bool bg_off = (bg_disable > 0.5);
 
-    /* Highlight mask = spec + fresnel rim — used when bg disabled */
+    /* Highlight mask = spec + fresnel rim â€” used when bg disabled */
     float highlight_mask = saturate(spec * 1.6 + spec_bloom * 0.4 + fresnel * 0.5);
 
     /* Compose: iridescent body + specular highlights */

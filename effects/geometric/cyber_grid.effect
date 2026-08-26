@@ -1,7 +1,7 @@
-/*
+﻿/*
  * VJLink - Cyber Grid (Neon Wave)
  * Pure perspective neon-tube grid on dark background. No sun/sky scene
- * — radical "infinite movement" Outrun look. White-core + colored outer
+ * â€” radical "infinite movement" Outrun look. White-core + colored outer
  * glow tubes. Beat-pulses every 4th line. Bass expands tube radius.
  */
 
@@ -96,9 +96,9 @@ float4 PSCyberGrid(VertInOut vert_in) : TARGET
     float transient = saturate(max(kick_onset, onset_strength));
     float drive = audio_drive * (0.5 + bass + raw_bass * 0.55 + transient * 0.6);
     float bs = beat_sync;
-    float beat_q = (bs < 0.5) ? pow(1.0 - beat_phase, 4.0)
-                  : (bs < 1.5 ? pow(1.0 - beat_1_4, 4.0)
-                              : pow(1.0 - beat_1_8, 4.0));
+    float beat_q = (bs < 0.5) ? pow(saturate(1.0 - beat_phase), 4.0)
+                  : (bs < 1.5 ? pow(saturate(1.0 - beat_1_4), 4.0)
+                              : pow(saturate(1.0 - beat_1_8), 4.0));
     bool bg_off = (bg_disable > 0.5);
     int mode = (int)floor(wall_mode + 0.5);
 
@@ -110,7 +110,7 @@ float4 PSCyberGrid(VertInOut vert_in) : TARGET
     if (bg_off) {
         col = float3(0.0, 0.0, 0.0);
     } else {
-        /* Vertical gradient: dark purple top → near-black bottom */
+        /* Vertical gradient: dark purple top â†’ near-black bottom */
         col = lerp(bg_glow * 0.4, float3(0.005, 0.0, 0.012), saturate(uv.y));
         /* Stars in top third */
         if (uv.y < 0.35) {
@@ -122,7 +122,7 @@ float4 PSCyberGrid(VertInOut vert_in) : TARGET
         }
     }
 
-    /* === GRID — vanishing point at center vertically + horizontally === */
+    /* === GRID â€” vanishing point at center vertically + horizontally === */
     float horizon = clamp(horizon_y, 0.2, 0.8);
 
     /* Two regions split at horizon: floor (lower) + ceiling (upper, mirror).
@@ -150,7 +150,7 @@ float4 PSCyberGrid(VertInOut vert_in) : TARGET
     float h_line_alpha = saturate(exp(-h_dist / max(h_w * 4.5, 1e-5)));
     float3 h_line_col = tubeGlow(h_dist, h_w, hot);
 
-    /* === Beat pulse on every 4th line — turn pure white briefly === */
+    /* === Beat pulse on every 4th line â€” turn pure white briefly === */
     int v_id = (int)floor(v_pos + 0.5);
     int h_id = (int)floor(gp + 0.5);
     bool h_pulse = (h_id % 4) == 0;
@@ -166,7 +166,7 @@ float4 PSCyberGrid(VertInOut vert_in) : TARGET
 
     /* Fade lines as they approach horizon (vanishing point haze) */
     float horizon_fade = smoothstep(0.0, 0.07, gy_abs);
-    /* Fade out very far lines (avoid moiré near horizon) */
+    /* Fade out very far lines (avoid moirÃ© near horizon) */
     float far_fade = smoothstep(0.97, 0.85, gy_abs);
 
     /* Add lines to color */

@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Mono Outline (Pro)
  * High-contrast brutalist edge filter with multi-pass Sobel, double-edge
  * threshold, posterize, and audio-reactive line thickness/glow.
@@ -83,7 +83,7 @@ float4 PSMonoOutline(VertInOut vert_in) : TARGET
     float drive = audio_drive * (0.5 + bass + kick_onset * 0.7 + band_activation * 0.6);
 
     float bs = beat_sync;
-    float beat = (bs < 0.5) ? pow(1.0 - beat_phase, 3.0) : pow(1.0 - beat_1_4, 3.0);
+    float beat = (bs < 0.5) ? pow(saturate(1.0 - beat_phase), 3.0) : pow(saturate(1.0 - beat_1_4), 3.0);
 
     int sm = (int)style_mode;
 
@@ -116,12 +116,13 @@ float4 PSMonoOutline(VertInOut vert_in) : TARGET
         return float4(col, v);
     }
 
-    float2 px = 1.0 / resolution;
+    float2 px = 1.0 / max(resolution, float2(1.0, 1.0));
     bool use_5x5 = (kernel_size > 0.5);
 
     /* Multi-radius Sobel: combine fine + coarse edges for a thicker look.
-     * 5x5 mode samples wider for cleaner thick edges. */
-    float thick_mul = 1.0 + drive * 1.4 + kick_onset * 0.6;
+     * Beat breathes the line thickness; 5x5 mode samples wider for
+     * cleaner thick edges. */
+    float thick_mul = 1.0 + drive * 1.4 + kick_onset * 0.6 + beat * 0.8;
     float edge_fine = sobel_lum(uv, px);
     float edge_coarse = sobel_lum(uv, px * (use_5x5 ? 2.5 : 2.0));
     float edge = max(edge_fine, edge_coarse * 0.75);
@@ -137,10 +138,12 @@ float4 PSMonoOutline(VertInOut vert_in) : TARGET
         edge = lerp(edge, max(edge, e_avg), 0.4);
     }
 
-    /* Threshold & smoothstep softening */
+    /* Threshold & smoothstep softening. A minimum ramp width keeps the
+     * edges stable instead of sparkling single-pixel noise. */
     float thresh = threshold * (1.0 - kick_onset * 0.35);
     float thick = edge_thickness * thick_mul;
-    float edge_v = smoothstep(thresh, thresh + thick * 60.0, edge);
+    float ramp = max(thick * 60.0, 3.0 / max(resolution.y, 1.0) * 40.0);
+    float edge_v = smoothstep(thresh, thresh + ramp, edge);
 
     /* Optional invert on beat */
     float invert_flag = (invert_on_beat > 0.5 && beat > 0.6) ? 1.0 : 0.0;
@@ -161,7 +164,7 @@ float4 PSMonoOutline(VertInOut vert_in) : TARGET
         float3 fill = lerp(float3(0.06, 0.06, 0.06), col_outline * 0.65, L);
         col = lerp(fill, col_outline, v);
     } else if (sm == 2) {
-        /* Inverse: light areas → outlined, rest = inverted source */
+        /* Inverse: bright areas get outlined, rest = inverted source */
         float4 src = image.Sample(texSampler, uv);
         float3 inv = float3(1, 1, 1) - src.rgb;
         col = lerp(inv * 0.55, col_outline, v);

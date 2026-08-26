@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Spectrum Radial (Pro)
  * Circular spectrum analyzer with multiple display modes,
  * inner ring pulse, mirroring, beat-driven spin.
@@ -71,7 +71,7 @@ float3 ring_color(int cmode, float norm_pos, float mag)
         float t = norm_pos + time * 0.08;
         return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 1.0, 1.0) * t + float3(0.0, 0.33, 0.67)));
     } else {
-        /* Heat: amplitude → black-red-yellow-white */
+        /* Heat: amplitude â†’ black-red-yellow-white */
         float3 c1 = float3(0.05, 0.0, 0.05);
         float3 c2 = float3(1.0, 0.1, 0.0);
         float3 c3 = float3(1.0, 0.85, 0.2);
@@ -91,7 +91,7 @@ float4 PSSpectrumRadial(VertInOut vert_in) : TARGET
     float bass = bands.x;
     float treble = bands.w;
     float beat_drive = max(beat_reactivity, 0.0);
-    float beat = pow(1.0 - beat_phase, 3.0) * beat_drive;
+    float beat = pow(saturate(1.0 - beat_phase), 3.0) * beat_drive;
     float onset = saturate(onset_strength * beat_drive);
 
     float r = length(p);
@@ -116,7 +116,7 @@ float4 PSSpectrumRadial(VertInOut vert_in) : TARGET
     if (mirror == 1) {
         spec_pos = abs(angle_norm - 0.5) * 2.0;
     } else if (mirror == 2) {
-        /* Quarter symmetry — kaleidoscopic */
+        /* Quarter symmetry â€” kaleidoscopic */
         float sec = frac(angle_norm * 4.0);
         spec_pos = abs(sec - 0.5) * 2.0;
     } else {

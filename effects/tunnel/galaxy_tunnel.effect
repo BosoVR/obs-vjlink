@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Galaxy Tunnel (Pro v2)
  * Star field flying through volumetric nebula tunnel,
  * palette-aware nebula color, kick-driven warp pulse.
@@ -73,7 +73,7 @@ float4 PSGalaxyTunnel(VertInOut vert_in) : TARGET
     float kick = kick_onset * ad;
     float onset = onset_strength * ad;
     float drive = ad * (0.5 + bass + kick * 0.5);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     float spd = max(fly_speed, 0.1) * (1.0 + bass * 1.0 + kick * 0.3);
     float depth = time * spd;

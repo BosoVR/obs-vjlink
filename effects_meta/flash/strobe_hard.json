@@ -35,7 +35,7 @@
                    },
                    {
                        "name":  "strobe_rate",
-                       "label":  "Strobe Rate",
+                       "label":  "Strobe Rate (Hz)",
                        "type":  "float",
                        "default":  1.0,
                        "min":  0.0,

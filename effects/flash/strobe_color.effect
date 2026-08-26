@@ -32,6 +32,7 @@ uniform float flash_color_r;
 uniform float flash_color_g;
 uniform float flash_color_b;
 uniform float color_cycle;
+uniform float strobe_rate;
 
 sampler_state texSampler {
     Filter   = Linear;
@@ -77,7 +78,9 @@ float4 PSStrobeColor(VertInOut vert_in) : TARGET
     float pad = pad_trigger * max(0.25, pad_velocity);
     float reactor = saturate(max(band_activation, max(transient, pad)) * max(audio_drive, 0.0) *
         lerp(0.75, 1.55, macro_energy));
-    float pulse = frac(beat_1_8 + time * macro_speed * 0.015) < 0.42 ? 1.0 : 0.45;
+        /* strobe_rate is real Hz, consistent with the strobe family. */
+    float rate = max(strobe_rate, 0.0);
+    float pulse = frac(beat_1_8 + time * rate * lerp(0.5, 1.5, macro_speed)) < 0.42 ? 1.0 : 0.45;
     float safety = strobe_safety > 0.001 ? saturate(strobe_safety) : 1.0;
     float strength = reactor * pulse *
         ( intensity > 0.01 ? saturate(intensity) : 1.0 ) *

@@ -28,6 +28,16 @@
 #define SILENCE_THRESHOLD   0.005f  /* flux below this = silence */
 #define SILENCE_RESET_HOPS  200     /* ~2 seconds of silence before reset */
 
+/* Manual tap: suppress auto-correlation for ~8s after a tap so the
+ * tapped tempo is not immediately overwritten by the detector. */
+#define TAP_HOLD_HOPS       750
+
+/* Half-tempo lock rescue: if the autocorrelation locks below the techno
+ * floor (120 BPM) and the octave-up lag shows comparable correlation,
+ * prefer the faster interpretation (95 -> 190 for hardtechno etc.). */
+#define TEMPO_TECHNO_FLOOR  120.0f
+#define TEMPO_UPGRADE_RATIO 0.72f
+
 struct vjlink_bpm_detector {
 	/* Previous FFT magnitudes (for spectral flux) */
 	float    *prev_magnitudes;
@@ -70,6 +80,9 @@ struct vjlink_bpm_detector {
 	/* Timing */
 	float     hop_duration_ms;  /* duration of one hop in milliseconds */
 	uint32_t  sample_rate;
+
+	/* Manual tap override */
+	uint32_t  tap_hold_hops;    /* hops remaining where auto-corr is suppressed */
 };
 
 static int float_compare(const void *a, const void *b)
@@ -210,6 +223,10 @@ static void update_ioi_histogram(struct vjlink_bpm_detector *det)
 
 static void run_autocorrelation(struct vjlink_bpm_detector *det)
 {
+	/* Manual tap override active: keep the tapped tempo stable */
+	if (det->tap_hold_hops > 0)
+		return;
+
 	/* Autocorrelation of onset strength signal */
 	uint32_t n = det->onset_count;
 	if (n < AUTOCORR_SIZE)
@@ -225,11 +242,15 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 	float max_corr = 0.0f;
 	int best_lag = 0;
 
-	/* Lag range corresponding to MIN_BPM..MAX_BPM */
+	/* Lag range corresponding to MIN_BPM..MAX_BPM, extended up to
+	 * 2x max_lag so octave-disambiguation reads at half_lag
+	 * (= double tempo) hit real computed values instead of zeros. */
 	float min_lag = 60000.0f / MAX_BPM / det->hop_duration_ms;
 	float max_lag = 60000.0f / MIN_BPM / det->hop_duration_ms;
-	int min_lag_i = (int)min_lag;
-	int max_lag_i = (int)max_lag;
+	int min_lag_i = (int)(min_lag + 0.5f);
+	int max_lag_i = (int)(max_lag * 2.0f + 0.5f);
+	if (min_lag_i < 2)
+		min_lag_i = 2;
 	if (max_lag_i >= AUTOCORR_SIZE) max_lag_i = AUTOCORR_SIZE - 1;
 
 	for (int lag = min_lag_i; lag <= max_lag_i; lag++) {
@@ -265,25 +286,27 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 	if (best_lag > 0 && max_corr > 0.1f) {
 		float bpm_from_autocorr = 60000.0f / (best_lag * det->hop_duration_ms);
 
-		/* Tempo octave disambiguation:
-		 * Check if half-tempo or double-tempo has similar autocorrelation.
-		 * Prefer the BPM that falls in the "sweet spot" range (120-185 for
-		 * hardtechno/rawstyle/hardstyle). */
+		/* Tempo octave disambiguation.
+		 * Club music (120-230 BPM) often locks onto its HALF tempo
+		 * because the every-other-beat autocorrelation peak can be
+		 * stronger than the per-beat peak. Resolve using real
+		 * correlation values at the octave lags plus a preference
+		 * window covering hardtechno/rawstyle (120-195 BPM). */
 		{
-			int half_lag = best_lag * 2;
-			int double_lag = best_lag / 2;
+			int half_lag = best_lag * 2;   /* lag of half tempo */
+			int double_lag = best_lag / 2; /* lag of double tempo */
 			float half_corr = 0.0f, double_corr = 0.0f;
 
-			if (half_lag < AUTOCORR_SIZE)
+			if (half_lag >= min_lag_i && half_lag < AUTOCORR_SIZE)
 				half_corr = det->autocorr[half_lag];
-			if (double_lag >= (int)min_lag)
+			if (double_lag >= min_lag_i)
 				double_corr = det->autocorr[double_lag];
 
 			float half_bpm = bpm_from_autocorr / 2.0f;
 			float double_bpm = bpm_from_autocorr * 2.0f;
 
-			/* Prefer BPM in 120-185 range (hardtechno sweet spot) */
-			float prefer_min = 120.0f, prefer_max = 185.0f;
+			const float prefer_min = TEMPO_TECHNO_FLOOR;
+			const float prefer_max = 195.0f;
 			bool curr_in_range = bpm_from_autocorr >= prefer_min &&
 			                     bpm_from_autocorr <= prefer_max;
 			bool half_in_range = half_bpm >= prefer_min &&
@@ -291,8 +314,8 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 			bool double_in_range = double_bpm >= prefer_min &&
 			                       double_bpm <= prefer_max;
 
-			/* If detected BPM is outside sweet spot but octave variant
-			 * is inside and has decent correlation, prefer it */
+			/* If detected BPM is outside the window but an octave
+			 * variant is inside and has decent correlation, prefer it */
 			if (!curr_in_range && half_in_range &&
 			    half_corr > max_corr * 0.6f) {
 				bpm_from_autocorr = half_bpm;
@@ -301,6 +324,19 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 			           double_corr > max_corr * 0.6f) {
 				bpm_from_autocorr = double_bpm;
 				max_corr = double_corr;
+			}
+
+			/* Half-tempo lock rescue: locked below the techno floor
+			 * while the faster period carries comparable correlation
+			 * -> evidence-based upgrade to the doubled tempo.
+			 * Also covers uptempo material (200-230 BPM) that the
+			 * preference window deliberately does not contain. */
+			if (bpm_from_autocorr >= MIN_BPM &&
+			    bpm_from_autocorr < TEMPO_TECHNO_FLOOR &&
+			    double_bpm <= MAX_BPM &&
+			    double_corr > max_corr * TEMPO_UPGRADE_RATIO) {
+				bpm_from_autocorr = double_bpm;
+				max_corr = (max_corr + double_corr) * 0.5f;
 			}
 		}
 
@@ -363,18 +399,26 @@ static void update_pll(struct vjlink_bpm_detector *det, bool is_onset)
 	/* Advance phase */
 	det->beat_phase += det->phase_increment;
 
-	/* Phase correction on onset */
+	/* Phase correction on onset, weighted by onset strength so strong
+	 * kicks/snares dominate while weak offbeat ticks (hats, 16th stabs)
+	 * barely drag the grid. Prevents beat-phase jitter on offbeat-heavy
+	 * hardtechno material. */
 	if (is_onset && det->confidence > 0.2f) {
+		float strength = det->onset_strength;
+		if (strength > 1.0f)
+			strength = 1.0f;
+		float rate = PLL_CORRECTION_RATE * (0.3f + 0.7f * strength);
+
 		/* Calculate phase error: onset should occur near phase 0 or 1 */
 		float phase_error = det->beat_phase;
 		if (phase_error > 0.5f)
 			phase_error -= 1.0f; /* wrap to [-0.5, 0.5] */
 
 		/* Correct phase */
-		det->beat_phase -= PLL_CORRECTION_RATE * phase_error;
+		det->beat_phase -= rate * phase_error;
 
 		/* Slight tempo correction */
-		det->phase_increment *= (1.0f - PLL_CORRECTION_RATE * 0.1f * phase_error);
+		det->phase_increment *= (1.0f - rate * 0.1f * phase_error);
 	}
 
 	/* Wrap phase to [0, 1) */
@@ -392,6 +436,10 @@ void vjlink_bpm_detector_process(struct vjlink_bpm_detector *det,
 		return;
 
 	det->hop_count++;
+
+	/* Decay manual tap hold */
+	if (det->tap_hold_hops > 0)
+		det->tap_hold_hops--;
 
 	/* Decay onset strength */
 	det->onset_strength *= 0.85f;
@@ -462,4 +510,28 @@ float vjlink_bpm_detector_get_confidence(struct vjlink_bpm_detector *det)
 float vjlink_bpm_detector_get_onset_strength(struct vjlink_bpm_detector *det)
 {
 	return det ? det->onset_strength : 0.0f;
+}
+
+void vjlink_bpm_detector_manual_tap(struct vjlink_bpm_detector *det, float bpm)
+{
+	if (!det || bpm <= 0.0f)
+		return;
+
+	if (bpm < 30.0f)
+		bpm = 30.0f;
+	if (bpm > 300.0f)
+		bpm = 300.0f;
+
+	det->bpm = bpm;
+	if (det->confidence < 0.35f)
+		det->confidence = 0.35f; /* enough for the PLL to correct */
+	det->beat_period_hops = 60000.0f / bpm / det->hop_duration_ms;
+	if (det->beat_period_hops > 0.0f)
+		det->phase_increment = 1.0f / det->beat_period_hops;
+	/* Tap = beat starts NOW */
+	det->beat_phase = 0.0f;
+	det->tap_hold_hops = TAP_HOLD_HOPS;
+	det->silence_counter = 0;
+
+	blog(LOG_INFO, "[VJLink] Manual BPM tap locked: %.1f BPM", bpm);
 }

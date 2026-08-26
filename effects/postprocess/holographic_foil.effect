@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Holographic Foil
  * Cyanilux-style diffraction: pseudo-tangent-space view direction,
  * UV distortion via parallax-noise, sample repeating rainbow LUT.
@@ -27,6 +27,7 @@ uniform float audio_drive;        /* 0 - 2, default 1.0 */
 uniform float bg_disable;         /* 0=show foil base, 1=show only sparkles+streaks (transparent) */
 uniform float prism_gate;         /* 0-1 LED shutter gating */
 uniform float beam_amount;        /* 0-1 diagonal laser/foil beams */
+uniform float mono_bias;          /* 0=full rainbow, 1=near-monochrome sheen (default 0.35) */
 uniform float has_input_source;
 
 sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
@@ -40,7 +41,15 @@ VertInOut VSDefault(VertInOut vert_in)
     return o;
 }
 
+float lum(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+
+/* Desaturate the interference colors toward a steel sheen */
+float3 apply_mono(float3 c, float b)
+{
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    return lerp(c, float3(l, l, l), saturate(b));
+}
 float hash11(float p) { p = frac(p * 0.1031); p *= p + 33.33; p *= p + p; return frac(p); }
 float vnoise(float2 p) {
     float2 i = floor(p), f = frac(p);
@@ -54,8 +63,8 @@ float fbm(float2 p) {
     return v;
 }
 
-/* Repeating rainbow LUT — sample at [0,1], wraps cleanly.
- * Approximates the diffraction-spectrum colors (blue→cyan→green→yellow→red→magenta→blue). */
+/* Repeating rainbow LUT â€” sample at [0,1], wraps cleanly.
+ * Approximates the diffraction-spectrum colors (blueâ†’cyanâ†’greenâ†’yellowâ†’redâ†’magentaâ†’blue). */
 float3 rainbowLUT(float t, int pid)
 {
     /* Wrap t */
@@ -88,7 +97,7 @@ float4 PSHolographic(VertInOut vert_in) : TARGET
     float onset = onset_strength * ad;
     float transient = saturate(max(kick, onset));
     float drive = ad * (0.5 + bass + max(bands_raw.x * ad, bass) * 0.45 + transient * 0.55);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     /* === PSEUDO-TANGENT-SPACE VIEW DIRECTION ===
      * No real view direction in 2D, so synthesize one from UV:
@@ -112,7 +121,7 @@ float4 PSHolographic(VertInOut vert_in) : TARGET
         fbm(uv * 2.5 + float2(7.3, 1.1) + time * shift_speed * 0.12) - 0.5
     ) * 0.30;
 
-    /* === MICROSTRUCTURE FACETS — small cells with random orientation ===
+    /* === MICROSTRUCTURE FACETS â€” small cells with random orientation ===
      * Each facet's tilt biases the diffraction direction. */
     float2 facet_uv = uv * float2(aspect, 1.0) * 50.0;
     float2 facet_id = floor(facet_uv);
@@ -131,20 +140,21 @@ float4 PSHolographic(VertInOut vert_in) : TARGET
                  + bass * 0.20
                  + kick * 0.12;
 
-    float3 foil = rainbowLUT(view_t, pid);
+    float mono_b = saturate(mono_bias);
+    float3 foil = apply_mono(rainbowLUT(view_t, pid), mono_b);
 
     /* === ANISOTROPIC SPECULAR STREAKS ===
-     * Narrow bright bands sweeping across the surface — brushed-metal feel. */
+     * Narrow bright bands sweeping across the surface â€” brushed-metal feel. */
     float streak_angle = time * shift_speed * 0.07 + facet_tilt_a * 0.1;
     float sa_c = cos(streak_angle), sa_s = sin(streak_angle);
     float2 streak_uv = float2(uv.x * sa_c - uv.y * sa_s,
                               uv.x * sa_s + uv.y * sa_c);
     float streak = pow(saturate(sin(streak_uv.x * 380.0 + facet_n * 6.0) * 0.5 + 0.5), 14.0);
 
-    /* === SPECULAR SPARKLES — facets that "wink" briefly === */
+    /* === SPECULAR SPARKLES â€” facets that "wink" briefly === */
     float sparkle_h = hash21(facet_id + floor(time * 14.0));
     float sparkle = step(0.987, sparkle_h);
-    float3 sparkle_col = rainbowLUT(view_t + 0.55, pid);
+    float3 sparkle_col = apply_mono(rainbowLUT(view_t + 0.55, pid), mono_b);
 
     float gate_lines = step(0.5, frac((uv.y + time * (0.20 + bass * 0.35)) * (10.0 + prism_gate * 28.0)));
     float gate_mask = lerp(1.0, 0.40 + gate_lines * (0.75 + transient * 0.35), saturate(prism_gate));
@@ -155,7 +165,7 @@ float4 PSHolographic(VertInOut vert_in) : TARGET
     /* === HIGH-FREQUENCY MICROSTRUCTURE NOISE adds extra rainbow shimmer === */
     float micro_n = vnoise(uv * resolution * 0.05);
     float micro_shift = (micro_n - 0.5) * 0.4;
-    float3 micro_foil = rainbowLUT(view_t + micro_shift, pid);
+    float3 micro_foil = apply_mono(rainbowLUT(view_t + micro_shift, pid), mono_b);
 
     if (!has_input) {
         /* === STANDALONE: holographic surface === */
@@ -174,9 +184,9 @@ float4 PSHolographic(VertInOut vert_in) : TARGET
                       saturate(metallic));
         }
 
-        /* Specular streak overlay (always shown — that's the visible bit when bg_off) */
+        /* Specular streak overlay (always shown â€” that's the visible bit when bg_off) */
         col += float3(1.0, 1.0, 1.0) * streak * 0.55 * (0.6 + treble * 0.6);
-        col += rainbowLUT(view_t + 0.2, pid) * beam;
+        col += apply_mono(rainbowLUT(view_t + 0.2, pid), mono_b) * beam;
         col *= gate_mask;
 
         /* Sparkles always shown */
@@ -191,7 +201,7 @@ float4 PSHolographic(VertInOut vert_in) : TARGET
         /* HDR + saturation */
         col = col / (1.0 + col * 0.32);
         float lum = dot(col, float3(0.299, 0.587, 0.114));
-        col = lerp(float3(lum, lum, lum), col, 1.28);
+        col = lerp(float3(lum, lum, lum), col, 1.28 - mono_b * 0.45);
         col = saturate(col);
 
         float a_out = max(max(col.r, col.g), col.b);
@@ -205,16 +215,26 @@ float4 PSHolographic(VertInOut vert_in) : TARGET
     /* Use input luminance to perturb LUT t (real diffraction surfaces shift hue
      * with apparent depth/contour). */
     float view_t_filter = view_t + lum_in * 0.55;
-    float3 foil_f = rainbowLUT(view_t_filter, pid);
 
-    /* Metallic-flake base: blend toward grayscale of input — gives chrome undertone */
+    /* Contour-driven tilt: luminance gradient of the source bends the
+     * foil angle locally, so the sheen reacts to the image content. */
+    float2 pxg = 1.0 / max(resolution, float2(1.0, 1.0));
+    float lx = lum(image.Sample(texSampler, uv + float2(pxg.x, 0)).rgb) -
+               lum(image.Sample(texSampler, uv - float2(pxg.x, 0)).rgb);
+    float ly = lum(image.Sample(texSampler, uv + float2(0, pxg.y)).rgb) -
+               lum(image.Sample(texSampler, uv - float2(0, pxg.y)).rgb);
+    view_t_filter += (-lx - ly) * 1.4 * (0.5 + ad);
+
+    float3 foil_f = apply_mono(rainbowLUT(view_t_filter, pid), mono_b);
+
+    /* Metallic-flake base: blend toward grayscale of input â€” gives chrome undertone */
     float3 metallic_base = lerp(src.rgb, float3(lum_in, lum_in, lum_in), saturate(metallic));
     /* Multiply foil tint onto metallic base for realistic foil look */
     float3 foiled = metallic_base * foil_f * 1.45;
 
     /* Streak overlay (additive) */
     foiled += foil_f * streak * 0.32 * (0.6 + treble * 0.5);
-    foiled += rainbowLUT(view_t_filter + 0.2, pid) * beam * 0.55;
+    foiled += apply_mono(rainbowLUT(view_t_filter + 0.2, pid), mono_b) * beam * 0.55;
     foiled *= gate_mask;
 
     /* Sparkle overlay */

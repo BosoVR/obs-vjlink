@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Hex Tunnel (Pro v2)
  * Forward-flying hex grid tunnel with palette accent, beat-driven cell pulse,
  * audio-reactive scale and forward speed.
@@ -82,10 +82,10 @@ float4 PSHexTunnel(VertInOut vert_in) : TARGET
     float onset   = onset_strength * drive;
 
     float bs = beat_sync;
-    float beat = pow(1.0 - beat_phase, 3.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
     float beat_q = (bs < 0.5) ? 0.0
-                  : (bs < 1.5 ? pow(1.0 - beat_1_4, 4.0)
-                              : pow(1.0 - beat_1_8, 4.0));
+                  : (bs < 1.5 ? pow(saturate(1.0 - beat_1_4), 4.0)
+                              : pow(saturate(1.0 - beat_1_8), 4.0));
 
     float scale = max(hex_scale, 2.0);
     float speed = tunnel_speed + bass * 0.8 + kick * 0.25;

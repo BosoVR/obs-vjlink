@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Bloom Pro
  * Single-pass approximated bloom: bright-pass + 13-tap dual gaussian blur.
  * Beat-driven intensity. Use as final post FX after generators.
@@ -24,6 +24,7 @@ uniform float palette_tint;       /* 0 - 1, default 0.0 (pure bloom) */
 uniform float mix_amount;         /* 0 - 1 */
 uniform float source_gain;        /* 0 - 2 */
 uniform float soft_clip;          /* 0 - 1 */
+uniform float quality;            /* 0=fast (17 taps), 1=full (49 taps) */
 uniform float has_input_source;
 
 sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
@@ -83,7 +84,21 @@ float3 ring(float2 uv, float2 px, float i, float w)
  * Weights for sigma ~= 3 hardcoded as constants (no array init). */
 float3 sampleBloom(float2 uv, float r)
 {
-    float2 px = (1.0 / resolution) * r;
+    float2 px = (1.0 / max(resolution, float2(1.0, 1.0))) * r;
+
+    if (quality < 0.5) {
+        /* Fast mode: center + two wide rings = 17 taps.
+         * Covers nearly the same footprint for club-distance viewing. */
+        float w0f = 0.30;
+        float waf = 0.42;
+        float wbf = 0.28;
+        float3 sumf = bs(uv) * w0f;
+        sumf += ring(uv, px * 1.8, 1.0, waf);
+        sumf += ring(uv, px * 1.8, 3.4, wbf);
+        float wsumf = w0f + (waf + wbf) * 6.0;
+        return sumf / max(wsumf, 0.001);
+    }
+
     float w0 = 0.198596;
     float w1 = 0.175713;
     float w2 = 0.121703;
@@ -114,7 +129,7 @@ float4 PSBloom(VertInOut vert_in) : TARGET
     float kick = kick_onset * ad;
     float onset = onset_strength * ad;
     float drive = ad * (0.5 + bass + kick * 0.5);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     /* Original or standalone preview source */
     float4 src = image.Sample(texSampler, uv);

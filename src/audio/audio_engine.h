@@ -44,6 +44,20 @@ void vjlink_audio_engine_get_bands(struct vjlink_audio_engine *engine,
 /* Get current RMS level */
 float vjlink_audio_engine_get_rms(struct vjlink_audio_engine *engine);
 
+/* Per-band user gain from the Audio Analyzer filter properties (0..4).
+ * Applied on top of the fixed band compensation gains. */
+void vjlink_audio_engine_set_band_gains(struct vjlink_audio_engine *engine,
+                                        const float gains[VJLINK_NUM_BANDS]);
+
+/* Enable/disable beat detection. When disabled, BPM/beat outputs decay
+ * to zero so beat-synced effects stop pulsing. */
+void vjlink_audio_engine_set_bpm_enabled(struct vjlink_audio_engine *engine,
+                                         bool enabled);
+
+/* Access the internal BPM detector (for TapBPM manual override). */
+struct vjlink_bpm_detector *vjlink_audio_engine_get_bpm_detector(
+        struct vjlink_audio_engine *engine);
+
 #ifdef __cplusplus
 }
 #endif

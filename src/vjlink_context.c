@@ -56,6 +56,7 @@ bool vjlink_context_init(void)
 	ctx->macro_speed = 0.5f;
 	ctx->macro_color = 0.5f;
 	ctx->strobe_safety_max = 1.0f;
+	ctx->strobe_rate_limit_hz = 0.0f; /* strobe rate limiter OFF by default */
 	ctx->pad_trigger = 0.0f;
 	ctx->pad_velocity = 0.0f;
 	ctx->pad_index = -1;
@@ -169,4 +170,25 @@ void vjlink_context_log_shader_error(const char *msg)
 	ctx->shader_errors[idx][255] = '\0';
 	ctx->shader_error_write = (ctx->shader_error_write + 1) & 7;
 	ctx->shader_error_count++;
+}
+
+float vjlink_strobe_limit_rate(const char *param_name, float value)
+{
+	struct vjlink_context *ctx = &g_vjlink_ctx;
+	float limit = ctx->strobe_rate_limit_hz;
+
+	if (limit <= 0.0f || !param_name)
+		return value;
+
+	if (strcmp(param_name, "flash_rate") == 0 ||
+	    strcmp(param_name, "strobe_rate") == 0) {
+		if (value > limit) {
+			blog(LOG_INFO,
+			     "[VJLink] Strobe rate limiter: '%s' %.2f Hz -> %.2f Hz",
+			     param_name, value, limit);
+			return limit;
+		}
+	}
+
+	return value;
 }

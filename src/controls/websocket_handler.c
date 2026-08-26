@@ -355,6 +355,7 @@ static void handle_get_state(obs_data_t *request_data,
 	obs_data_set_double(response_data, "macro_speed", (double)ctx->macro_speed);
 	obs_data_set_double(response_data, "macro_color", (double)ctx->macro_color);
 	obs_data_set_double(response_data, "strobe_safety", (double)ctx->strobe_safety_max);
+	obs_data_set_double(response_data, "strobe_rate_limit", (double)ctx->strobe_rate_limit_hz);
 	obs_data_set_double(response_data, "pad_trigger", (double)ctx->pad_trigger);
 	obs_data_set_double(response_data, "pad_velocity", (double)ctx->pad_velocity);
 	obs_data_set_int(response_data, "pad_index", ctx->pad_index);
@@ -1339,6 +1340,11 @@ static void handle_set_macros(obs_data_t *request_data,
 		double v = obs_data_get_double(request_data, "strobe_safety");
 		ctx->strobe_safety_max = (float)(v < 0 ? 0 : (v > 1 ? 1 : v));
 	}
+	if (obs_data_has_user_value(request_data, "strobe_rate_limit")) {
+		/* Hz cap for flash_rate/strobe_rate params. 0 = limiter OFF */
+		double v = obs_data_get_double(request_data, "strobe_rate_limit");
+		ctx->strobe_rate_limit_hz = (float)(v < 0 ? 0 : (v > 40 ? 40 : v));
+	}
 
 	obs_data_set_bool(response_data, "success", true);
 }
@@ -1400,7 +1406,8 @@ static void handle_set_band_param(obs_data_t *request_data,
 
 	for (uint32_t i = 0; i < slot->entry->param_count; i++) {
 		if (strcmp(slot->entry->params[i].name, param) == 0) {
-			slot->param_values[i][0] = (float)value;
+			slot->param_values[i][0] =
+				vjlink_strobe_limit_rate(param, (float)value);
 			obs_data_set_bool(response_data, "success", true);
 			blog(LOG_DEBUG, "[VJLink] SetBandParam band=%d '%s'=%.3f OK",
 			     band, param, value);

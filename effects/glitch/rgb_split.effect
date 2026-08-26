@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - RGB Split (Pro v3)
  * Filter: chromatic aberration on input, palette-aware accent.
  * Standalone: generates abstract neon glitch art with palette tint.
@@ -40,7 +40,7 @@ VertInOut VSDefault(VertInOut vert_in)
 float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
 float hash11(float p) { p = frac(p * 0.1031); p *= p + 33.33; p *= p + p; return frac(p); }
 
-/* Palette accent — used to tint the chromatic split + glitch overlays.
+/* Palette accent â€” used to tint the chromatic split + glitch overlays.
  * Returns 2 colors: warm accent and cold accent for opposite channels. */
 void palette_split(int pid, out float3 warm, out float3 cold) {
     if (pid == 1) {
@@ -131,10 +131,10 @@ float4 PSRgbSplit(VertInOut vert_in) : TARGET
     int pid = (int)palette_id;
 
     float bs = beat_sync;
-    float beat = pow(1.0 - beat_phase, 3.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
     float beat_q = (bs < 0.5) ? beat
-                  : (bs < 1.5 ? pow(1.0 - beat_1_4, 4.0)
-                              : pow(1.0 - beat_1_8, 4.0));
+                  : (bs < 1.5 ? pow(saturate(1.0 - beat_1_4), 4.0)
+                              : pow(saturate(1.0 - beat_1_8), 4.0));
 
     bool has_input = (has_input_source > 0.5);
 

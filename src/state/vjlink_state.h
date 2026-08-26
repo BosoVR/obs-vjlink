@@ -63,7 +63,8 @@ struct vjlink_state {
 	int schema_version;
 	char ui_mode[16];
 	char ai_mode[16];
-	double strobe_safety;
+    double strobe_safety;
+    double strobe_rate_limit_hz;   /* 0 = limiter OFF */
 	char audio_response_profile[32];
 	double audio_attack_rate;
 	double audio_release_rate;

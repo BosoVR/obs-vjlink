@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink Metaballs Effect
  * Raymarched smooth-blended metaballs with audio-reactive motion.
  * Bass drives amplitude, beat drives pulse, treble drives specular.
@@ -154,7 +154,7 @@ float4 PSMetaballs(VertInOut vert_in) : TARGET
             float spec = pow(max(dot(reflect(-light1, n), -rd), 0.0), 16.0 + treble * 32.0);
 
             /* Environment-like color based on normal */
-            float fresnel = pow(1.0 - max(dot(n, -rd), 0.0), 3.0);
+            float fresnel = pow(saturate(1.0 - max(dot(n, -rd), 0.0)), 3.0);
             float3 col1 = float3(0.3 + bass * 0.7, 0.1, 0.5 + highmid * 0.5);
             float3 col2 = float3(0.1, 0.4 + lowmid * 0.6, 0.3);
 

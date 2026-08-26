@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Liquid Metal (Pro v2)
  * Voronoi-based liquid surface with palette-aware metallic gradient,
  * audio-reactive ripples, kick-driven shockwaves.
@@ -83,7 +83,7 @@ float4 PSLiquidMetal(VertInOut vert_in) : TARGET
     float kick = kick_onset * ad;
     float onset = onset_strength * ad;
     float drive = ad * (0.5 + bass + kick * 0.5);
-    float beat_4 = pow(1.0 - beat_1_4, 4.0);
+    float beat_4 = pow(saturate(1.0 - beat_1_4), 4.0);
 
     float t = time * flow_speed * 0.4;
     float scale = max(cell_scale, 0.5);

@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Logo Extrude 3D
  * Pseudo-3D alpha extrusion for user logos. Samples the selected logo slot,
  * builds side walls from repeated alpha offsets, and shades a bevel/front face.
@@ -176,7 +176,7 @@ float4 PSLogoExtrude3DMesh(VertMeshOut vert_in) : TARGET
     float3 n = normalize(vert_in.normal);
     float3 light_dir = normalize(float3(-0.35, 0.55, -0.72));
     float diffuse = saturate(dot(n, -light_dir)) * 0.70 + 0.22;
-    float rim = pow(1.0 - saturate(abs(n.z)), 1.7) * (0.30 + bevel * 0.45);
+    float rim = pow(saturate(1.0 - saturate(abs(n.z))), 1.7) * (0.30 + bevel * 0.45);
     float side = 1.0 - smoothstep(0.68, 0.94, abs(n.z));
     float shade = diffuse + rim + hit * audio_react * 0.12;
 
@@ -193,6 +193,48 @@ float4 PSLogoExtrude3DMesh(VertMeshOut vert_in) : TARGET
     return float4(saturate(col), coverage * saturate(mesh_alpha));
 }
 
+float2 rot2(float2 v, float a)
+{
+    float c = cos(a);
+    float s = sin(a);
+    return float2(v.x * c - v.y * s, v.x * s + v.y * c);
+}
+
+/* R = Rz * Ry * Rx (row-major math consistent with mul(v, M) usage) */
+void build_rotation(float rx, float ry, float rz, out float3x3 R)
+{
+    float cx = cos(rx), sx = sin(rx);
+    float cy = cos(ry), sy = sin(ry);
+    float cz = cos(rz), sz = sin(rz);
+
+    float3x3 MX = float3x3(
+        1.0, 0.0, 0.0,
+        0.0,  cx, -sx,
+        0.0,  sx,  cx);
+    float3x3 MY = float3x3(
+         cy, 0.0, sy,
+        0.0, 1.0, 0.0,
+        -sy, 0.0, cy);
+    float3x3 MZ = float3x3(
+         cz, -sz, 0.0,
+         sz,  cz, 0.0,
+        0.0, 0.0, 1.0);
+
+    R = mul(mul(MZ, MY), MX);
+}
+
+/*
+ * True 3D extruded-logo renderer.
+ *
+ * The logo quad lives in object space: XY = logo plane (extent from
+ * Size), Z = extrusion slab (-Depth..+Depth). Each pixel casts a view
+ * ray that is transformed into object space by the INVERSE rotation,
+ * then marched through the slab. Front AND back faces show the logo
+ * texture (back face mirrored automatically by the rotation), side
+ * walls get shaded from the alpha-gradient normal, and highlights stay
+ * stable while spinning because the light is transformed with the
+ * object.
+ */
 float4 PSLogoExtrude3D(VertInOut vert_in) : TARGET
 {
     float2 uv = vert_in.uv;
@@ -204,88 +246,162 @@ float4 PSLogoExtrude3D(VertInOut vert_in) : TARGET
     float hit = max(kick_onset, beat * bass);
     float ad = max(audio_react, 0.0);
 
+    /* --- Animation state -------------------------------------------- */
     float bounce = (beat_bounce > 0.5) ? hit * 0.18 * ad : 0.0;
     float s = max(size, 0.05) * (1.0 + bounce);
-    float d = max(depth, 0.0) * (1.0 + hit * 0.35 * ad);
+    float d_hz = max(depth, 0.0) * 0.22 * (1.0 + hit * 0.35 * ad) *
+                 lerp(0.55, 1.25, saturate(s));
 
-    float rx = (rotation_x + sin(time * 0.31) * auto_rotate * 10.0) * 0.0174532925;
-    float ry = (rotation_y + cos(time * 0.27) * auto_rotate * 12.0) * 0.0174532925;
-    float rz = (rotation_z + time * spin_speed * 60.0) * 0.0174532925;
-
-    float2 p = uv - 0.5;
-    p.x *= aspect;
-    p -= float2(position_x * aspect, position_y);
-
-    float cs = cos(-rz);
-    float sn = sin(-rz);
-    p = float2(p.x * cs - p.y * sn, p.x * sn + p.y * cs);
-
-    float tilt_x = cos(rx);
-    float tilt_y = cos(ry);
-    p.y /= max(0.35, abs(tilt_x));
-    p.x /= max(0.35, abs(tilt_y));
-
-    float2 front_uv = p / s + 0.5;
-    float front = logoCoverage(front_uv);
-
-    float2 extrude_dir = normalize(float2(sin(ry) * 1.2 + 0.22, -sin(rx) * 1.1 + 0.18));
-    float2 px = 1.0 / max(resolution, float2(1.0, 1.0));
-    float parallax = clamp(perspective, 0.0, 1.0);
-    float2 step_dir = extrude_dir * d * (0.018 + parallax * 0.022);
-
-    float side = 0.0;
-    float side_depth = 0.0;
-    float rim = 0.0;
-    int max_steps = (quality < 0.5) ? 14 : ((quality < 1.5) ? 22 : 30);
-    for (int i = 1; i <= 30; i++) {
-        if (i > max_steps)
-            break;
-        float t = (float)i / (float)max_steps;
-        float2 suv = front_uv + step_dir * t / max(s, 0.05);
-        float c = logoCoverage(suv);
-        side = max(side, c * (1.0 - t * 0.55));
-        side_depth += c * (1.0 - t) / (float)max_steps;
+    /* Base angles in degrees -> radians. spin_speed drives a real
+     * turntable rotation around Y; auto_rotate adds gentle wobble. */
+    float deg2rad = 0.0174532925;
+    float rx = rotation_x * deg2rad;
+    float ry = rotation_y * deg2rad + time * spin_speed * 1.5707963;
+    float rz = rotation_z * deg2rad;
+    if (auto_rotate > 0.001) {
+        rx += sin(time * 0.31) * auto_rotate * 0.20;
+        ry += sin(time * 0.23) * auto_rotate * 0.16;
     }
 
-    float b = max(bevel, 0.0);
-    if (b > 0.001) {
-        float2 e = px * (2.0 + b * 7.0) / max(s, 0.05);
-        float edge = 0.0;
-        edge = max(edge, abs(front - logoCoverage(front_uv + float2(e.x, 0.0))));
-        edge = max(edge, abs(front - logoCoverage(front_uv - float2(e.x, 0.0))));
-        edge = max(edge, abs(front - logoCoverage(front_uv + float2(0.0, e.y))));
-        edge = max(edge, abs(front - logoCoverage(front_uv - float2(0.0, e.y))));
-        rim = saturate(edge * (0.65 + b * 2.5));
+    /* --- View ray ---------------------------------------------------- */
+    float focal = lerp(3.6, 1.7, clamp(perspective, 0.0, 1.0));
+    float cam_dist = lerp(3.1, 2.2, clamp(perspective, 0.0, 1.0));
+    float2 sp = uv - 0.5;
+    sp.x *= aspect;
+    sp -= float2(position_x * aspect, position_y);
+
+    float3 ro = float3(0.0, 0.0, -cam_dist);
+    float3 rd = normalize(float3(sp.x, -sp.y, focal));
+
+    /* Object half extents */
+    float hw = s * 0.5;
+
+    /* --- Transform ray into object space (R^T = R^-1) ---------------- */
+    float3x3 R;
+    build_rotation(rx, ry, rz, R);
+    float3x3 RT = transpose(R);
+
+    float3 q0 = mul(RT, ro);
+    float3 rdo = mul(RT, rd);
+
+    /* Slab intersect on Z (extrusion axis) */
+    float rdz = rdo.z;
+    if (abs(rdz) < 1e-5) rdz = (rdz >= 0.0 ? 1.0 : -1.0) * 1e-5;
+    float tn = (-d_hz - q0.z) / rdz;
+    float tf = ( d_hz - q0.z) / rdz;
+    float t_near = min(tn, tf);
+    float t_far  = max(tn, tf);
+    t_near = max(t_near, 0.0);
+
+    int max_steps = (quality < 0.5) ? 12 : ((quality < 1.5) ? 20 : 28);
+
+    float thr = 0.02;
+    float t_hit = -1.0;
+    float3 p_hit = float3(0, 0, 0);
+    float wall_acc = 0.0;
+    float depth_acc = 0.0;
+
+    float px_size = 1.6 / max(resolution.y, 1.0);
+
+    for (int i = 0; i < 28; i++) {
+        if (i >= max_steps || t_near >= t_far) break;
+        float t = lerp(t_near, t_far, (float(i) + 0.5) / float(max_steps));
+        float3 q = q0 + rdo * t;
+
+        /* Outside logo quad horizontally? cheap reject */
+        if (abs(q.x) > hw * 1.05 || abs(q.y) > hw * 1.05) continue;
+
+        float2 uq = q.xy / (2.0 * hw) + 0.5;
+        float c = logoCoverage(uq);
+        if (c > thr) {
+            if (t_hit < 0.0) {
+                t_hit = t;
+                p_hit = q;
+            }
+            wall_acc = max(wall_acc, c * (1.0 - float(i) / float(max_steps)));
+            depth_acc += c / float(max_steps);
+        }
     }
 
-    float4 logo_sample = sampleLogoSlot(logo_slot, saturate(front_uv));
-    float luma = dot(logo_sample.rgb, float3(0.299, 0.587, 0.114));
-    float shade = saturate(0.35 + side_light * 0.45 + dot(extrude_dir, normalize(float2(-0.4, -0.9))) * 0.25);
-    shade += rim * (0.45 + high * 0.25 * ad);
+    /* --- Shading ------------------------------------------------------ */
+    float3 col = float3(0, 0, 0);
+    float alpha = 0.0;
 
-    float3 front_col = materialColor(luma, shade + 0.3, high * ad);
-    front_col = lerp(front_col, max(logo_sample.rgb, front_col), saturate(fill_opacity));
-    float3 side_col = materialColor(luma, shade * 0.65, high * ad) * (0.55 + side_depth * 0.8);
-    side_col *= 1.0 - saturate(edge_darkness) * 0.45;
+    if (t_hit > 0.0) {
+        /* Face classification in object space */
+        float3 n_obj;
+        float face_z = abs(p_hit.z);
+        if (face_z > d_hz * 0.80) {
+            n_obj = float3(0.0, 0.0, p_hit.z >= 0.0 ? 1.0 : -1.0);
+        } else {
+            /* Side wall: normal from coverage gradient (points outward) */
+            float2 uq = p_hit.xy / (2.0 * hw) + 0.5;
+            float2 e = float2(px_size / max(s, 0.05), 0.0);
+            float gx = logoCoverage(uq + e.xy) - logoCoverage(uq - e.xy);
+            float gy = logoCoverage(uq + e.yx) - logoCoverage(uq - e.yx);
+            float2 g = float2(gx, gy);
+            float gl = length(g);
+            n_obj = gl > 1e-5
+                ? float3(-g / gl, 0.35)
+                : float3(0.0, 0.0, 1.0);
+            n_obj = normalize(n_obj);
+        }
 
-    float3 col = side_col * side + front_col * front;
-    col += float3(1.0, 1.0, 1.0) * rim * front * (0.18 + bevel * 0.25);
+        /* Light defined in VIEW space -> stays stable while spinning */
+        float3 L_view = normalize(float3(-0.38, 0.52, -0.76));
+        float3 L_obj = mul(RT, L_view);
 
-    float dist = length(p / max(s, 0.05));
-    float glow_mask = exp(-dist * 2.2) * max(front, side);
-    col += materialColor(1.0, 1.0, high * ad) * glow_mask * max(glow, 0.0) * (0.10 + hit * 0.18 * ad);
+        float diffuse = saturate(dot(n_obj, L_obj)) * 0.72 + 0.24;
+        float back = p_hit.z < 0.0 ? 0.78 : 1.0;   /* back face dimmer */
+        float wallness = 1.0 - saturate(abs(n_obj.z));
+        float rimterm = pow(saturate(wallness), 1.5) * (0.30 + bevel * 0.5);
 
+        float2 uq_hit = p_hit.xy / (2.0 * hw) + 0.5;
+        float4 logo_sample = sampleLogoSlot(logo_slot, saturate(uq_hit));
+        float luma = dot(logo_sample.rgb, float3(0.299, 0.587, 0.114));
+
+        float shade = diffuse * back + rimterm;
+        float3 front_col = materialColor(luma, shade + 0.28, high * ad);
+        front_col = lerp(front_col, max(logo_sample.rgb, front_col),
+                         saturate(fill_opacity) * (1.0 - wallness * 0.85));
+        float3 side_col = materialColor(luma, shade * 0.60, high * ad);
+        side_col *= 0.45 + side_light * 0.32;
+        side_col *= 1.0 - saturate(edge_darkness) * wallness * 0.40;
+
+        col = lerp(side_col, front_col, saturate(abs(n_obj.z)));
+        col += float3(1.0, 1.0, 1.0) * rimterm *
+               (0.14 + glow * 0.10 + hit * ad * 0.08);
+
+        alpha = saturate(max(logoCoverage(saturate(uq_hit)), wall_acc));
+    }
+
+    /* Silhouette glow even when facing edge-on */
+    if (wall_acc > 0.01 && t_hit <= 0.0) {
+        col = materialColor(0.5, 0.42, high * ad) * wall_acc * 0.85;
+        alpha = wall_acc * 0.9;
+    }
+
+    /* Soft planar drop shadow (screen-space approximation) */
     float shadow_mask = 0.0;
-    if (shadow > 0.001) {
-        float2 shadow_uv = front_uv + float2(0.045, 0.065) * (0.4 + d);
-        shadow_mask = logoCoverage(shadow_uv) * smoothstep(1.6, 0.2, dist);
-        col += float3(0.0, 0.0, 0.0) * shadow_mask;
+    if (shadow > 0.001 && alpha > 0.01) {
+        float2 planar = sp / (2.0 * hw) + 0.5;
+        float2 sh_off = float2(0.05, 0.07) * (0.4 + d_hz * 2.0);
+        shadow_mask = logoCoverage(planar + sh_off) *
+                      smoothstep(1.7, 0.15, length(sp / max(hw, 0.01))) *
+                      (1.0 - alpha);
     }
+
+    /* Glow bloom around the object */
+    float dist_c = length(sp / max(s, 0.05));
+    float glow_mask = exp(-dist_c * 2.1) * max(alpha, wall_acc);
+    col += materialColor(1.0, 1.0, high * ad) * glow_mask *
+           max(glow, 0.0) * (0.10 + hit * 0.18 * ad);
 
     float grain = hash21(uv * resolution + floor(time * 30.0));
     col += (grain - 0.5) * 0.025 * (0.3 + ad * rms);
 
-    float alpha = saturate(max(front, side) + glow_mask * glow * 0.25 + shadow_mask * shadow * 0.5);
+    alpha = saturate(alpha + glow_mask * glow * 0.18 +
+                     shadow_mask * shadow * 0.45);
     col = saturate(col);
     return float4(col, alpha);
 }

@@ -1,7 +1,7 @@
-/*
+﻿/*
  * VJLink - Concrete Pulse (Pro)
  * Brutalist concrete surface with audio-reactive cracks and pulse waves.
- * Designed for Hardtechno/Berghain-style sets — dark, raw, kick-driven.
+ * Designed for Hardtechno/Berghain-style sets â€” dark, raw, kick-driven.
  */
 
 uniform float4x4 ViewProj;
@@ -70,20 +70,20 @@ float4 PSConcretePulse(VertInOut vert_in) : TARGET
 
     float bass = bands.x;
     float bass_raw = bands_raw.x;
-    float beat = pow(1.0 - beat_phase, 3.0);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
 
     /* Beat-quantized pulse */
     float bs = beat_sync;
     float pulse_phase;
     if (bs < 0.5) pulse_phase = beat;
-    else if (bs < 1.5) pulse_phase = pow(1.0 - beat_1_4, 3.0);
-    else pulse_phase = pow(1.0 - beat_1_8, 3.0);
+    else if (bs < 1.5) pulse_phase = pow(saturate(1.0 - beat_1_4), 3.0);
+    else pulse_phase = pow(saturate(1.0 - beat_1_8), 3.0);
 
     float drive = audio_drive * (0.5 + bass + kick_onset);
 
     bool bg_off = (bg_disable > 0.5);
 
-    /* === Concrete base (FBM + grain) — only when bg enabled === */
+    /* === Concrete base (FBM + grain) â€” only when bg enabled === */
     float3 col;
     if (bg_off) {
         col = float3(0.0, 0.0, 0.0);

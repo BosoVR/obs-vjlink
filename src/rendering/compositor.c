@@ -298,7 +298,7 @@ void vjlink_compositor_set_chain_param(struct vjlink_compositor *comp,
 
 	for (uint32_t i = 0; i < node->entry->param_count; i++) {
 		if (strcmp(node->entry->params[i].name, param_name) == 0) {
-			node->param_values[i][0] = value;
+			node->param_values[i][0] = vjlink_strobe_limit_rate(param_name, value);
 			blog(LOG_DEBUG, "[VJLink] SetParam '%s'=%.3f OK (idx=%u)",
 			     param_name, value, i);
 			return;

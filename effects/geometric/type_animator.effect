@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Type Animator
  * Audio-reactive bold blocky typography for Hardtechno drops.
  * 5x7 bitmap font supports A-Z (1-26), Space (27), 0-9 (28-37).
@@ -429,7 +429,7 @@ float4 PSTypeAnimator(VertInOut vert_in) : TARGET
     if (is_custom) {
         len = customLength();
     } else {
-        /* Optional rotation through preset words (ignored in custom mode — JS rotates) */
+        /* Optional rotation through preset words (ignored in custom mode â€” JS rotates) */
         int cr = (int)change_rate;
         if (cr == 1) {
             word_idx = ((int)(beat_count * 0.25) + (int)text_choice) % 6;
@@ -498,7 +498,7 @@ float4 PSTypeAnimator(VertInOut vert_in) : TARGET
     }
 
     /* Text */
-    float beat_glow = (pow(1.0 - beat_1_4, 4.0) * 0.4 + kick_onset * 0.6) * beat_enabled;
+    float beat_glow = (pow(saturate(1.0 - beat_1_4), 4.0) * 0.4 + kick_onset * 0.6) * beat_enabled;
     float glow = max(glow_amount, 0.0);
     col += accent * outline_mask * (0.3 + glow * 0.45);
     col += accent * text_mask * (0.7 + drive * 0.5 + beat_glow + glow * 0.28);

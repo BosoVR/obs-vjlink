@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Waveform Bars (Pro)
  * Pro-grade spectrum analyzer with multiple display modes,
  * styles, color modes, peak-hold caps, log frequency mapping,
@@ -70,7 +70,7 @@ float3 bar_color(int mode, float norm_pos, float magnitude, float fi)
         /* Single base color */
         return base;
     } else if (mode < 2.5) {
-        /* Amplitude → gradient (deep red → magenta → white) */
+        /* Amplitude â†’ gradient (deep red â†’ magenta â†’ white) */
         float3 c1 = float3(0.05, 0.0, 0.15);
         float3 c2 = float3(1.0, 0.1, 0.6);
         float3 c3 = float3(1.0, 1.0, 1.0);
@@ -110,13 +110,13 @@ float bar_style_factor(int style, float bar_pos, float y_local, float magnitude)
         side *= step(y_local, magnitude);
         return max(outline * in_bar_h, side);
     } else if (style < 2.5) {
-        /* LED segments — divide bar into 16 horizontal cells */
+        /* LED segments â€” divide bar into 16 horizontal cells */
         float seg = floor(y_local * 16.0) / 16.0;
         float seg_filled = step(seg + 0.062, magnitude);
         float seg_gap = step(0.05, frac(y_local * 16.0)) * step(frac(y_local * 16.0), 0.95);
         return in_bar_h * seg_filled * seg_gap;
     } else {
-        /* Neon glow — soft edges, brighter at peak */
+        /* Neon glow â€” soft edges, brighter at peak */
         float top_glow = smoothstep(0.04, 0.0, abs(y_local - magnitude));
         float fill = step(y_local, magnitude) * smoothstep(bar_width, bar_width - 0.1, bar_edge);
         return saturate(fill * 0.6 + top_glow);
@@ -133,7 +133,7 @@ float4 PSWaveformBars(VertInOut vert_in) : TARGET
     float high = bands.z;
     float treble = bands.w;
     float beat_drive = max(beat_reactivity, 0.0);
-    float beat = pow(1.0 - beat_phase, 3.0) * beat_drive;
+    float beat = pow(saturate(1.0 - beat_phase), 3.0) * beat_drive;
     float onset = saturate(onset_strength * beat_drive);
 
     int num_bars = max(16, (int)bar_count);
@@ -190,7 +190,7 @@ float4 PSWaveformBars(VertInOut vert_in) : TARGET
     float norm_pos = (float)bar_index / (float)num_bars;
 
     float magnitude = sample_fft(norm_pos) * sens;
-    /* Sub-bass thickening — first 10% of bars get bass boost */
+    /* Sub-bass thickening â€” first 10% of bars get bass boost */
     if (norm_pos < 0.1)
         magnitude += bass * 0.35 * (1.0 - norm_pos / 0.1);
     magnitude = saturate(magnitude);
@@ -209,7 +209,7 @@ float4 PSWaveformBars(VertInOut vert_in) : TARGET
 
     if (dmode == 3) {
         /* Oscilloscope mode: trace a line based on PCM (use bands as proxy if no PCM lookup) */
-        /* Sample PCM row (y=0.375) — gives waveform [-1..1] in r */
+        /* Sample PCM row (y=0.375) â€” gives waveform [-1..1] in r */
         float4 pcm = audio_tex.Sample(texSampler, float2(u_axis, 0.375));
         float wave_y = 0.5 + (pcm.r - 0.5) * (0.6 + bass * 0.4);
         float dist = abs(uv.y - wave_y);
@@ -238,7 +238,7 @@ float4 PSWaveformBars(VertInOut vert_in) : TARGET
             alpha_acc = max(alpha_acc, cap * 0.9);
         }
 
-        /* Soft glow above bar tip — bloom */
+        /* Soft glow above bar tip â€” bloom */
         if (glow > 0.05) {
             float top_dist = abs(y_local - magnitude);
             float bloom = exp(-top_dist * (16.0 - glow * 8.0));

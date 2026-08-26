@@ -1,4 +1,4 @@
-/*
+﻿/*
  * VJLink - Pixel Sort (Pro v3)
  * Filter: aggressive directional pixel stretching with palette-aware
  * chroma. Standalone: data-streak pattern using palette colors.
@@ -120,10 +120,10 @@ float4 PSPixelSort(VertInOut vert_in) : TARGET
     int pid = (int)palette_id;
 
     float bs = beat_sync;
-    float beat = pow(1.0 - beat_phase, 2.0);
+    float beat = pow(saturate(1.0 - beat_phase), 2.0);
     float beat_q = (bs < 0.5) ? beat
-                  : (bs < 1.5 ? pow(1.0 - beat_1_4, 3.0)
-                              : pow(1.0 - beat_1_8, 3.0));
+                  : (bs < 1.5 ? pow(saturate(1.0 - beat_1_4), 3.0)
+                              : pow(saturate(1.0 - beat_1_8), 3.0));
 
     bool has_input = (has_input_source > 0.5);
 
@@ -135,12 +135,21 @@ float4 PSPixelSort(VertInOut vert_in) : TARGET
     }
 
     /* === Filter mode === */
-    float threshold = sort_threshold - bass * 0.24 - transient * 0.16;
+    /* Treble opens more regions for sorting (hats chop the image),
+     * bass/transient lower the threshold for punchy frames. */
+    float threshold = sort_threshold - bass * 0.24 - treble * 0.18
+                    - transient * 0.16;
     float direction = saturate(sort_direction);
     float max_len = max(sort_length, 0.01) + bass * 0.12 + transient * 0.14;
     float intens = saturate(sort_intensity * (1.0 + transient * 0.35 + rms * 0.15));
 
     max_len += beat_q * 0.30 * bass + transient * 0.18;
+
+    /* Transient gate: full sort power on kicks/snares, calm shimmer
+     * between - prevents the static smear-over-time look. */
+    float sort_gate = smoothstep(0.10, 0.40,
+        transient * saturate(audio_drive) + beat_q * bass * 0.55);
+    intens *= lerp(0.30, 1.0, sort_gate);
 
     float4 original = image.Sample(texSampler, uv);
     float lum = luminance(original.rgb);
@@ -159,7 +168,10 @@ float4 PSPixelSort(VertInOut vert_in) : TARGET
         sort_dir = float2(1.0 / res_safe.x, sin(angle_offset) / res_safe.y);
     }
 
-    float region_hash = hash21(floor(uv * 15.0));
+    /* Regions re-roll on transients instead of staying frozen */
+    float reseed_rate = lerp(1.0, 7.0, saturate(transient + bass * 0.5));
+    float region_hash = hash21(floor(uv * 15.0) +
+                               floor(time * reseed_rate));
     float local_len = max_len * (0.3 + region_hash * 0.7);
 
     float4 sorted_color = original;
