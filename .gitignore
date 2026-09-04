@@ -27,3 +27,4 @@ desktop.ini
 *.tmp
 *.log
 *.bak
+.worktrees/
