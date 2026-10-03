@@ -53,6 +53,10 @@ struct vjlink_effect_entry {
 	char             effect_path[512];
 	gs_effect_t     *effect;          /* compiled OBS effect */
 	bool             loaded;
+	/* Last compile failed: not retried every frame (a failing shader
+	 * used to be recompiled 60x per second), only once the file
+	 * changes - see vjlink_effect_check_hot_reload(). */
+	bool             compile_failed;
 	bool             hidden;          /* true = not shown in UI dropdowns */
 	time_t           file_mtime;      /* last modification time for hot-reload */
 

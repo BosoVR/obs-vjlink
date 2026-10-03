@@ -48,6 +48,13 @@ void vjlink_media_layers_destroy(struct vjlink_media_layers *ml)
 		ml->composite_target = NULL;
 	}
 
+	if (ml->draw_effect) {
+		obs_enter_graphics();
+		gs_effect_destroy(ml->draw_effect);
+		obs_leave_graphics();
+		ml->draw_effect = NULL;
+	}
+
 	ml->initialized = false;
 }
 
@@ -158,9 +165,39 @@ static float compute_media_opacity(struct vjlink_media_layer *layer)
 	}
 }
 
+static gs_effect_t *get_draw_effect(struct vjlink_media_layers *ml)
+{
+	if (ml->draw_effect || ml->draw_effect_failed)
+		return ml->draw_effect;
+
+	char *path = obs_module_file("effects/common/vjlink_blend.effect");
+	if (path) {
+		char *errors = NULL;
+		ml->draw_effect = gs_effect_create_from_file(path, &errors);
+		if (!ml->draw_effect)
+			blog(LOG_WARNING, "[VJLink] Media layer opacity effect "
+			     "failed to load: %s", errors ? errors : "unknown");
+		bfree(errors);
+		bfree(path);
+	}
+	if (!ml->draw_effect)
+		ml->draw_effect_failed = true;
+	return ml->draw_effect;
+}
+
+static bool any_media_layer_loaded(const struct vjlink_media_layers *ml)
+{
+	for (int i = 0; i < VJLINK_MAX_MEDIA_LAYERS; i++) {
+		if (ml->layers[i].enabled && ml->layers[i].loaded)
+			return true;
+	}
+	return false;
+}
+
 static bool render_media_layers_internal(struct vjlink_media_layers *ml,
                                          uint32_t canvas_w,
-                                         uint32_t canvas_h)
+                                         uint32_t canvas_h,
+                                         uint64_t elapsed_ns)
 {
 	if (!ml || !ml->initialized)
 		return false;
@@ -172,9 +209,10 @@ static bool render_media_layers_internal(struct vjlink_media_layers *ml,
 		if (!layer->enabled || !layer->loaded)
 			continue;
 
-		/* Update GIF animation */
-		gs_image_file_tick(&layer->image, 0.016667f);
-		gs_image_file_update_texture(&layer->image);
+		/* Update GIF animation. gs_image_file_tick() takes elapsed
+		 * nanoseconds; the former 0.016667f truncated to 0. */
+		if (elapsed_ns && gs_image_file_tick(&layer->image, elapsed_ns))
+			gs_image_file_update_texture(&layer->image);
 
 		/* Compute audio-reactive opacity */
 		layer->current_opacity = compute_media_opacity(layer);
@@ -187,9 +225,13 @@ static bool render_media_layers_internal(struct vjlink_media_layers *ml,
 
 		drew_any = true;
 
-		/* Calculate position and size */
-		float img_w = (float)gs_texture_get_width(tex) * layer->scale;
-		float img_h = (float)gs_texture_get_height(tex) * layer->scale;
+		/* Calculate position and size. The sprite is drawn at native
+		 * size and scaled once by the matrix below (it used to be
+		 * scaled twice, i.e. by scale^2). */
+		float tex_w = (float)gs_texture_get_width(tex);
+		float tex_h = (float)gs_texture_get_height(tex);
+		float img_w = tex_w * layer->scale;
+		float img_h = tex_h * layer->scale;
 		float x = layer->pos_x * (float)canvas_w - img_w * 0.5f;
 		float y = layer->pos_y * (float)canvas_h - img_h * 0.5f;
 
@@ -212,18 +254,34 @@ static bool render_media_layers_internal(struct vjlink_media_layers *ml,
 			break;
 		}
 
-		/* Draw the media layer */
-		gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-		gs_eparam_t *img_param = gs_effect_get_param_by_name(effect, "image");
-		gs_effect_set_texture(img_param, tex);
+		/* Draw the media layer with its audio-reactive opacity.
+		 * Fallback (no blend effect): plain draw at full opacity. */
+		gs_effect_t *effect = get_draw_effect(ml);
+		const char *tech = "Opacity";
+		if (effect) {
+			gs_effect_set_texture(
+				gs_effect_get_param_by_name(effect, "image"), tex);
+			gs_effect_set_texture(
+				gs_effect_get_param_by_name(effect, "base_tex"), tex);
+			gs_effect_set_float(
+				gs_effect_get_param_by_name(effect, "opacity"),
+				fminf(layer->current_opacity, 1.0f));
+			gs_effect_set_float(
+				gs_effect_get_param_by_name(effect, "blend_mode"),
+				(float)layer->blend_mode);
+		} else {
+			effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+			tech = "Draw";
+			gs_effect_set_texture(
+				gs_effect_get_param_by_name(effect, "image"), tex);
+		}
 
 		gs_matrix_push();
 		gs_matrix_translate3f(x, y, 0.0f);
 		gs_matrix_scale3f(layer->scale, layer->scale, 1.0f);
 
-		while (gs_effect_loop(effect, "Draw")) {
-			gs_draw_sprite(tex, 0,
-				(uint32_t)(img_w), (uint32_t)(img_h));
+		while (gs_effect_loop(effect, tech)) {
+			gs_draw_sprite(tex, 0, (uint32_t)tex_w, (uint32_t)tex_h);
 		}
 
 		gs_matrix_pop();
@@ -234,16 +292,22 @@ static bool render_media_layers_internal(struct vjlink_media_layers *ml,
 }
 
 void vjlink_media_layers_render(struct vjlink_media_layers *ml,
-                                 uint32_t canvas_w, uint32_t canvas_h)
+                                 uint32_t canvas_w, uint32_t canvas_h,
+                                 uint64_t elapsed_ns)
 {
-	render_media_layers_internal(ml, canvas_w, canvas_h);
+	render_media_layers_internal(ml, canvas_w, canvas_h, elapsed_ns);
 }
 
 gs_texture_t *vjlink_media_layers_render_texture(struct vjlink_media_layers *ml,
                                                  uint32_t canvas_w,
-                                                 uint32_t canvas_h)
+                                                 uint32_t canvas_h,
+                                                 uint64_t elapsed_ns)
 {
 	if (!ml || !ml->initialized)
+		return NULL;
+
+	/* No media loaded: skip the full-resolution clear pass every frame */
+	if (!any_media_layer_loaded(ml))
 		return NULL;
 
 	if (!ml->composite_target)
@@ -264,7 +328,8 @@ gs_texture_t *vjlink_media_layers_render_texture(struct vjlink_media_layers *ml,
 	         -100.0f, 100.0f);
 	gs_matrix_identity();
 
-	bool drew_any = render_media_layers_internal(ml, canvas_w, canvas_h);
+	bool drew_any = render_media_layers_internal(ml, canvas_w, canvas_h,
+	                                             elapsed_ns);
 
 	gs_texrender_end(ml->composite_target);
 

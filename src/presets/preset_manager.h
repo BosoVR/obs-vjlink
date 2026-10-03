@@ -9,6 +9,8 @@ extern "C" {
 
 #define VJLINK_MAX_PRESETS 256
 
+struct vjlink_compositor;
+
 /* Preset animation binding */
 struct vjlink_anim_binding {
 	char  param_name[64];
@@ -33,7 +35,10 @@ struct vjlink_preset {
 		bool                    enabled;
 		enum vjlink_blend_mode  blend_mode;
 		float                   blend_alpha;
+		/* Indexed like the effect's metadata params; only entries
+		 * with param_set[i] were given by the preset file. */
 		float                   params[VJLINK_MAX_PARAMS][4];
+		bool                    param_set[VJLINK_MAX_PARAMS];
 		struct vjlink_anim_binding anims[VJLINK_MAX_PARAMS];
 		uint32_t                anim_count;
 	} chain[VJLINK_MAX_CHAIN];
@@ -74,7 +79,8 @@ void vjlink_preset_scan_directory(const char *path);
 /* Get total loaded preset count */
 int vjlink_preset_manager_get_count(void);
 
-/* Apply preset by index (for hotkey navigation) */
+/* Apply preset by index (hotkeys, WebSocket). Queues the full chain,
+ * blend modes and preset params for the compositor render thread. */
 bool vjlink_preset_apply_by_index(int index);
 
 /* Apply preset by name (for websocket) */

@@ -116,8 +116,13 @@ void vjlink_osc_configure(bool enabled, const char *host, int port, int rate_hz)
 	g_osc.addr.sin_port = htons((u_short)g_osc.port);
 	if (inet_pton(AF_INET, g_osc.host, &g_osc.addr.sin_addr) == 1) {
 		g_osc.addr_valid = true;
+	} else if (strcmp(g_osc.host, "localhost") == 0) {
+		inet_pton(AF_INET, "127.0.0.1", &g_osc.addr.sin_addr);
+		g_osc.addr_valid = true;
 	} else {
 		g_osc.addr_valid = false;
+		blog(LOG_WARNING, "[VJLink] OSC: invalid IPv4 host '%s'",
+		     g_osc.host);
 	}
 
 	if (enabled && !g_osc.sock) vjlink_osc_init();
@@ -211,10 +216,10 @@ void vjlink_osc_tick(void)
 	if (!g_osc.sock) {
 		if (!vjlink_osc_init()) return;
 	}
-	if (!g_osc.addr_valid) {
-		vjlink_osc_configure(g_osc.enabled, g_osc.host, g_osc.port, g_osc.rate_hz);
-		if (!g_osc.addr_valid) return;
-	}
+	/* Invalid host: vjlink_osc_configure() already logged it. Don't
+	 * re-run it here - that re-logged at every video tick (60x/s). */
+	if (!g_osc.addr_valid)
+		return;
 
 	uint32_t now = now_ms();
 	uint32_t interval = (g_osc.rate_hz > 0) ? (1000 / g_osc.rate_hz) : 33;

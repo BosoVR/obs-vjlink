@@ -1,5 +1,6 @@
 #include "preset_manager.h"
 #include "rendering/compositor.h"
+#include "vjlink_context.h"
 #include "cjson/cJSON.h"
 #include <obs-module.h>
 #include <util/dstr.h>
@@ -127,17 +128,24 @@ bool vjlink_preset_load_file(const char *path)
 			preset->chain[i].blend_alpha = (j && cJSON_IsNumber(j))
 				? (float)j->valuedouble : 1.0f;
 
-			/* Parse params object */
+			/* Parse params object. Values are matched to the
+			 * effect's metadata params by name - JSON key order
+			 * has nothing to do with the uniform order. */
 			cJSON *params = cJSON_GetObjectItem(node, "params");
-			if (params && cJSON_IsObject(params)) {
-				cJSON *p = params->child;
-				int pi = 0;
-				while (p && pi < VJLINK_MAX_PARAMS) {
-					if (cJSON_IsNumber(p)) {
-						preset->chain[i].params[pi][0] = (float)p->valuedouble;
+			struct vjlink_effect_entry *fx =
+				vjlink_effect_system_find(preset->chain[i].effect_id);
+			if (params && cJSON_IsObject(params) && fx) {
+				for (cJSON *p = params->child; p; p = p->next) {
+					if (!cJSON_IsNumber(p) || !p->string)
+						continue;
+					for (uint32_t pi = 0; pi < fx->param_count; pi++) {
+						if (strcmp(fx->params[pi].name, p->string) == 0) {
+							preset->chain[i].params[pi][0] =
+								(float)p->valuedouble;
+							preset->chain[i].param_set[pi] = true;
+							break;
+						}
 					}
-					p = p->next;
-					pi++;
 				}
 			}
 
@@ -229,6 +237,22 @@ bool vjlink_preset_load_file(const char *path)
 	}
 
 	cJSON_Delete(root);
+
+	/* Built-in presets only carry "preset_name": derive a stable id from
+	 * the file name so vjlink_preset_find() can resolve them. */
+	if (!preset->id[0]) {
+		const char *base = strrchr(path, '/');
+		const char *bslash = strrchr(path, '\\');
+		if (!base || (bslash && bslash > base))
+			base = bslash;
+		base = base ? base + 1 : path;
+		strncpy(preset->id, base, sizeof(preset->id) - 1);
+		char *dot = strrchr(preset->id, '.');
+		if (dot)
+			*dot = '\0';
+	}
+	if (!preset->name[0])
+		strncpy(preset->name, preset->id, sizeof(preset->name) - 1);
 
 	g_preset_count++;
 	blog(LOG_INFO, "[VJLink] Loaded preset: %s (%s)", preset->name, preset->id);
@@ -413,13 +437,46 @@ bool vjlink_preset_apply_by_index(int index)
 	blog(LOG_INFO, "[VJLink] Applying preset by index %d: %s",
 	     index, preset->name);
 
-	/* Note: The actual compositor application requires the compositor
-	 * instance. The compositor_source will pick up preset changes
-	 * through the global context on next render. We store the active
-	 * preset ID for the compositor to read. */
+	/* The compositor lives on the render thread: queue the whole chain
+	 * (with blend modes) plus the preset's param values there. */
 	struct vjlink_context *ctx = vjlink_get_context();
-	UNUSED_PARAMETER(ctx);
+	uint32_t node_of_slot[VJLINK_MAX_CHAIN];
+	int n = 0;
 
+	pthread_mutex_lock(&ctx->mutex);
+	for (uint32_t i = 0; i < preset->chain_length && n < VJLINK_MAX_CHAIN; i++) {
+		if (!preset->chain[i].effect_id[0] || !preset->chain[i].enabled)
+			continue;
+		strncpy(ctx->pending_chain[n].effect_id, preset->chain[i].effect_id,
+		        sizeof(ctx->pending_chain[n].effect_id) - 1);
+		ctx->pending_chain[n].effect_id[sizeof(ctx->pending_chain[n].effect_id) - 1] = '\0';
+		ctx->pending_chain[n].blend_mode = (int)preset->chain[i].blend_mode;
+		ctx->pending_chain[n].blend_alpha = preset->chain[i].blend_alpha;
+		node_of_slot[n] = i;
+		n++;
+	}
+	ctx->pending_chain_count = n;
+	ctx->pending_chain_replace = true;
+	/* Params queued for the previous chain no longer apply */
+	ctx->pending_param_count = 0;
+	/* A quantized single-effect switch must not override the preset */
+	ctx->effect_pending = false;
+	pthread_mutex_unlock(&ctx->mutex);
+
+	for (int slot = 0; slot < n; slot++) {
+		uint32_t i = node_of_slot[slot];
+		struct vjlink_effect_entry *fx =
+			vjlink_effect_system_find(preset->chain[i].effect_id);
+		if (!fx)
+			continue;
+		for (uint32_t p = 0; p < fx->param_count && p < VJLINK_MAX_PARAMS; p++) {
+			if (preset->chain[i].param_set[p])
+				vjlink_queue_param(slot, fx->params[p].name,
+				                   preset->chain[i].params[p][0]);
+		}
+	}
+
+	ctx->active_preset_index = index;
 	return true;
 }
 

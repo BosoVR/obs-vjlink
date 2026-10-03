@@ -5,6 +5,7 @@
 #include "audio/audio_texture.h"
 #include <obs-module.h>
 #include <graphics/matrix4.h>
+#include <util/platform.h>
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -161,6 +162,12 @@ void vjlink_compositor_destroy_renderer(struct vjlink_compositor *comp)
 	if (comp->blend_effect) {
 		gs_effect_destroy(comp->blend_effect);
 		comp->blend_effect = NULL;
+	}
+	for (int i = 0; i < 2; i++) {
+		if (comp->blend_targets[i]) {
+			gs_texrender_destroy(comp->blend_targets[i]);
+			comp->blend_targets[i] = NULL;
+		}
 	}
 	if (comp->seed_tex) {
 		gs_texture_destroy(comp->seed_tex);
@@ -617,31 +624,83 @@ static void render_effect_node(struct vjlink_compositor *comp,
 	gs_texrender_end(node->output);
 }
 
-static void apply_blend_mode(enum vjlink_blend_mode mode)
+static bool ensure_blend_effect(struct vjlink_compositor *comp)
 {
-	switch (mode) {
-	case VJLINK_BLEND_ADD:
-		gs_blend_state_push();
-		gs_enable_blending(true);
-		gs_blend_function(GS_BLEND_ONE, GS_BLEND_ONE);
-		break;
-	case VJLINK_BLEND_MULTIPLY:
-		gs_blend_state_push();
-		gs_enable_blending(true);
-		gs_blend_function(GS_BLEND_DSTCOLOR, GS_BLEND_ZERO);
-		break;
-	case VJLINK_BLEND_SCREEN:
-		gs_blend_state_push();
-		gs_enable_blending(true);
-		gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCCOLOR);
-		break;
-	case VJLINK_BLEND_NORMAL:
-	default:
-		gs_blend_state_push();
-		gs_enable_blending(true);
-		gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
-		break;
+	if (comp->blend_effect)
+		return true;
+	if (comp->blend_load_failed)
+		return false;
+
+	char *path = obs_module_file("effects/common/vjlink_blend.effect");
+	if (path) {
+		char *errors = NULL;
+		comp->blend_effect = gs_effect_create_from_file(path, &errors);
+		if (!comp->blend_effect)
+			blog(LOG_ERROR, "[VJLink] Failed to load vjlink_blend: %s",
+			     errors ? errors : "unknown");
+		bfree(errors);
+		bfree(path);
 	}
+
+	if (!comp->blend_effect) {
+		comp->blend_load_failed = true;
+		return false;
+	}
+
+	comp->blend_image = gs_effect_get_param_by_name(comp->blend_effect, "image");
+	comp->blend_base = gs_effect_get_param_by_name(comp->blend_effect, "base_tex");
+	comp->blend_opacity = gs_effect_get_param_by_name(comp->blend_effect, "opacity");
+	comp->blend_mode_param = gs_effect_get_param_by_name(comp->blend_effect, "blend_mode");
+	return true;
+}
+
+/*
+ * Composite a stacked chain layer over the chain result so far using the
+ * node's blend mode and opacity. Returns the composite texture, or the
+ * layer texture unchanged if blending is unavailable.
+ */
+static gs_texture_t *blend_chain_layer(struct vjlink_compositor *comp,
+                                       gs_texture_t *base,
+                                       gs_texture_t *layer,
+                                       enum vjlink_blend_mode mode,
+                                       float alpha, int target_idx)
+{
+	if (!base || !layer || !ensure_blend_effect(comp))
+		return layer;
+
+	gs_texrender_t **target = &comp->blend_targets[target_idx & 1];
+	if (!*target)
+		*target = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	if (!*target)
+		return layer;
+
+	gs_texrender_reset(*target);
+	if (!gs_texrender_begin(*target, comp->width, comp->height))
+		return layer;
+
+	struct vec4 clear;
+	vec4_zero(&clear);
+	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+	gs_ortho(0.0f, (float)comp->width, 0.0f, (float)comp->height,
+	         -1.0f, 1.0f);
+	gs_matrix_identity();
+
+	gs_blend_state_push();
+	gs_enable_blending(false);
+
+	gs_effect_set_texture(comp->blend_image, layer);
+	gs_effect_set_texture(comp->blend_base, base);
+	gs_effect_set_float(comp->blend_opacity, clampf_local(alpha, 0.0f, 1.0f));
+	gs_effect_set_float(comp->blend_mode_param, (float)mode);
+	while (gs_effect_loop(comp->blend_effect, "Blend")) {
+		gs_draw_sprite(layer, 0, comp->width, comp->height);
+	}
+
+	gs_blend_state_pop();
+	gs_texrender_end(*target);
+
+	gs_texture_t *out = gs_texrender_get_texture(*target);
+	return out ? out : layer;
 }
 
 gs_texture_t *vjlink_compositor_get_feedback_tex(struct vjlink_compositor *comp)
@@ -720,10 +779,14 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 	}
 
 	/* Render each effect in the chain */
+	int blend_target_idx = 0;
+	uint32_t rendered_layers = 0;
 	for (uint32_t i = 0; i < comp->chain_length; i++) {
 		struct vjlink_effect_node *node = &comp->chain[i];
 		if (!node->enabled)
 			continue;
+
+		gs_texture_t *chain_so_far = prev_output;
 
 		bool node_has_input = has_base || (i > 0);
 		if (node_uses_true3d_mesh(node)) {
@@ -736,7 +799,25 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 			                   node_has_input);
 		}
 
-		prev_output = gs_texrender_get_texture(node->output);
+		gs_texture_t *layer_tex = gs_texrender_get_texture(node->output);
+
+		/* Stacked layers (2nd and later) honour their blend mode and
+		 * opacity. Before, every layer simply replaced the previous
+		 * one, so blend/alpha from the UI, SetChain and presets had
+		 * no effect and only the last generator was visible. The
+		 * first layer keeps replace semantics (it would otherwise
+		 * blend over last frame's feedback and accumulate). */
+		if (rendered_layers > 0 && chain_so_far && layer_tex &&
+		    !(node->blend_mode == VJLINK_BLEND_NORMAL &&
+		      node->blend_alpha >= 0.999f)) {
+			layer_tex = blend_chain_layer(comp, chain_so_far, layer_tex,
+			                              node->blend_mode,
+			                              node->blend_alpha,
+			                              blend_target_idx++);
+		}
+
+		prev_output = layer_tex;
+		rendered_layers++;
 	}
 
 	/* Copy chain output to feedback buffer BEFORE band effects.
@@ -867,13 +948,17 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 		if (comp->debug_effect && comp->debug_target) {
 			struct vjlink_context *ctx = vjlink_get_context();
 
-			/* FPS counter */
+			/* FPS counter (real wall-clock time; the old fixed
+			 * 1/60 s increment always reported exactly 60) */
+			uint64_t now = os_gettime_ns();
+			if (!comp->fps_window_start_ns)
+				comp->fps_window_start_ns = now;
 			comp->frame_count += 1.0f;
-			comp->fps_timer += 0.016667f; /* ~60fps estimate */
-			if (comp->fps_timer >= 1.0f) {
-				comp->current_fps = comp->frame_count / comp->fps_timer;
+			double window_s = (double)(now - comp->fps_window_start_ns) / 1e9;
+			if (window_s >= 1.0) {
+				comp->current_fps = (float)(comp->frame_count / window_s);
 				comp->frame_count = 0.0f;
-				comp->fps_timer = 0.0f;
+				comp->fps_window_start_ns = now;
 			}
 
 			gs_texrender_reset(comp->debug_target);

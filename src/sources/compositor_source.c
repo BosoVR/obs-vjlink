@@ -10,6 +10,7 @@
 #include "controls/hotkey_manager.h"
 #include <obs-module.h>
 #include <graphics/graphics.h>
+#include <stdio.h>
 
 /*
  * VJLink Compositor Source (Phase 2)
@@ -51,6 +52,20 @@ struct vjlink_compositor_data {
 	/* Media layers and source triggers */
 	struct vjlink_media_layers    media_layers;
 	struct vjlink_source_triggers source_triggers;
+
+	/* Resize requested from update() (UI thread); applied on the
+	 * graphics thread because it recreates GPU render targets. */
+	bool                       needs_resize;
+
+	/* Animated GIF time accumulated in video_tick, consumed in render */
+	uint64_t                   pending_anim_ns;
+
+	/* Render the chain once per OBS frame. video_render runs once per
+	 * view (preview, program, projectors); re-rendering for each view
+	 * multiplied GPU cost and advanced feedback/band envelopes faster. */
+	bool                       frame_dirty;
+	bool                       has_cached_output;
+	gs_texture_t              *cached_output;
 };
 
 static const char *vjlink_compositor_name(void *unused)
@@ -139,15 +154,15 @@ static void vjlink_compositor_update(void *data, obs_data_t *settings)
 	uint32_t new_width = (uint32_t)obs_data_get_int(settings, "width");
 	uint32_t new_height = (uint32_t)obs_data_get_int(settings, "height");
 
+	/* update() runs on the UI thread: only record the new size, the
+	 * render targets are recreated in video_render (graphics thread). */
 	if (new_width > 0 && new_width != comp->width) {
 		comp->width = new_width;
-		if (comp->renderer)
-			vjlink_compositor_resize(comp->renderer, comp->width, comp->height);
+		comp->needs_resize = true;
 	}
 	if (new_height > 0 && new_height != comp->height) {
 		comp->height = new_height;
-		if (comp->renderer)
-			vjlink_compositor_resize(comp->renderer, comp->width, comp->height);
+		comp->needs_resize = true;
 	}
 
 	const char *effect = obs_data_get_string(settings, "effect");
@@ -359,8 +374,14 @@ static obs_properties_t *vjlink_compositor_properties(void *data)
 	{
 		struct vjlink_context *ctx = vjlink_get_context();
 		if (ctx->has_error && ctx->last_error[0]) {
-			obs_properties_add_text(props, "last_error_display",
-				ctx->last_error, OBS_TEXT_INFO_WARNING);
+			/* OBS_TEXT_INFO_WARNING is an info *subtype*; passed as
+			 * the text type it equals OBS_TEXT_PASSWORD and the
+			 * error was shown as a masked password field. */
+			obs_property_t *err = obs_properties_add_text(props,
+				"last_error_display", ctx->last_error,
+				OBS_TEXT_INFO);
+			obs_property_text_set_info_type(err,
+				OBS_TEXT_INFO_WARNING);
 		}
 	}
 
@@ -403,9 +424,19 @@ static void vjlink_compositor_defaults(obs_data_t *settings)
 
 static void vjlink_compositor_tick(void *data, float seconds)
 {
-	UNUSED_PARAMETER(data);
+	struct vjlink_compositor_data *comp = data;
 	vjlink_tick_time(seconds);
 	vjlink_osc_tick();
+
+	if (comp) {
+		comp->frame_dirty = true;
+		if (seconds > 0.0f && seconds < 1.0f)
+			comp->pending_anim_ns += (uint64_t)(seconds * 1000000000.0f);
+
+		/* Scene item visibility is changed here, outside the scene
+		 * render pass that calls video_render. */
+		vjlink_source_triggers_update(&comp->source_triggers, seconds);
+	}
 }
 
 static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
@@ -418,10 +449,20 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 	if (!ctx->gpu_checked)
 		vjlink_check_gpu_caps();
 
+	/* Apply a resolution change requested from update() */
+	if (comp->needs_resize && comp->renderer) {
+		comp->needs_resize = false;
+		vjlink_compositor_resize(comp->renderer, comp->width, comp->height);
+		comp->has_cached_output = false;
+	}
+
 	/* Lazy-init renderer (must be in graphics context) */
 	if (!comp->renderer) {
 		comp->renderer = vjlink_compositor_create_renderer(
 			comp->width, comp->height);
+		if (!comp->renderer)
+			return;
+		comp->needs_resize = false;
 		comp->needs_effect_update = true;
 		comp->needs_band_update = true;
 
@@ -502,7 +543,18 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		}
 	}
 
-	/* Update logo textures for GIF animation + sync to context (3 slots) */
+	/* Render the heavy part only once per OBS frame (see frame_dirty) */
+	bool do_render = comp->frame_dirty || !comp->has_cached_output;
+	uint64_t anim_ns = 0;
+	if (do_render) {
+		comp->frame_dirty = false;
+		anim_ns = comp->pending_anim_ns;
+		comp->pending_anim_ns = 0;
+	}
+
+	/* Update logo textures for GIF animation + sync to context (3 slots).
+	 * gs_image_file_tick() takes elapsed *nanoseconds* (uint64); the
+	 * former 0.016667f argument truncated to 0 and GIFs never moved. */
 	{
 		gs_image_file_t *images[3] = {
 			&comp->logo_image, &comp->logo_image2, &comp->logo_image3
@@ -515,8 +567,8 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		};
 		for (int li = 0; li < 3; li++) {
 			if (loaded[li]) {
-				gs_image_file_tick(images[li], 0.016667f);
-				gs_image_file_update_texture(images[li]);
+				if (anim_ns && gs_image_file_tick(images[li], anim_ns))
+					gs_image_file_update_texture(images[li]);
 				*ctx_tex[li] = images[li]->texture;
 			}
 		}
@@ -554,17 +606,51 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 
 	/* Apply pending chain replacement (multi-effect stack from UI) */
 	if (ctx->pending_chain_replace && comp->renderer) {
+		pthread_mutex_lock(&ctx->mutex);
 		ctx->pending_chain_replace = false;
-		vjlink_compositor_chain_clear(comp->renderer);
 		int n = ctx->pending_chain_count;
-		if (n > 8) n = 8;
-		for (int i = 0; i < n; i++) {
+		if (n > VJLINK_MAX_CHAIN) n = VJLINK_MAX_CHAIN;
+
+		/* Same effects in the same order (e.g. the UI's opacity or
+		 * blend control re-sending SetChain on every slider step):
+		 * only update blend mode/alpha. Rebuilding the chain reset
+		 * every layer's params to their defaults on each step. */
+		struct vjlink_compositor *r = comp->renderer;
+		uint32_t matched = 0;
+		bool same_layout = true;
+		for (int i = 0; i < n && same_layout; i++) {
 			const char *id = ctx->pending_chain[i].effect_id;
-			if (!id || !id[0]) continue;
-			vjlink_compositor_chain_add(
-				comp->renderer, id,
-				(enum vjlink_blend_mode)ctx->pending_chain[i].blend_mode,
-				ctx->pending_chain[i].blend_alpha);
+			if (!id[0])
+				continue;
+			if (matched >= r->chain_length ||
+			    strcmp(r->chain[matched].effect_id, id) != 0)
+				same_layout = false;
+			matched++;
+		}
+		if (matched != r->chain_length)
+			same_layout = false;
+
+		if (same_layout) {
+			uint32_t slot = 0;
+			for (int i = 0; i < n; i++) {
+				if (!ctx->pending_chain[i].effect_id[0])
+					continue;
+				r->chain[slot].blend_mode = (enum vjlink_blend_mode)
+					ctx->pending_chain[i].blend_mode;
+				r->chain[slot].blend_alpha =
+					ctx->pending_chain[i].blend_alpha;
+				slot++;
+			}
+		} else {
+			vjlink_compositor_chain_clear(r);
+			for (int i = 0; i < n; i++) {
+				const char *id = ctx->pending_chain[i].effect_id;
+				if (!id[0]) continue;
+				vjlink_compositor_chain_add(
+					r, id,
+					(enum vjlink_blend_mode)ctx->pending_chain[i].blend_mode,
+					ctx->pending_chain[i].blend_alpha);
+			}
 		}
 		/* Track active_effect as the first slot for UI sync */
 		if (n > 0)
@@ -572,6 +658,8 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 			        sizeof(comp->active_effect) - 1);
 		else
 			comp->active_effect[0] = '\0';
+		pthread_mutex_unlock(&ctx->mutex);
+		comp->needs_effect_update = false;
 	}
 
 	/* Update effect selection if changed via OBS properties */
@@ -593,14 +681,17 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 
 	/* Apply pending WebSocket param changes on render thread */
 	if (ctx->pending_param_count > 0 && comp->renderer) {
+		pthread_mutex_lock(&ctx->mutex);
 		int count = ctx->pending_param_count;
 		ctx->pending_param_count = 0;
 		for (int p = 0; p < count; p++) {
 			vjlink_compositor_set_chain_param(
-				comp->renderer, 0,
+				comp->renderer,
+				(uint32_t)ctx->pending_params[p].chain_index,
 				ctx->pending_params[p].name,
 				ctx->pending_params[p].value);
 		}
+		pthread_mutex_unlock(&ctx->mutex);
 	}
 
 	/* Update per-band effect assignments */
@@ -636,20 +727,29 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		while (gs_effect_loop(solid, "Solid")) {
 			gs_draw_sprite(NULL, 0, comp->width, comp->height);
 		}
-		vjlink_source_triggers_update(&comp->source_triggers);
 		return;
 	}
 
-	/* Render media layers into an offscreen base texture first.
-	 * This lets filter/post effects (glitch, VHS, datamosh, feedback)
-	 * process user media instead of being drawn before it. */
-	gs_texture_t *media_base = vjlink_media_layers_render_texture(
-		&comp->media_layers, comp->width, comp->height);
-
-	/* Render the effect chain (also handles band effects when chain_length==0) */
 	if (comp->renderer) {
-		gs_texture_t *output = vjlink_compositor_render(comp->renderer,
-		                                                 media_base);
+		gs_texture_t *output;
+		if (do_render) {
+			/* Render media layers into an offscreen base texture
+			 * first. This lets filter/post effects (glitch, VHS,
+			 * datamosh, feedback) process user media instead of
+			 * being drawn before it. */
+			gs_texture_t *media_base = vjlink_media_layers_render_texture(
+				&comp->media_layers, comp->width, comp->height,
+				anim_ns);
+
+			/* Render the effect chain (also handles band effects
+			 * when chain_length==0) */
+			output = vjlink_compositor_render(comp->renderer, media_base);
+			comp->cached_output = output;
+			comp->has_cached_output = true;
+		} else {
+			/* Additional view in the same frame: reuse the result */
+			output = comp->cached_output;
+		}
 
 		if (output) {
 			/* Always push a blend state so OBS' default SRC_ALPHA blend
@@ -679,9 +779,10 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 			gs_blend_state_pop();
 
 			/* Store in global context for video wall sources */
-			ctx->compositor_output = comp->renderer->feedback_current
-				? comp->renderer->feedback_a
-				: comp->renderer->feedback_b;
+			if (do_render)
+				ctx->compositor_output = comp->renderer->feedback_current
+					? comp->renderer->feedback_a
+					: comp->renderer->feedback_b;
 		} else {
 			/* No output from compositor.
 			 * When transparent_bg is on: don't draw anything — OBS
@@ -702,9 +803,6 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 			ctx->compositor_output = NULL;
 		}
 	}
-
-	/* Update OBS source triggers */
-	vjlink_source_triggers_update(&comp->source_triggers);
 }
 
 struct obs_source_info vjlink_compositor_source_info = {

@@ -29,6 +29,7 @@ struct vjlink_source_trigger {
 	enum vjlink_source_trigger_mode trigger_mode;
 	bool             currently_visible;
 	bool             initial_synced;
+	float            hold_remaining;   /* seconds the source stays shown */
 };
 
 /* Source trigger system */
@@ -54,8 +55,10 @@ void vjlink_source_trigger_set_effect(struct vjlink_source_triggers *st,
 /* Clear a source trigger */
 void vjlink_source_trigger_clear(struct vjlink_source_triggers *st, int slot);
 
-/* Update all triggers (call per frame - evaluates audio and toggles sources) */
-void vjlink_source_triggers_update(struct vjlink_source_triggers *st);
+/* Update all triggers (call once per frame from video_tick, outside the
+ * scene render pass - evaluates audio and toggles sources) */
+void vjlink_source_triggers_update(struct vjlink_source_triggers *st,
+                                   float seconds);
 
 #ifdef __cplusplus
 }

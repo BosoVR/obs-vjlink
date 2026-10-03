@@ -236,6 +236,7 @@ static void scan_effects_directory(void)
 			    strcmp(id, "particle_render") == 0 ||
 			    strcmp(id, "videowall_blit") == 0 ||
 			    strcmp(id, "luma_alpha") == 0 ||
+			    strcmp(id, "vjlink_blend") == 0 ||
 			    strcmp(id, "debug_overlay") == 0 ||
 			    strcmp(id, "debug_solid") == 0 ||
 			    strcmp(id, "vjlink_test") == 0 ||
@@ -387,6 +388,9 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 	if (entry->loaded && entry->effect)
 		return true;
 
+	if (entry->compile_failed)
+		return false;
+
 	/* Compile the effect from file */
 	blog(LOG_INFO, "[VJLink] Compiling effect '%s' from: %s",
 	     entry->id, entry->effect_path);
@@ -412,6 +416,15 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 		vjlink_context_log_shader_error(err_short);
 
 		bfree(errors);
+
+		/* Remember the failure and the file time so hot-reload can
+		 * retry once the shader is edited. */
+		entry->compile_failed = true;
+		{
+			os_stat_t st;
+			if (os_stat(entry->effect_path, &st) == 0)
+				entry->file_mtime = st.st_mtime;
+		}
 		return false;
 	}
 
@@ -423,6 +436,7 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 
 	cache_standard_params(entry);
 	entry->loaded = true;
+	entry->compile_failed = false;
 
 	/* Store file modification time for hot-reload */
 	{
@@ -699,7 +713,8 @@ void vjlink_effect_set_param_vec4(struct vjlink_effect_entry *entry,
 
 bool vjlink_effect_check_hot_reload(struct vjlink_effect_entry *entry)
 {
-	if (!entry || !entry->loaded || !entry->effect_path[0])
+	if (!entry || !entry->effect_path[0] ||
+	    (!entry->loaded && !entry->compile_failed))
 		return false;
 
 	os_stat_t st;
@@ -718,6 +733,7 @@ bool vjlink_effect_check_hot_reload(struct vjlink_effect_entry *entry)
 		entry->effect = NULL;
 	}
 	entry->loaded = false;
+	entry->compile_failed = false;
 
 	/* Clear cached param handles */
 	entry->p_view_proj = NULL;

@@ -94,6 +94,7 @@ struct vjlink_context {
 
     /* Elapsed time for shaders (tick-based accumulation, no wrapping) */
     float            elapsed_time;
+    uint64_t         last_tick_frame_ts; /* dedupe ticks of multiple sources */
 
     /* GPU capability info */
     int              gpu_quality;      /* 0=low, 1=medium, 2=high */
@@ -176,11 +177,14 @@ struct vjlink_context {
     float            pad_velocity;          /* 0..1 pad pressure/velocity */
     int              pad_index;             /* active performance pad index, -1 when idle */
 
-    /* WebSocket -> Compositor param override (applied on render thread) */
+    /* WebSocket/preset -> Compositor param override (applied on render
+     * thread). Guarded by `mutex` together with pending_chain*, use
+     * vjlink_queue_param() to add entries. */
 #define VJLINK_MAX_PENDING_PARAMS 128
     struct {
         char  name[64];
         float value;
+        int   chain_index;
     } pending_params[VJLINK_MAX_PENDING_PARAMS];
     volatile int     pending_param_count;
 
@@ -220,6 +224,11 @@ float *vjlink_audio_buffer_read(void);
 
 /* Accumulate elapsed time (call from video_tick with delta seconds) */
 void vjlink_tick_time(float seconds);
+
+/* Queue a parameter change for chain slot `chain_index`; applied on the
+ * render thread. A pending entry for the same slot/param is overwritten
+ * so fast slider drags cannot overflow the queue. Thread-safe. */
+bool vjlink_queue_param(int chain_index, const char *name, float value);
 
 /* Strobe safety helper: clamps known rate params (flash_rate,
  * strobe_rate) to strobe_rate_limit_hz when a limit is active.

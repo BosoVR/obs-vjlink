@@ -13,6 +13,7 @@ typedef SOCKET socket_t;
 #include <netinet/in.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/time.h>
 typedef int socket_t;
 #define INVALID_SOCK -1
 #define closesocket_fn close
@@ -234,11 +235,33 @@ static void *server_thread_func(void *arg)
 
 		if (FD_ISSET(g_listen_sock, &readfds)) {
 			struct sockaddr_in client_addr;
+#ifdef _WIN32
 			int addr_len = sizeof(client_addr);
+#else
+			socklen_t addr_len = sizeof(client_addr);
+#endif
 			socket_t client = accept(g_listen_sock,
 				(struct sockaddr *)&client_addr, &addr_len);
 
 			if (client != INVALID_SOCK) {
+				/* Single-threaded server: a client that connects
+				 * but never sends (browser preconnect sockets do
+				 * exactly that) blocked recv() forever, hanging
+				 * the Web UI and vjlink_http_server_stop() on OBS
+				 * exit. Bound every client to 2 s. */
+#ifdef _WIN32
+				DWORD timeout_ms = 2000;
+				setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+				           (const char *)&timeout_ms, sizeof(timeout_ms));
+				setsockopt(client, SOL_SOCKET, SO_SNDTIMEO,
+				           (const char *)&timeout_ms, sizeof(timeout_ms));
+#else
+				struct timeval timeout = {2, 0};
+				setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+				           &timeout, sizeof(timeout));
+				setsockopt(client, SOL_SOCKET, SO_SNDTIMEO,
+				           &timeout, sizeof(timeout));
+#endif
 				handle_client(client);
 				closesocket_fn(client);
 			}

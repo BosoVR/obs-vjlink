@@ -1,6 +1,7 @@
 #include "tools_menu.h"
 #include "http_server.h"
 #include <obs-module.h>
+#include <util/platform.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -4182,11 +4182,21 @@ function sendOBSRequest(requestType, requestData) {
 // === State Polling ===
 function startPolling() {
   if (pollInterval) clearInterval(pollInterval);
+  let pollInFlight = false;
   pollInterval = setInterval(async () => {
-    const resp = await sendRequest('GetState');
-    if (resp && resp.responseData) {
-      const data = resp.responseData.responseData || resp.responseData;
-      updateState(data);
+    /* Never stack GetState requests: if OBS answers slower than 50 ms
+     * (busy render thread, lost reply -> 5 s timeout) the old code kept
+     * firing and piled up dozens of in-flight requests. */
+    if (pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const resp = await sendRequest('GetState');
+      if (resp && resp.responseData) {
+        const data = resp.responseData.responseData || resp.responseData;
+        updateState(data);
+      }
+    } finally {
+      pollInFlight = false;
     }
   }, 50); // 20fps polling
 }

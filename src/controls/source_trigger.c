@@ -175,7 +175,13 @@ static void set_source_visible(const char *name, bool visible)
 	}
 }
 
-void vjlink_source_triggers_update(struct vjlink_source_triggers *st)
+/* Minimum time a triggered source stays visible. Without it a band
+ * hovering around the threshold toggled scene-item visibility every frame
+ * (60 signal round trips/s through OBS, visible flicker). */
+#define SOURCE_TRIGGER_HOLD_SEC 0.12f
+
+void vjlink_source_triggers_update(struct vjlink_source_triggers *st,
+                                   float seconds)
 {
 	if (!st || !st->initialized)
 		return;
@@ -186,6 +192,14 @@ void vjlink_source_triggers_update(struct vjlink_source_triggers *st)
 			continue;
 
 		bool should_show = should_trigger(trig);
+		if (trig->trigger_mode != VJLINK_SRC_ALWAYS_ON) {
+			if (should_show) {
+				trig->hold_remaining = SOURCE_TRIGGER_HOLD_SEC;
+			} else if (trig->hold_remaining > 0.0f) {
+				trig->hold_remaining -= seconds;
+				should_show = true;
+			}
+		}
 
 		/* Force initial sync: on first update after enabling,
 		 * always set visibility regardless of current state */

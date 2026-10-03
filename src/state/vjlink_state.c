@@ -576,6 +576,8 @@ static void parse_state(cJSON *root)
 	/* Push strobe safety values live */
 	{
 		struct vjlink_context *ctx = vjlink_get_context();
+		g_state.strobe_safety = clamp_double(g_state.strobe_safety, 0.0, 1.0);
+		ctx->strobe_safety_max = (float)g_state.strobe_safety;
 		ctx->strobe_rate_limit_hz =
 			(float)clamp_double(g_state.strobe_rate_limit_hz, 0.0, 40.0);
 	}
@@ -868,6 +870,15 @@ void vjlink_state_free_profile_list(char **names, uint32_t count)
 	for (uint32_t i = 0; i < count; i++)
 		bfree(names[i]);
 	bfree(names);
+}
+
+void vjlink_state_set_strobe(double safety, double rate_limit_hz)
+{
+	if (!g_initialized)
+		vjlink_state_init();
+
+	g_state.strobe_safety = clamp_double(safety, 0.0, 1.0);
+	g_state.strobe_rate_limit_hz = clamp_double(rate_limit_hz, 0.0, 40.0);
 }
 
 void vjlink_state_set_audio_response(const char *profile, double attack,

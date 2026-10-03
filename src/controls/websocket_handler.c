@@ -135,21 +135,29 @@ static void handle_set_preset(obs_data_t *request_data,
 		return;
 	}
 
-	/* Find preset and set its first effect on the compositor */
-	bool ok = vjlink_preset_apply_by_name(name);
-	if (ok) {
-		/* Find preset to get its effect chain */
-		struct vjlink_preset *preset = vjlink_preset_find(name);
-		if (preset && preset->chain_length > 0) {
-			strncpy(ctx->pending_effect,
-			        preset->chain[0].effect_id,
-			        sizeof(ctx->pending_effect) - 1);
-			ctx->effect_pending = true;
+	/* Resolve by display name or id and apply the full preset chain
+	 * (all layers, blend modes and params) via the hotkey index so
+	 * Next/Prev continue from here and GetState reports it. */
+	int found = -1;
+	uint32_t count = vjlink_preset_get_count();
+	for (uint32_t i = 0; i < count; i++) {
+		struct vjlink_preset *p = vjlink_preset_get(i);
+		if (p && (strcmp(p->name, name) == 0 || strcmp(p->id, name) == 0)) {
+			found = (int)i;
+			break;
 		}
+	}
+
+	bool ok = found >= 0;
+	if (ok) {
+		vjlink_preset_set_index(found);
 		blog(LOG_INFO,
 		     "[VJLink] WebSocket: preset set to '%s'", name);
+	} else {
+		obs_data_set_string(response_data, "error", "Preset not found");
 	}
 	obs_data_set_bool(response_data, "success", ok);
+	obs_data_set_int(response_data, "preset_index", found);
 }
 
 static void handle_set_effect_direct(obs_data_t *request_data,
@@ -205,18 +213,23 @@ static void handle_set_param(obs_data_t *request_data,
 		/*
 		 * Queue the param change for the render thread.
 		 * Can't call gs_effect_set_* from the websocket thread.
+		 * Optional "chain_index" targets a stacked layer (default 0).
 		 */
-		struct vjlink_context *ctx = vjlink_get_context();
-		int idx = ctx->pending_param_count;
-		if (idx < VJLINK_MAX_PENDING_PARAMS) {
-			strncpy(ctx->pending_params[idx].name, param,
-			        sizeof(ctx->pending_params[idx].name) - 1);
-			ctx->pending_params[idx].name[
-				sizeof(ctx->pending_params[idx].name) - 1] = '\0';
-			ctx->pending_params[idx].value = (float)value;
-			ctx->pending_param_count = idx + 1;
+		int chain_index = 0;
+		if (obs_data_has_user_value(request_data, "chain_index"))
+			chain_index = (int)obs_data_get_int(request_data,
+			                                    "chain_index");
+		if (chain_index < 0 || chain_index >= VJLINK_MAX_CHAIN) {
+			obs_data_set_bool(response_data, "success", false);
+			obs_data_set_string(response_data, "error",
+			                    "chain_index out of range");
+			return;
 		}
-		obs_data_set_bool(response_data, "success", true);
+		bool queued = vjlink_queue_param(chain_index, param, (float)value);
+		obs_data_set_bool(response_data, "success", queued);
+		if (!queued)
+			obs_data_set_string(response_data, "error",
+			                    "Param queue full");
 	} else {
 		obs_data_set_bool(response_data, "success", false);
 		obs_data_set_string(response_data, "error",
@@ -1057,12 +1070,11 @@ static void handle_get_scene_sources(obs_data_t *request_data,
 		obs_enum_scenes(enum_all_sources_cb, &sed);
 	}
 
+	blog(LOG_INFO, "[VJLink] GetSceneSources: found %u scenes",
+	     (uint32_t)obs_data_array_count(sed.scenes_arr));
+
 	obs_data_set_array(response_data, "scenes", sed.scenes_arr);
 	obs_data_array_release(sed.scenes_arr);
-
-	blog(LOG_INFO, "[VJLink] GetSceneSources: found %u scenes",
-	     (uint32_t)obs_data_array_count(
-	         obs_data_get_array(response_data, "scenes")));
 }
 
 /* --- Sensitivity --- */
@@ -1080,12 +1092,14 @@ static void handle_set_sensitivity(obs_data_t *request_data,
 		ctx->band_sensitivity[band] = (float)value;
 		obs_data_set_bool(response_data, "success", true);
 	} else if (band == -1) {
-		/* Set all bands at once */
+		/* Set all bands at once (0 = mute is valid) */
 		for (int i = 0; i < 4; i++) {
 			char key[16];
 			snprintf(key, sizeof(key), "band_%d", i);
+			if (!obs_data_has_user_value(request_data, key))
+				continue;
 			double v = obs_data_get_double(request_data, key);
-			if (v > 0.0 && v <= 5.0)
+			if (v >= 0.0 && v <= 5.0)
 				ctx->band_sensitivity[i] = (float)v;
 		}
 		obs_data_set_bool(response_data, "success", true);
@@ -1245,10 +1259,11 @@ static void handle_set_chain(obs_data_t *request_data,
 	}
 
 	size_t n = obs_data_array_count(arr);
-	if (n > 8) n = 8;
+	if (n > VJLINK_MAX_CHAIN) n = VJLINK_MAX_CHAIN;
 
 	/* Stash the new chain in the context — it will be applied on
 	 * the render thread (we can't touch the compositor here). */
+	pthread_mutex_lock(&ctx->mutex);
 	ctx->pending_chain_count = (int)n;
 	for (size_t i = 0; i < n; i++) {
 		obs_data_t *e = obs_data_array_item(arr, i);
@@ -1256,13 +1271,26 @@ static void handle_set_chain(obs_data_t *request_data,
 		strncpy(ctx->pending_chain[i].effect_id, id ? id : "",
 		        sizeof(ctx->pending_chain[i].effect_id) - 1);
 		ctx->pending_chain[i].effect_id[63] = '\0';
-		ctx->pending_chain[i].blend_mode = (int)obs_data_get_int(e, "blend_mode");
-		ctx->pending_chain[i].blend_alpha = (float)obs_data_get_double(e, "blend_alpha");
-		if (ctx->pending_chain[i].blend_alpha <= 0.0f)
-			ctx->pending_chain[i].blend_alpha = 1.0f;
+		int mode = (int)obs_data_get_int(e, "blend_mode");
+		if (mode < VJLINK_BLEND_NORMAL || mode > VJLINK_BLEND_SCREEN)
+			mode = VJLINK_BLEND_NORMAL;
+		ctx->pending_chain[i].blend_mode = mode;
+		/* Missing alpha = fully opaque; an explicit 0 is a valid
+		 * (muted) layer opacity and must not snap back to 1. */
+		double alpha = obs_data_has_user_value(e, "blend_alpha")
+			? obs_data_get_double(e, "blend_alpha") : 1.0;
+		if (alpha < 0.0) alpha = 0.0;
+		if (alpha > 1.0) alpha = 1.0;
+		ctx->pending_chain[i].blend_alpha = (float)alpha;
 		obs_data_release(e);
 	}
 	ctx->pending_chain_replace = true;
+	/* Queued params targeted the old chain layout */
+	ctx->pending_param_count = 0;
+	ctx->effect_pending = false;
+	pthread_mutex_unlock(&ctx->mutex);
+	ctx->active_preset_index = -1;
+	vjlink_preset_set_index(-1);
 	obs_data_array_release(arr);
 
 	obs_data_set_bool(response_data, "success", true);
@@ -1345,6 +1373,10 @@ static void handle_set_macros(obs_data_t *request_data,
 		double v = obs_data_get_double(request_data, "strobe_rate_limit");
 		ctx->strobe_rate_limit_hz = (float)(v < 0 ? 0 : (v > 40 ? 40 : v));
 	}
+	/* Keep the safety settings in the persisted backend state; they
+	 * were reset to defaults on every OBS restart before. */
+	vjlink_state_set_strobe((double)ctx->strobe_safety_max,
+	                        (double)ctx->strobe_rate_limit_hz);
 
 	obs_data_set_bool(response_data, "success", true);
 }

@@ -38,8 +38,15 @@ struct vjlink_compositor {
 	/* Native GS 3D meshes for true perspective/depth effects */
 	struct vjlink_engine3d *engine3d;
 
-	/* Blend effect for compositing layers */
+	/* Blend effect for compositing stacked chain layers
+	 * (effects/common/vjlink_blend.effect, lazy-loaded) */
 	gs_effect_t    *blend_effect;
+	gs_eparam_t    *blend_image;
+	gs_eparam_t    *blend_base;
+	gs_eparam_t    *blend_opacity;
+	gs_eparam_t    *blend_mode_param;
+	bool            blend_load_failed;
+	gs_texrender_t *blend_targets[2]; /* ping-pong composite targets */
 
 	/* Seed texture: opaque black at compositor resolution.
 	 * Used as initial input_tex before feedback has content. */
@@ -69,7 +76,7 @@ struct vjlink_compositor {
 	gs_texrender_t *debug_target;
 	bool            debug_overlay;
 	float           frame_count;
-	float           fps_timer;
+	uint64_t        fps_window_start_ns;
 	float           current_fps;
 
 	/* Initialized flag */

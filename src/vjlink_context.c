@@ -157,6 +157,14 @@ void vjlink_check_gpu_caps(void)
 void vjlink_tick_time(float seconds)
 {
 	struct vjlink_context *ctx = &g_vjlink_ctx;
+
+	/* Every compositor source ticks; advance the shared clock only once
+	 * per OBS frame or time runs N times faster with N sources. */
+	uint64_t frame_ts = obs_get_video_frame_time();
+	if (frame_ts && frame_ts == ctx->last_tick_frame_ts)
+		return;
+	ctx->last_tick_frame_ts = frame_ts;
+
 	if (seconds > 0.0f && seconds < 1.0f)
 		ctx->elapsed_time += seconds;
 }
@@ -170,6 +178,38 @@ void vjlink_context_log_shader_error(const char *msg)
 	ctx->shader_errors[idx][255] = '\0';
 	ctx->shader_error_write = (ctx->shader_error_write + 1) & 7;
 	ctx->shader_error_count++;
+}
+
+bool vjlink_queue_param(int chain_index, const char *name, float value)
+{
+	struct vjlink_context *ctx = &g_vjlink_ctx;
+	bool ok = false;
+
+	if (!ctx->initialized || !name || !*name)
+		return false;
+
+	pthread_mutex_lock(&ctx->mutex);
+	int count = ctx->pending_param_count;
+	for (int i = 0; i < count; i++) {
+		if (ctx->pending_params[i].chain_index == chain_index &&
+		    strcmp(ctx->pending_params[i].name, name) == 0) {
+			ctx->pending_params[i].value = value;
+			ok = true;
+			break;
+		}
+	}
+	if (!ok && count < VJLINK_MAX_PENDING_PARAMS) {
+		strncpy(ctx->pending_params[count].name, name,
+		        sizeof(ctx->pending_params[count].name) - 1);
+		ctx->pending_params[count].name[
+			sizeof(ctx->pending_params[count].name) - 1] = '\0';
+		ctx->pending_params[count].value = value;
+		ctx->pending_params[count].chain_index = chain_index;
+		ctx->pending_param_count = count + 1;
+		ok = true;
+	}
+	pthread_mutex_unlock(&ctx->mutex);
+	return ok;
 }
 
 float vjlink_strobe_limit_rate(const char *param_name, float value)

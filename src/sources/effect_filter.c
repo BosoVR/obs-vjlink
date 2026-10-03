@@ -4,6 +4,7 @@
 #include "audio/audio_texture.h"
 #include "ui/properties_builder.h"
 #include <obs-module.h>
+#include <stdio.h>
 
 /*
  * VJLink Effect Filter
@@ -26,9 +27,12 @@
  *     texrender_end(output_texrender)
  *
  *   Phase 3 - Output to OBS:
- *     process_filter_begin(OBS_NO_DIRECT_RENDERING)
- *     set output_tex on pass_through "image"
- *     process_filter_end(pass_through)    → result into OBS pipeline
+ *     draw output_tex with the default effect (sRGB-aware, like
+ *     libobs' render_filter_tex). A second process_filter_begin/end
+ *     pair must NOT be used here: process_filter_end binds its own
+ *     freshly re-rendered source texture to "image", which overwrote
+ *     the effect output (the filter showed the unprocessed source and
+ *     rendered the source twice per frame).
  */
 
 struct vjlink_effect_filter_data {
@@ -416,25 +420,26 @@ static void vjlink_effect_filter_video_render(void *data, gs_effect_t *obs_effec
 
 	/*
 	 * ===== Phase 3: Output to OBS pipeline =====
-	 * Second process_filter_begin/end pair to properly emit
-	 * our result through the OBS filter pipeline.
-	 * This handles alpha, color space, and compositing correctly.
+	 * Draw the effect result into the current target. Phase 1 captured
+	 * the source through the linear-sRGB path (this filter has
+	 * OBS_SOURCE_SRGB), so read it back the same way.
 	 */
-	if (!obs_source_process_filter_begin(filter->source, GS_RGBA,
-	                                     OBS_NO_DIRECT_RENDERING)) {
-		return;
-	}
-
-	/* Bind our output texture to the pass-through effect's "image" */
 	gs_effect_t *pass_through = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	if (!filter->cached_passthrough_image)
 		filter->cached_passthrough_image =
 			gs_effect_get_param_by_name(pass_through, "image");
-	if (filter->cached_passthrough_image)
-		gs_effect_set_texture(filter->cached_passthrough_image, output_tex);
+	if (!filter->cached_passthrough_image)
+		return;
 
-	obs_source_process_filter_end(filter->source, pass_through,
-	                               width, height);
+	const bool prev_srgb = gs_framebuffer_srgb_enabled();
+	gs_enable_framebuffer_srgb(true);
+	gs_effect_set_texture_srgb(filter->cached_passthrough_image, output_tex);
+
+	while (gs_effect_loop(pass_through, "Draw")) {
+		gs_draw_sprite(output_tex, 0, width, height);
+	}
+
+	gs_enable_framebuffer_srgb(prev_srgb);
 }
 
 struct obs_source_info vjlink_effect_filter_info = {

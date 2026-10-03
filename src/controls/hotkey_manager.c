@@ -3,6 +3,8 @@
 #include "audio/bpm_detector.h"
 #include "presets/preset_manager.h"
 #include <obs-module.h>
+#include <util/platform.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -35,6 +37,19 @@ void vjlink_tap_beat(void)
 {
 	uint64_t now = os_gettime_ns();
 
+	/* A pause of more than 2 s starts a new tap sequence. Otherwise taps
+	 * from an earlier, different tempo stay in the average and the new
+	 * tempo only settles after 8 more taps. */
+	if (g_tap_count > 0) {
+		int last_idx = (g_tap_write_idx - 1 + TAP_HISTORY_SIZE) %
+			TAP_HISTORY_SIZE;
+		if (now - g_tap_times[last_idx] > 2000000000ULL) {
+			memset(g_tap_times, 0, sizeof(g_tap_times));
+			g_tap_count = 0;
+			g_tap_write_idx = 0;
+		}
+	}
+
 	g_tap_times[g_tap_write_idx] = now;
 	g_tap_write_idx = (g_tap_write_idx + 1) % TAP_HISTORY_SIZE;
 	if (g_tap_count < TAP_HISTORY_SIZE)
@@ -49,7 +64,8 @@ void vjlink_tap_beat(void)
 	int intervals = 0;
 
 	for (int i = 1; i < g_tap_count; i++) {
-		int idx_curr = (g_tap_write_idx - 1 - i + TAP_HISTORY_SIZE * 2) %
+		/* i=1 is the newest tap (write_idx - 1) */
+		int idx_curr = (g_tap_write_idx - i + TAP_HISTORY_SIZE * 2) %
 			TAP_HISTORY_SIZE;
 		int idx_prev = (idx_curr - 1 + TAP_HISTORY_SIZE) %
 			TAP_HISTORY_SIZE;

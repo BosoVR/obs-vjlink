@@ -32,6 +32,7 @@ if (-not (Test-Path -LiteralPath $effectsRoot)) {
                 'vjlink_test.effect',
                 'debug_overlay.effect',
                 'luma_alpha.effect',
+                'vjlink_blend.effect',
                 'videowall_blit.effect',
                 'particle_render.effect',
                 'particle_sim.effect'

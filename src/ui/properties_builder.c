@@ -2,6 +2,7 @@
 #include "rendering/effect_system.h"
 #include "presets/preset_manager.h"
 #include <obs-module.h>
+#include <stdio.h>
 #include <string.h>
 
 /*

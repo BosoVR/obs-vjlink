@@ -220,9 +220,13 @@ static void extract_bands(struct vjlink_audio_engine *engine)
 		if (user_gain > 4.0f)
 			user_gain = 4.0f;
 		mixed *= band_gains[i] * master_gain * user_gain;
+		/* Band sensitivity 0..5 (0 mutes the band) */
 		float sens = ctx->band_sensitivity[i];
-		if (sens > 0.01f)
-			mixed *= sens;
+		if (sens < 0.0f)
+			sens = 0.0f;
+		if (sens > 5.0f)
+			sens = 5.0f;
+		mixed *= sens;
 		raw[i] = db_to_normalized(mixed);
 	}
 
@@ -388,26 +392,79 @@ static void write_audio_texture(struct vjlink_audio_engine *engine)
 	ctx->rms = engine->rms;
 }
 
+/* One analysis hop: FFT, band extraction, BPM tracking and texture
+ * update. Called every VJLINK_FFT_HOP samples. */
+static void process_hop(struct vjlink_audio_engine *engine)
+{
+	run_fft(engine);
+	extract_bands(engine);
+
+	/* Feed spectral flux to BPM detector */
+	struct vjlink_context *ctx = vjlink_get_context();
+	if (engine->bpm && engine->bpm_enabled) {
+		vjlink_bpm_detector_process(engine->bpm,
+			engine->fft_magnitudes,
+			VJLINK_FFT_SIZE / 2 + 1);
+
+		float old_phase = ctx->beat_phase;
+		float new_phase = vjlink_bpm_detector_get_beat_phase(engine->bpm);
+		ctx->beat_phase = new_phase;
+		ctx->bpm = vjlink_bpm_detector_get_bpm(engine->bpm);
+		ctx->beat_confidence = vjlink_bpm_detector_get_confidence(engine->bpm);
+
+		/* Store onset strength for effects */
+		engine->onset_strength = vjlink_bpm_detector_get_onset_strength(engine->bpm);
+
+		/* BPM-derived subdivisions. beat_phase wraps 0->1 each beat;
+		 * we count beats and derive 1/8, 1/16, 2-beat, 4-beat phases.
+		 * Only a real wrap (large backwards jump) counts as a beat -
+		 * small backwards PLL corrections or a tap reset must not
+		 * advance the bar counter. */
+		if (old_phase - new_phase > 0.5f) {
+			ctx->beat_count++;
+		}
+		ctx->beat_1_4 = new_phase;
+		float p2 = new_phase * 2.0f;
+		ctx->beat_1_8 = p2 - (float)((int)p2);
+		float p4 = new_phase * 4.0f;
+		ctx->beat_1_16 = p4 - (float)((int)p4);
+		ctx->beat_2_1 = ((float)(ctx->beat_count & 1) + new_phase) * 0.5f;
+		ctx->beat_4_1 = ((float)(ctx->beat_count & 3) + new_phase) * 0.25f;
+	} else if (!engine->bpm_enabled) {
+		/* BPM disabled: decay beat outputs so beat-synced
+		 * effects stop pulsing instead of freezing mid-phase. */
+		ctx->bpm = 0.0f;
+		ctx->beat_confidence = 0.0f;
+		ctx->beat_phase *= 0.9f;
+		ctx->beat_1_4 = ctx->beat_phase;
+		ctx->beat_1_8 *= 0.9f;
+		ctx->beat_1_16 *= 0.9f;
+		ctx->beat_2_1 *= 0.9f;
+		ctx->beat_4_1 *= 0.9f;
+		engine->onset_strength *= 0.9f;
+		ctx->onset_strength = engine->onset_strength;
+	}
+
+	/* Update band history */
+	uint32_t hp = engine->history_write_pos;
+	for (int i = 0; i < VJLINK_NUM_BANDS; i++)
+		engine->band_history[hp][i] = engine->bands_smoothed[i];
+	engine->history_write_pos = (hp + 1) % VJLINK_AUDIO_TEX_WIDTH;
+
+	/* Write audio texture CPU buffer */
+	write_audio_texture(engine);
+
+	/* Swap double buffer */
+	vjlink_audio_buffer_swap();
+}
+
 void vjlink_audio_engine_process(struct vjlink_audio_engine *engine,
                                  const float *data,
                                  uint32_t frames,
                                  uint32_t channels)
 {
-	if (!engine || !data || frames == 0)
+	if (!engine || !data || frames == 0 || channels == 0)
 		return;
-
-	/* Mix down to mono and write to ring buffer */
-	for (uint32_t f = 0; f < frames; f++) {
-		float sample = 0.0f;
-		for (uint32_t c = 0; c < channels; c++) {
-			sample += data[f * channels + c];
-		}
-		sample /= (float)channels;
-
-		engine->pcm_ring[engine->pcm_write_pos] = sample;
-		engine->pcm_write_pos = (engine->pcm_write_pos + 1) % VJLINK_FFT_SIZE;
-		engine->pcm_samples_since_fft++;
-	}
 
 	/* Compute RMS over incoming frames */
 	{
@@ -424,67 +481,26 @@ void vjlink_audio_engine_process(struct vjlink_audio_engine *engine,
 		engine->rms += 0.5f * (norm_rms - engine->rms);
 	}
 
-	/* Run FFT every VJLINK_FFT_HOP samples */
-	if (engine->pcm_samples_since_fft >= VJLINK_FFT_HOP) {
-		engine->pcm_samples_since_fft = 0;
-
-		run_fft(engine);
-		extract_bands(engine);
-
-		/* Feed spectral flux to BPM detector */
-		struct vjlink_context *ctx = vjlink_get_context();
-		if (engine->bpm && engine->bpm_enabled) {
-			vjlink_bpm_detector_process(engine->bpm,
-				engine->fft_magnitudes,
-				VJLINK_FFT_SIZE / 2 + 1);
-
-			float old_phase = ctx->beat_phase;
-			float new_phase = vjlink_bpm_detector_get_beat_phase(engine->bpm);
-			ctx->beat_phase = new_phase;
-			ctx->bpm = vjlink_bpm_detector_get_bpm(engine->bpm);
-			ctx->beat_confidence = vjlink_bpm_detector_get_confidence(engine->bpm);
-
-			/* Store onset strength for effects */
-			engine->onset_strength = vjlink_bpm_detector_get_onset_strength(engine->bpm);
-
-			/* BPM-derived subdivisions. beat_phase wraps 0->1 each beat;
-			 * we count beats and derive 1/8, 1/16, 2-beat, 4-beat phases. */
-			if (new_phase < old_phase) {
-				ctx->beat_count++;
-			}
-			ctx->beat_1_4 = new_phase;
-			float p2 = new_phase * 2.0f;
-			ctx->beat_1_8 = p2 - (float)((int)p2);
-			float p4 = new_phase * 4.0f;
-			ctx->beat_1_16 = p4 - (float)((int)p4);
-			ctx->beat_2_1 = ((float)(ctx->beat_count & 1) + new_phase) * 0.5f;
-			ctx->beat_4_1 = ((float)(ctx->beat_count & 3) + new_phase) * 0.25f;
-		} else if (!engine->bpm_enabled) {
-			/* BPM disabled: decay beat outputs so beat-synced
-			 * effects stop pulsing instead of freezing mid-phase. */
-			ctx->bpm = 0.0f;
-			ctx->beat_confidence = 0.0f;
-			ctx->beat_phase *= 0.9f;
-			ctx->beat_1_4 = ctx->beat_phase;
-			ctx->beat_1_8 *= 0.9f;
-			ctx->beat_1_16 *= 0.9f;
-			ctx->beat_2_1 *= 0.9f;
-			ctx->beat_4_1 *= 0.9f;
-			engine->onset_strength *= 0.9f;
-			ctx->onset_strength = engine->onset_strength;
+	/* Mix down to mono, write to ring buffer and run one analysis hop
+	 * every VJLINK_FFT_HOP samples. OBS delivers 1024-frame packets, so
+	 * the hop must be processed inside the loop - running it once per
+	 * packet would halve the analysis rate and break the hop timing the
+	 * BPM detector relies on. */
+	for (uint32_t f = 0; f < frames; f++) {
+		float sample = 0.0f;
+		for (uint32_t c = 0; c < channels; c++) {
+			sample += data[f * channels + c];
 		}
+		sample /= (float)channels;
 
-		/* Update band history */
-		uint32_t hp = engine->history_write_pos;
-		for (int i = 0; i < VJLINK_NUM_BANDS; i++)
-			engine->band_history[hp][i] = engine->bands_smoothed[i];
-		engine->history_write_pos = (hp + 1) % VJLINK_AUDIO_TEX_WIDTH;
+		engine->pcm_ring[engine->pcm_write_pos] = sample;
+		engine->pcm_write_pos = (engine->pcm_write_pos + 1) % VJLINK_FFT_SIZE;
+		engine->pcm_samples_since_fft++;
 
-		/* Write audio texture CPU buffer */
-		write_audio_texture(engine);
-
-		/* Swap double buffer */
-		vjlink_audio_buffer_swap();
+		if (engine->pcm_samples_since_fft >= VJLINK_FFT_HOP) {
+			engine->pcm_samples_since_fft = 0;
+			process_hop(engine);
+		}
 	}
 }
 
