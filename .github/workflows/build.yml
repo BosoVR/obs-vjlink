@@ -194,6 +194,9 @@ jobs:
           if (!$packageVersion -or $packageVersion -in @("main", "master")) {
             $packageVersion = "${{ github.sha }}"
           }
+          # PR builds have ref_name "<n>/merge"; a "/" in the file name
+          # made Compress-Archive fail. Tags (v1.2.3) are unchanged.
+          $packageVersion = $packageVersion -replace '[\\/:*?"<>|]', '-'
           Compress-Archive -Path release/${{ env.PLUGIN_NAME }}/* -DestinationPath "OBS-VJLink-$packageVersion-win64.zip"
 
       - name: Upload artifact
