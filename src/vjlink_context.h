@@ -246,7 +246,7 @@ struct vjlink_context {
     float            macro_chaos;           /* 0..1 — Performance macro: glitch/noise/distortion */
     float            macro_speed;           /* 0..1 — Performance macro: speed multiplier */
     float            macro_color;           /* 0..1 — Performance macro: hue/saturation shift */
-    float            macro_react;           /* 0..1 — Pro macro: global punch/flash on kick, beat and drop */
+    float            macro_react;           /* 0..1 — scales every effect's own audio reactions: 0 off, 0.5 as designed, 1 double */
     float            strobe_safety_max;     /* 0..1 — Max strobe brightness, 1.0 = no limit */
     float            strobe_rate_limit_hz;  /* 0 = OFF. >0 caps flash_rate/strobe_rate params */
     volatile bool    strobe_rate_limit_pending; /* apply cap to already-active params */

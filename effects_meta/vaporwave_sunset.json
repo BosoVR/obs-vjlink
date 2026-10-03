@@ -22,5 +22,10 @@
     { "name": "bg_disable", "label": "Hide Sky/Sun/Mtns", "type": "int", "default": 0, "min": 0, "max": 1, "options": ["Show","Hide"] },
     { "name": "stage_mode", "label": "Stage Mode", "type": "int", "default": 0, "min": 0, "max": 2, "options": ["Synthwave","Hard Wall","Shelternet Portal"] },
     { "name": "impact_flash", "label": "Impact Flash", "type": "float", "default": 0.25, "min": 0.0, "max": 1.0, "step": 0.05 }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "grid_glow", "amount": 0.25, "curve": "punch"},
+    {"on": "drop", "param": "impact_flash", "amount": 0.8},
+    {"on": "build", "param": "sun_slits", "amount": 0.3, "smoothing": 0.7}
   ]
 }

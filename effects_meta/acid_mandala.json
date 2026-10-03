@@ -1,4 +1,4 @@
-﻿{
+{
     "effect_id":  "acid_mandala",
     "name":  "Acid Mandala",
     "category":  "geometric",
@@ -61,5 +61,10 @@
                        "max":  2,
                        "step":  0.05
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "spiral_warp", "amount": 0.25, "curve": "punch"},
+    {"on": "energy", "param": "complexity", "amount": 0.12, "smoothing": 0.6},
+    {"on": "drop", "param": "spiral_warp", "amount": 0.4}
+  ]
 }

@@ -1,4 +1,4 @@
-﻿{
+{
     "effect_id":  "pixel_sort",
     "name":  "Pixel Sort",
     "category":  "glitch",
@@ -62,5 +62,9 @@
                        "max":  2,
                        "step":  1
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "snare", "param": "sort_intensity", "amount": 0.3, "curve": "punch"},
+    {"on": "energy", "param": "sort_length", "amount": 0.2, "smoothing": 0.6}
+  ]
 }

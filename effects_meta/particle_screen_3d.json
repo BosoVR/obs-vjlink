@@ -89,5 +89,9 @@
                        "max":  2,
                        "step":  0.05
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "drop", "param": "brightness_boost", "amount": 0.4},
+    {"on": "hat", "param": "dot_softness", "amount": -0.1}
+  ]
 }

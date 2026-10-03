@@ -1032,8 +1032,7 @@ static gs_texture_t *apply_master_pass(struct vjlink_compositor *comp,
 	bool do_chaos = !own_chaos && ctx->macro_chaos > 0.001f;
 	bool do_color = !own_color && fabsf(ctx->macro_color - 0.5f) > 0.005f;
 	bool do_palette = !own_palette && ctx->palette_id > 0;
-	bool do_react = ctx->macro_react > 0.001f;
-	if (!do_energy && !do_chaos && !do_color && !do_palette && !do_react)
+	if (!do_energy && !do_chaos && !do_color && !do_palette)
 		return input;
 
 	if (!comp->master_effect && !comp->master_load_failed) {
@@ -1093,11 +1092,6 @@ static gs_texture_t *apply_master_pass(struct vjlink_compositor *comp,
 	set_master_float(e, "apply_chaos", do_chaos ? 1.0f : 0.0f);
 	set_master_float(e, "apply_color", do_color ? 1.0f : 0.0f);
 	set_master_float(e, "apply_palette", do_palette ? 1.0f : 0.0f);
-	set_master_float(e, "macro_react", do_react ? ctx->macro_react : 0.0f);
-	set_master_float(e, "audio_kick", ctx->kick_onset);
-	set_master_float(e, "audio_beat_pulse", ctx->beat_pulse);
-	set_master_float(e, "audio_drop", ctx->drop);
-	set_master_float(e, "audio_energy", ctx->energy);
 
 	while (gs_effect_loop(e, "Draw")) {
 		gs_draw_sprite(input, 0, comp->width, comp->height);

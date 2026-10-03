@@ -1,4 +1,4 @@
-﻿{
+{
     "effect_id":  "hex_tunnel",
     "name":  "Hex Tunnel",
     "category":  "tunnel",
@@ -62,5 +62,9 @@
                        "max":  2,
                        "step":  1
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "glow_width", "amount": 0.25, "curve": "punch"},
+    {"on": "drop", "param": "glow_width", "amount": 0.4}
+  ]
 }

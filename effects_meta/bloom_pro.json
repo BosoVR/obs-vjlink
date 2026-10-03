@@ -17,5 +17,9 @@
     { "name": "audio_drive", "label": "Audio Drive", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05 },
     { "name": "palette_tint", "label": "Palette Tint", "type": "float", "default": 0.0, "min": 0.0, "max": 1.0, "step": 0.01 },
     { "name": "quality", "label": "Quality", "type": "float", "default": 1.0, "min": 0.0, "max": 1.0, "step": 1.0, "options": ["Fast (17 taps)", "Full (49 taps)"] }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "intensity", "amount": 0.15, "curve": "punch"},
+    {"on": "drop", "param": "intensity", "amount": 0.4}
   ]
 }

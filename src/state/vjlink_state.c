@@ -840,7 +840,7 @@ void vjlink_state_restore_live(void)
 		ctx->macro_chaos = clampf01(json_num(macros, "chaos", 0.0));
 		ctx->macro_speed = clampf01(json_num(macros, "speed", 0.5));
 		ctx->macro_color = clampf01(json_num(macros, "color", 0.5));
-		ctx->macro_react = clampf01(json_num(macros, "react", 0.0));
+		ctx->macro_react = clampf01(json_num(macros, "react", 0.5));
 	}
 
 	/* Audio gain + band sensitivity */

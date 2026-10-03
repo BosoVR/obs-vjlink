@@ -1,4 +1,4 @@
-﻿{
+{
     "effect_id":  "sacred_geometry",
     "name":  "Sacred Geometry",
     "category":  "geometric",
@@ -53,5 +53,9 @@
                        "max":  2,
                        "step":  0.05
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "line_width", "amount": 0.2, "curve": "punch"},
+    {"on": "energy", "param": "pattern_scale", "amount": 0.1, "smoothing": 0.7}
+  ]
 }

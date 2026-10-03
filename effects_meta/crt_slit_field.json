@@ -47,5 +47,11 @@
     { "id": "invert", "name": "Invert", "type": "float", "default": 0, "min": 0, "max": 1, "step": 1 },
     { "id": "audio_react", "name": "Audio React", "type": "float", "default": 1.0, "min": 0, "max": 3, "step": 0.01 },
     { "id": "noise_seed", "name": "Noise Seed", "type": "float", "default": 41, "min": 0, "max": 999, "step": 1 }
+  ],
+  "reactions": [
+    {"on": "snare", "param": "glitch_amount", "amount": 0.3, "curve": "punch"},
+    {"on": "kick", "param": "bloom_amount", "amount": 0.2},
+    {"on": "drop", "param": "tear_amount", "amount": 0.5},
+    {"on": "hat", "param": "flicker", "amount": 0.15}
   ]
 }

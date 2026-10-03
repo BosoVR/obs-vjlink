@@ -59,7 +59,7 @@ bool vjlink_context_init(void)
 	ctx->macro_chaos = 0.0f;
 	ctx->macro_speed = 0.5f;
 	ctx->macro_color = 0.5f;
-	ctx->macro_react = 0.0f;
+	ctx->macro_react = 0.5f;  /* effects react as designed */
 	ctx->strobe_safety_max = 1.0f;
 	ctx->strobe_rate_limit_hz = 0.0f; /* strobe rate limiter OFF by default */
 	vjlink_manual_bpm_mailbox_init(&ctx->manual_bpm_mailbox);

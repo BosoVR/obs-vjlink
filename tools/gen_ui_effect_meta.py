@@ -40,6 +40,8 @@ def load_meta():
         entry = {}
         if meta.get("name"):
             entry["name"] = meta["name"]
+        if isinstance(meta.get("reactions"), list):
+            entry["reactions"] = meta["reactions"]
         for list_key in ("params", "controls"):
             items = meta.get(list_key)
             if not isinstance(items, list):
