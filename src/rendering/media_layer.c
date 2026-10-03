@@ -255,7 +255,10 @@ static bool render_media_layers_internal(struct vjlink_media_layers *ml,
 			gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCCOLOR);
 			break;
 		default:
-			gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
+			/* Separate alpha: plain SRCALPHA/INVSRCALPHA on the
+			 * transparent composite squared the alpha (50% -> 25%) */
+			gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA,
+			                           GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 			break;
 		}
 

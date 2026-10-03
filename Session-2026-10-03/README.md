@@ -160,3 +160,32 @@ Getestet mit einem Harness, das die 12 Built-in-Presets lädt: alle Parameter we
 ### Shader-Check
 
 Alle `pow()`-Aufrufe mit möglicherweise negativer Basis (NaN-Gefahr → schwarze/flackernde Pixel) wurden geprüft: keine echten Treffer.
+
+## Runde 4: weitere Leistungs- und Logikfehler, Verbesserungen
+
+### Logik
+
+| Problem | Fix |
+|---------|-----|
+| Mehrere „VJLink Audio Analyzer“-Filter (z. B. Desktop + Mikro) schrieben abwechselnd in dieselben Werte → Bänder/BPM flackerten zwischen den Quellen; TapBPM traf den zuletzt angelegten Filter | Genau eine Engine steuert die Analyse; eine andere übernimmt erst, wenn die aktive 0,5 s still ist. Tap trifft immer die aktive |
+| Filter deaktiviert / Medienquelle pausiert → Audiowerte froren auf dem letzten Stand ein, Effekte pulsierten weiter | Watchdog: ohne Audio klingen Bänder/Onsets/Spektrum aus, BPM nach 2 s auf 0 |
+| Band-Flash Attack/Release/Hold liefen pro Frame → bei 30 fps halb so schnell wie bei 60 fps | Zeitbasiert (Referenz 60 fps, bestehende Einstellungen bleiben gleich) |
+| Media-Layer mit Deckkraft: Alpha wurde quadriert (50 % → 25 %) | Getrennte Alpha-Blendfunktion |
+| Flash-Effekte als OBS-Filter blitzten nie (`band_activation` immer 0) | Folgt dem lautesten Band wie in der Chain |
+| Quantize „2 BAR“: Anzeige sprang während des Wartens auf den alten Effekt zurück | Kein Effekt-Sync, solange ein Wechsel aussteht |
+| Quellnamen mit `"`, `'`, `\` oder `<>` zerstörten die Quellenliste / Klicks gingen an die falsche Quelle | Korrektes HTML/JS-Escaping |
+| Ohne Verbindung zeigte das UI erfundene Werte (128 BPM, 85 % Konfidenz) wie echte; nach Verbindungsabbruch froren die Anzeigen ein | Demo klar als „DEMO“ markiert und läuft nach Abbruch wieder |
+| HTTP-Server: `%20` usw. wurden nicht dekodiert | Percent-Decoding (mit erneuter Pfadprüfung) |
+| Preset-Reihenfolge (Next/Prev, Hotkey-Slots) hing vom Dateisystem ab | Alphabetisch sortiert |
+
+### Leistung
+
+| Vorher | Jetzt |
+|--------|-------|
+| Pro Effekt und Frame wurden **alle** Shader-Parameter (bis ~150) auf Default zurückgesetzt | Defaults einmal beim Kompilieren, pro Frame nur noch die Textur-Slots |
+| Effekt-Filter kopierte jeden Frame die komplette Quelle in einen „prev“-Puffer | Nur für Effekte, die `prev_tex` lesen (3 von 78) |
+| Compositor kopierte jeden Frame die Ausgabe in den Feedback-Puffer | Nur wenn ein Effekt ihn liest |
+| Audio-Textur wurde vom Compositor und jedem Filter hochgeladen | Einmal pro Frame |
+| Halo-Ring-Text: ~50 nacheinander abgewartete Requests; Pads/Profile/Custom Words ähnlich | Neue Batch-Requests `SetParams` / `SetBandParams` (mit Fallback für alte Plugin-Versionen) |
+| Audio-Modulation schickte pro Mapping 20 Requests/s, auch ohne Änderung | Nur bei echter Wertänderung |
+| 3D-Meshes als dynamische Vertex-Buffer | Statisch |

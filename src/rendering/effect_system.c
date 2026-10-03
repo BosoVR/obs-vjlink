@@ -330,6 +330,70 @@ struct vjlink_effect_entry *vjlink_effect_system_find(const char *effect_id)
 	return NULL;
 }
 
+/*
+ * D3D11 skips the entire draw call if any param was never set ("Not all
+ * shader parameters were set"). Give every param a type-appropriate
+ * default once after compiling and remember the texture params.
+ */
+static void set_all_param_defaults(struct vjlink_effect_entry *entry)
+{
+	if (!g_fallback_tex)
+		create_fallback_texture();
+
+	entry->tex_param_count = 0;
+	size_t num_params = gs_effect_get_num_params(entry->effect);
+	for (size_t i = 0; i < num_params; i++) {
+		gs_eparam_t *param = gs_effect_get_param_by_idx(entry->effect, i);
+		struct gs_effect_param_info info;
+		gs_effect_get_param_info(param, &info);
+
+		switch (info.type) {
+		case GS_SHADER_PARAM_TEXTURE:
+			if (entry->tex_param_count < VJLINK_MAX_TEX_PARAMS)
+				entry->tex_params[entry->tex_param_count++] = param;
+			if (g_fallback_tex)
+				gs_effect_set_texture(param, g_fallback_tex);
+			break;
+		case GS_SHADER_PARAM_FLOAT:
+			gs_effect_set_float(param, 0.0f);
+			break;
+		case GS_SHADER_PARAM_INT:
+			gs_effect_set_int(param, 0);
+			break;
+		case GS_SHADER_PARAM_BOOL:
+			gs_effect_set_bool(param, false);
+			break;
+		case GS_SHADER_PARAM_VEC2: {
+			struct vec2 z;
+			vec2_zero(&z);
+			gs_effect_set_vec2(param, &z);
+			break;
+		}
+		case GS_SHADER_PARAM_VEC3: {
+			struct vec4 z;
+			vec4_zero(&z);
+			gs_effect_set_val(param, &z, sizeof(float) * 3);
+			break;
+		}
+		case GS_SHADER_PARAM_VEC4: {
+			struct vec4 z;
+			vec4_zero(&z);
+			gs_effect_set_vec4(param, &z);
+			break;
+		}
+		case GS_SHADER_PARAM_MATRIX4X4: {
+			/* ViewProj is overwritten by the device at draw time */
+			struct matrix4 m;
+			matrix4_identity(&m);
+			gs_effect_set_matrix4(param, &m);
+			break;
+		}
+		default:
+			break;
+		}
+	}
+}
+
 static void cache_standard_params(struct vjlink_effect_entry *entry)
 {
 	gs_effect_t *e = entry->effect;
@@ -435,6 +499,7 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 	}
 
 	cache_standard_params(entry);
+	set_all_param_defaults(entry);
 	entry->loaded = true;
 	entry->compile_failed = false;
 
@@ -463,69 +528,14 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 	if (!g_fallback_tex)
 		create_fallback_texture();
 
-	/*
-	 * CRITICAL: Set defaults for ALL shader params before draw.
-	 * D3D11 skips the entire draw call if any param is unbound
-	 * ("Not all shader parameters were set").
-	 * Pattern from obs-shaderfilter: enumerate all params, set
-	 * type-appropriate defaults so hot-reload and partial metadata
-	 * changes never leave a new uniform uninitialized.
-	 */
-	{
-		size_t num_params = gs_effect_get_num_params(entry->effect);
-		for (size_t i = 0; i < num_params; i++) {
-			gs_eparam_t *param = gs_effect_get_param_by_idx(
-				entry->effect, i);
-
-			struct gs_effect_param_info info;
-			gs_effect_get_param_info(param, &info);
-
-			switch (info.type) {
-			case GS_SHADER_PARAM_TEXTURE:
-				if (g_fallback_tex)
-					gs_effect_set_texture(param,
-						g_fallback_tex);
-				break;
-			case GS_SHADER_PARAM_FLOAT:
-				gs_effect_set_float(param, 0.0f);
-				break;
-			case GS_SHADER_PARAM_INT:
-				gs_effect_set_int(param, 0);
-				break;
-			case GS_SHADER_PARAM_BOOL:
-				gs_effect_set_bool(param, false);
-				break;
-			case GS_SHADER_PARAM_VEC2: {
-				struct vec2 z;
-				vec2_zero(&z);
-				gs_effect_set_vec2(param, &z);
-				break;
-			}
-			case GS_SHADER_PARAM_VEC3: {
-				struct vec4 z;
-				vec4_zero(&z);
-				gs_effect_set_val(param, &z, sizeof(float) * 3);
-				break;
-			}
-			case GS_SHADER_PARAM_VEC4: {
-				struct vec4 z;
-				vec4_zero(&z);
-				gs_effect_set_vec4(param, &z);
-				break;
-			}
-			case GS_SHADER_PARAM_MATRIX4X4: {
-				struct matrix4 m;
-				if (info.name && strcmp(info.name, "ViewProj") == 0)
-					gs_matrix_get(&m);
-				else
-					matrix4_identity(&m);
-				gs_effect_set_matrix4(param, &m);
-				break;
-			}
-			default:
-				break;
-			}
-		}
+	/* Textures: reset to the fallback every frame, then bind the real
+	 * ones below. Numeric params keep their values between draws
+	 * (libobs stores them) and got their defaults once at load - see
+	 * set_all_param_defaults(). The old code reset every one of up to
+	 * ~150 params per effect per frame. */
+	for (uint32_t i = 0; i < entry->tex_param_count; i++) {
+		if (g_fallback_tex)
+			gs_effect_set_texture(entry->tex_params[i], g_fallback_tex);
 	}
 
 	/* Now bind actual textures (overriding fallbacks) */

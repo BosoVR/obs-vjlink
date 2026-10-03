@@ -2,6 +2,7 @@
 #include "effect_system.h"
 #include "audio/audio_texture.h"
 #include <obs-module.h>
+#include <util/platform.h>
 #include <string.h>
 #include <math.h>
 
@@ -212,6 +213,17 @@ void vjlink_band_effects_update(struct vjlink_band_effects *bfx)
 
 	struct vjlink_context *ctx = vjlink_get_context();
 
+	/* Attack/release/hold are specified per 60 fps frame (UI "f" units).
+	 * Scale them by the real frame time so a flash behaves the same at
+	 * 30, 60 or 144 fps (it used to be twice as slow at 30 fps). */
+	uint64_t now = os_gettime_ns();
+	float dt = bfx->last_update_ns
+		? (float)((double)(now - bfx->last_update_ns) / 1e9) : 1.0f / 60.0f;
+	bfx->last_update_ns = now;
+	if (dt <= 0.0f || dt > 0.25f)
+		dt = 1.0f / 60.0f;
+	float frames = dt * 60.0f;
+
 	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
 		struct vjlink_band_slot *slot = &bfx->slots[i];
 		if (!slot->enabled) {
@@ -237,12 +249,15 @@ void vjlink_band_effects_update(struct vjlink_band_effects *bfx)
 		if (activation > 0.001f) {
 			slot->hold_remaining = slot->hold_frames;
 		} else if (slot->hold_remaining > 0.0f) {
-			slot->hold_remaining -= 1.0f;
+			slot->hold_remaining -= frames;
 			activation = slot->current_activation;
 		}
 
 		float rate = (activation > slot->current_activation)
 			? slot->attack : slot->release;
+		if (rate > 0.999f)
+			rate = 0.999f;
+		rate = 1.0f - powf(1.0f - rate, frames);
 		slot->current_activation +=
 			(activation - slot->current_activation) * rate;
 		if (slot->current_activation < 0.001f)

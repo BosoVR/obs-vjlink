@@ -55,10 +55,9 @@ static void *vjlink_audio_filter_create(obs_data_t *settings, obs_source_t *sour
 		return NULL;
 	}
 
-	/* Expose the engine's BPM detector so TapBPM (hotkey / WebSocket)
-	 * can relock the PLL to a manually tapped tempo. */
-	struct vjlink_context *ctx = vjlink_get_context();
-	ctx->active_bpm_detector = vjlink_audio_engine_get_bpm_detector(filter->engine);
+	/* The engine that drives the analysis exposes its BPM detector for
+	 * TapBPM itself (see process_hop ownership), so a second filter on
+	 * another source no longer steals it. */
 
 	blog(LOG_INFO, "[VJLink] Audio filter created");
 	return filter;

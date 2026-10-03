@@ -2,6 +2,7 @@
 #include <string.h>
 #include <math.h>
 #include <obs-module.h>
+#include <util/platform.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -155,6 +156,40 @@ void vjlink_check_gpu_caps(void)
 	     ctx->gpu_quality == VJLINK_GPU_MEDIUM ? "Medium" : "Low");
 }
 
+void vjlink_audio_watchdog(float seconds)
+{
+	struct vjlink_context *ctx = &g_vjlink_ctx;
+	uint64_t last = ctx->audio_last_ns;
+	uint64_t now = os_gettime_ns();
+
+	if (last && now - last < 300000000ULL)
+		return;
+	if (seconds <= 0.0f || seconds > 1.0f)
+		seconds = 1.0f / 60.0f;
+
+	/* ~0.15 s time constant, frame-rate independent */
+	float k = expf(-seconds / 0.15f);
+	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
+		ctx->bands[i] *= k;
+		ctx->bands_peak[i] *= k;
+		ctx->bands_raw[i] *= k;
+	}
+	for (int i = 0; i < VJLINK_SPECTRUM_BINS; i++)
+		ctx->spectrum[i] *= k;
+	ctx->rms *= k;
+	ctx->onset_strength *= k;
+	ctx->kick_onset *= k;
+	ctx->snare_onset *= k;
+	ctx->hat_onset *= k;
+	ctx->audio_hop_hz = 0.0f;
+
+	/* No beat without audio: stop beat-synced pulsing after 2 s */
+	if (!last || now - last > 2000000000ULL) {
+		ctx->bpm = 0.0f;
+		ctx->beat_confidence = 0.0f;
+	}
+}
+
 void vjlink_tick_time(float seconds)
 {
 	struct vjlink_context *ctx = &g_vjlink_ctx;
@@ -165,6 +200,8 @@ void vjlink_tick_time(float seconds)
 	if (frame_ts && frame_ts == ctx->last_tick_frame_ts)
 		return;
 	ctx->last_tick_frame_ts = frame_ts;
+
+	vjlink_audio_watchdog(seconds);
 
 	if (seconds > 0.0f && seconds < 1.0f) {
 		ctx->elapsed_time_d += (double)seconds;

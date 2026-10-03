@@ -942,8 +942,25 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 	/* Copy chain output to feedback buffer BEFORE band effects.
 	 * Band effects are ephemeral overlays (flash/strobe) that should
 	 * NOT persist in the feedback loop, otherwise they accumulate.
-	 * Only copy if chain rendered something (prev_output != NULL). */
-	if (prev_output && has_chain) {
+	 * Only copy if chain rendered something (prev_output != NULL) and
+	 * the feedback is actually read next frame: by a prev_tex shader,
+	 * or as the input of a filter-style first layer without media. */
+	bool need_feedback = false;
+	{
+		bool first = true;
+		for (uint32_t i = 0; i < comp->chain_length; i++) {
+			const struct vjlink_effect_node *n = &comp->chain[i];
+			if (!n->enabled || !n->entry)
+				continue;
+			if (n->entry->p_prev_tex)
+				need_feedback = true;
+			if (first && !has_base &&
+			    (n->entry->p_image || n->entry->p_input_tex))
+				need_feedback = true;
+			first = false;
+		}
+	}
+	if (prev_output && has_chain && need_feedback) {
 		gs_texrender_t *current_fb = comp->feedback_current
 			? comp->feedback_b : comp->feedback_a;
 

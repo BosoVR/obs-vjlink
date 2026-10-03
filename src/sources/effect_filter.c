@@ -338,6 +338,17 @@ static void vjlink_effect_filter_video_render(void *data, gs_effect_t *obs_effec
 		if (filter->entry->p_has_input)
 			gs_effect_set_float(filter->entry->p_has_input, 1.0f);
 
+		/* Flash/strobe effects as filters: drive band_activation from
+		 * the loudest band like in the compositor chain (it was always
+		 * 0 here, so they never flashed) */
+		if (filter->entry->p_band_activation) {
+			float act = ctx->bands[0];
+			for (int b = 1; b < VJLINK_NUM_BANDS; b++)
+				if (ctx->bands[b] > act)
+					act = ctx->bands[b];
+			gs_effect_set_float(filter->entry->p_band_activation, act);
+		}
+
 		while (gs_effect_loop(filter->entry->effect, "Draw")) {
 			gs_draw_sprite(source_tex, 0, width, height);
 		}
@@ -347,9 +358,12 @@ static void vjlink_effect_filter_video_render(void *data, gs_effect_t *obs_effec
 
 	gs_texrender_end(filter->output_texrender);
 
-	/* Store the current source for next frame's prev_tex. */
-	copy_texture_to_texrender(&filter->prev_texrender, source_tex,
-	                          width, height);
+	/* Store the current source for next frame's prev_tex - only for
+	 * effects that read prev_tex (it was a full-res copy per frame for
+	 * every filter) */
+	if (filter->entry->p_prev_tex)
+		copy_texture_to_texrender(&filter->prev_texrender, source_tex,
+		                          width, height);
 
 	gs_texture_t *output_tex =
 		gs_texrender_get_texture(filter->output_texrender);

@@ -55,6 +55,7 @@ struct vjlink_context {
     /* GPU audio data texture (512x4 RGBA32F) */
     gs_texture_t    *audio_texture;
     bool             audio_texture_created;
+    uint64_t         audio_upload_frame_ts; /* last upload (once per frame) */
 
     /* Final compositor frame (incl. band effects / luma alpha, without
      * debug overlay) for video wall sources. Graphics thread only. */
@@ -97,6 +98,12 @@ struct vjlink_context {
     /* Display spectrum: 64 log-spaced bins, 0..1 (audio thread) */
 #define VJLINK_SPECTRUM_BINS 64
     volatile float   spectrum[VJLINK_SPECTRUM_BINS];
+
+    /* Audio ownership: with several VJLink Audio Analyzer filters only
+     * one engine drives the shared audio values (no flip-flopping).
+     * Audio thread only. */
+    void            *audio_owner;
+    volatile uint64_t audio_last_ns; /* last analysis hop of the owner */
 
     /* Diagnostics */
     volatile float   audio_hop_hz;   /* analysis hops per second */
@@ -262,6 +269,11 @@ void vjlink_audio_buffer_swap(void);
 
 /* Get the read-side audio buffer (for GPU upload) */
 float *vjlink_audio_buffer_read(void);
+
+/* No analysis hop for a while (filter disabled, source paused/removed):
+ * decay the shared audio values instead of freezing them. Called once
+ * per frame from vjlink_tick_time(). */
+void vjlink_audio_watchdog(float seconds);
 
 /* Accumulate elapsed time (call from video_tick with delta seconds) */
 void vjlink_tick_time(float seconds);

@@ -246,6 +246,40 @@ static void handle_set_param(obs_data_t *request_data,
 	}
 }
 
+/* Batch version of SetParam: { "params": [ { "param", "value",
+ * "chain_index"? }, ... ] }. One round trip instead of one per value
+ * (pads, profiles, text effects send dozens). */
+static void handle_set_params(obs_data_t *request_data,
+                              obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	obs_data_array_t *arr = obs_data_get_array(request_data, "params");
+	if (!arr) {
+		obs_data_set_bool(response_data, "success", false);
+		obs_data_set_string(response_data, "error", "Missing 'params' array");
+		return;
+	}
+
+	size_t n = obs_data_array_count(arr);
+	int queued = 0;
+	for (size_t i = 0; i < n; i++) {
+		obs_data_t *e = obs_data_array_item(arr, i);
+		const char *param = obs_data_get_string(e, "param");
+		int chain_index = (int)obs_data_get_int(e, "chain_index");
+		if (param && *param && chain_index >= 0 && chain_index < VJLINK_MAX_CHAIN) {
+			vjlink_animator_release_param(chain_index, param);
+			if (vjlink_queue_param(chain_index, param,
+			                       (float)obs_data_get_double(e, "value")))
+				queued++;
+		}
+		obs_data_release(e);
+	}
+	obs_data_array_release(arr);
+
+	obs_data_set_bool(response_data, "success", queued == (int)n);
+	obs_data_set_int(response_data, "queued", queued);
+}
+
 static void handle_next_preset(obs_data_t *request_data,
                                 obs_data_t *response_data, void *priv)
 {
@@ -1497,6 +1531,46 @@ static void handle_set_band_param(obs_data_t *request_data,
 	obs_data_set_bool(response_data, "success", false);
 }
 
+/* Batch version of SetBandParam: { "band", "params": [ { "param",
+ * "value" }, ... ] } */
+static void handle_set_band_params(obs_data_t *request_data,
+                                   obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	int band = (int)obs_data_get_int(request_data, "band");
+	struct vjlink_context *ctx = vjlink_get_context();
+	struct vjlink_band_effects *bfx = ctx->active_band_fx;
+	obs_data_array_t *arr = obs_data_get_array(request_data, "params");
+
+	if (!bfx || band < 0 || band >= VJLINK_NUM_BANDS || !arr ||
+	    !bfx->slots[band].entry) {
+		obs_data_array_release(arr);
+		obs_data_set_bool(response_data, "success", false);
+		return;
+	}
+
+	struct vjlink_band_slot *slot = &bfx->slots[band];
+	size_t n = obs_data_array_count(arr);
+	int matched = 0;
+	for (size_t i = 0; i < n; i++) {
+		obs_data_t *e = obs_data_array_item(arr, i);
+		const char *param = obs_data_get_string(e, "param");
+		for (uint32_t k = 0; param && k < slot->entry->param_count; k++) {
+			if (strcmp(slot->entry->params[k].name, param) == 0) {
+				slot->param_values[k][0] = vjlink_strobe_limit_rate(
+					param, (float)obs_data_get_double(e, "value"));
+				matched++;
+				break;
+			}
+		}
+		obs_data_release(e);
+	}
+	obs_data_array_release(arr);
+
+	obs_data_set_bool(response_data, "success", true);
+	obs_data_set_int(response_data, "matched", matched);
+}
+
 /* --- Logo + Transparent BG --- */
 
 static void handle_set_logo(obs_data_t *request_data,
@@ -1567,6 +1641,10 @@ static void register_all_requests(void)
 	                        handle_set_preset, NULL);
 	vendor_request_register(g_vendor, "SetParam",
 	                        handle_set_param, NULL);
+	vendor_request_register(g_vendor, "SetParams",
+	                        handle_set_params, NULL);
+	vendor_request_register(g_vendor, "SetBandParams",
+	                        handle_set_band_params, NULL);
 	vendor_request_register(g_vendor, "NextPreset",
 	                        handle_next_preset, NULL);
 	vendor_request_register(g_vendor, "PrevPreset",

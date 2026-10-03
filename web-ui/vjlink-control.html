@@ -3459,6 +3459,25 @@ function unwrapResponseData(resp) {
   return resp?.responseData?.responseData || resp?.responseData || resp || {};
 }
 
+/* Many params in one request (SetParams / SetBandParams). Falls back to
+ * one request per value for older plugin builds without the batch API. */
+async function sendParamBatch(entries) {
+  const list = (entries || []).filter(e => e && e.param && Number.isFinite(Number(e.value)))
+    .map(e => ({ param: e.param, value: Number(e.value), chain_index: e.chain_index || 0 }));
+  if (!list.length) return;
+  const resp = await sendRequest('SetParams', { params: list });
+  if (typeof unwrapResponseData(resp).success === 'boolean') return;
+  for (const e of list) await sendRequest('SetParam', e);
+}
+async function sendBandParamBatch(band, entries) {
+  const list = (entries || []).filter(e => e && e.param && Number.isFinite(Number(e.value)))
+    .map(e => ({ param: e.param, value: Number(e.value) }));
+  if (!list.length) return;
+  const resp = await sendRequest('SetBandParams', { band, params: list });
+  if (typeof unwrapResponseData(resp).success === 'boolean') return;
+  for (const e of list) await sendRequest('SetBandParam', { band, param: e.param, value: e.value });
+}
+
 function setAutosaveStatus(status, detail) {
   const labels = {
     saved: 'Saved',
@@ -4138,6 +4157,9 @@ async function handleMessage(msg) {
 
 function setConnected(state) {
   connected = state;
+  /* Disconnected: animate the demo again instead of freezing the last
+   * live values (which looked like a hung connection) */
+  if (!state && !demoRunning) requestAnimationFrame(runDemo);
   document.getElementById('statusDot').classList.toggle('connected', state);
   const btn = document.getElementById('connectBtn');
   btn.textContent = state ? 'Disconnect' : 'Connect';
@@ -4303,7 +4325,9 @@ function updateState(state) {
   }
 
   // Effect ID - sync from server if no recent user click
-  if (state.effect_id !== undefined && !effectClickLock) {
+  /* Not while a beat-quantized switch is still waiting (2 bars can take
+   * longer than the click lock and the UI flipped back meanwhile) */
+  if (state.effect_id !== undefined && !effectClickLock && !state.effect_pending) {
     const serverId = state.effect_id || '';
     if (activeEffect !== serverId) {
       activeEffect = serverId;
@@ -4354,8 +4378,10 @@ function updateState(state) {
 }
 
 // === Demo Mode (no connection) ===
+let demoRunning = false;
 function runDemo() {
-  if (connected) return;
+  if (connected) { demoRunning = false; return; }
+  demoRunning = true;
   const t = Date.now() / 1000;
   const fakeBass = (Math.sin(t * 2.1) * 0.5 + 0.5) * 0.8;
   const fakeLowmid = (Math.sin(t * 1.4 + 1) * 0.5 + 0.5) * 0.6;
@@ -4374,7 +4400,8 @@ function runDemo() {
 
   const fakePhase = (t * 2.13) % 1;
   document.getElementById('beatRing').classList.toggle('active', fakePhase < 0.3);
-  document.getElementById('bpmValue').textContent = '128.0';
+  /* Clearly not real data */
+  document.getElementById('bpmValue').textContent = 'DEMO';
 
   const fakeRms = (fakeBass + fakeLowmid + fakeHighmid + fakeTreble) / 4;
   document.getElementById('rmsBar').style.width = (fakeRms * 100) + '%';
@@ -4882,6 +4909,7 @@ async function applyProfile(settings) {
 
   /* Main effect params */
   if (settings.main_params && newActive) {
+    const mainBatch = [];
     for (const [pname, pval] of Object.entries(settings.main_params)) {
       setMainParamValue(pname, pval, newActive);
       const slider = document.getElementById('paramSlider_' + pname);
@@ -4894,8 +4922,10 @@ async function applyProfile(settings) {
         const pdef = params.find(p => p.name === pname);
         valEl.textContent = formatParamValue(pdef, pval);
       }
-      await sendRequest('SetParam', { param: pname, value: pval });
+      if (!pname.startsWith('_') && typeof pval === 'number')
+        mainBatch.push({ param: pname, value: pval });
     }
+    await sendParamBatch(mainBatch);
   }
 
   if (settings.halo_ring_text) {
@@ -4935,12 +4965,12 @@ async function applyProfile(settings) {
 
   for (let i = 0; i < 4; i++) {
     if (!bandSlots[i].effect) continue;
+    const batch = [];
     for (const [pname, pval] of Object.entries(bandSlots[i].paramCache)) {
       if (pname.startsWith('_')) continue; /* skip meta keys */
-      if (typeof pval === 'number') {
-        await sendRequest('SetBandParam', { band: i, param: pname, value: pval });
-      }
+      if (typeof pval === 'number') batch.push({ param: pname, value: pval });
     }
+    await sendBandParamBatch(i, batch);
   }
   renderBandEffects();
 
@@ -5234,6 +5264,10 @@ function updateBandModulatedParams(state) {
     const range = mapping.max - mapping.min;
     const modulated = mapping.baseValue + bandVal * range * mapping.amount;
     const clamped = Math.max(mapping.min, Math.min(mapping.max, modulated));
+    /* Only send real changes (was one request per mapping per poll) */
+    const eps = Math.abs(mapping.max - mapping.min) * 0.002;
+    if (typeof mapping.lastSent === 'number' && Math.abs(clamped - mapping.lastSent) <= eps) continue;
+    mapping.lastSent = clamped;
     sendRequest('SetParam', { param: paramName, value: clamped });
   }
 
@@ -5583,12 +5617,12 @@ function sanitizeWord(w) {
 async function pushCustomWordToShader(word) {
   if (!connected) return;
   const w = sanitizeWord(word);
-  sendRequest('SetParam', { param: 'text_choice', value: 6 });
+  const batch = [{ param: 'text_choice', value: 6 }];
   for (let i = 0; i < 12; i++) {
     const ch = i < w.length ? w[i] : '';
-    const idx = ch ? charToIndex(ch) : 0;
-    sendRequest('SetParam', { param: 'text_char_' + i, value: idx });
+    batch.push({ param: 'text_char_' + i, value: ch ? charToIndex(ch) : 0 });
   }
+  sendParamBatch(batch);
 }
 
 function renderCustomWordsPanel() {
@@ -5784,16 +5818,19 @@ loadHaloRingTextState();
 
 async function pushHaloRingTextToShader() {
   if (!connected || activeEffect !== 'screen_ring') return;
-  await sendRequest('SetParam', { param: 'ring_text_active', value: haloRingTextState.enabled ? 1 : 0 });
-  await sendRequest('SetParam', { param: 'ring_text_mode', value: haloRingTextState.mode });
+  /* One batch instead of 50 sequential round trips */
+  const batch = [
+    { param: 'ring_text_active', value: haloRingTextState.enabled ? 1 : 0 },
+    { param: 'ring_text_mode', value: haloRingTextState.mode },
+  ];
   for (let ring = 1; ring <= 4; ring++) {
     const w = sanitizeHaloText(haloRingTextState.rings[ring - 1] || '');
     for (let i = 0; i < 12; i++) {
       const ch = i < w.length ? w[i] : '';
-      const idx = ch ? haloCharToIndex(ch) : 0;
-      await sendRequest('SetParam', { param: 'ring' + ring + '_char_' + i, value: idx });
+      batch.push({ param: 'ring' + ring + '_char_' + i, value: ch ? haloCharToIndex(ch) : 0 });
     }
   }
+  await sendParamBatch(batch);
 }
 
 function renderHaloRingTextPanel() {
@@ -6521,7 +6558,12 @@ function updateBandParamMappings(bandLevels) {
     const range = m.max - m.min;
     const modulated = m.baseValue + range * level;
     const val = Math.min(m.max, Math.max(m.min, modulated));
-    setBandParam(m.bandIndex, m.paramName, val);
+    const eps = Math.abs(m.max - m.min) * 0.002;
+    const changed = !(typeof m.lastSent === 'number' && Math.abs(val - m.lastSent) <= eps);
+    if (changed) {
+      m.lastSent = val;
+      setBandParam(m.bandIndex, m.paramName, val);
+    }
     const liveEl = document.getElementById('bandParamLive_' + m.paramName);
     if (liveEl) liveEl.textContent = val.toFixed(2);
   });
@@ -6750,8 +6792,20 @@ function renderMediaContent() {
 
 let selectedSourceName = '';
 
+/* HTML/attribute escaping for user-controlled names (OBS source names
+ * may contain quotes, backslashes or <>). jsArg() makes a JS string
+ * literal that is safe inside an onclick="..." attribute. */
+function escapeHtml(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+function jsArg(v) {
+  return escapeHtml(JSON.stringify(String(v ?? '')));
+}
+
 function renderSourceRow(src, indent) {
-  const esc = src.name.replace(/'/g, "\\'");
+  const esc = null; /* see jsArg() */
   const trigIdx = sourceTriggers.findIndex(t => t.source_name === src.name);
   const trig = trigIdx >= 0 ? sourceTriggers[trigIdx] : null;
   const isActive = trig && trig.trigger_mode_ui > 0;
@@ -6761,12 +6815,12 @@ function renderSourceRow(src, indent) {
   const toggleClass = isActive ? 'on' : 'off';
   const toggleIcon = isActive ? '\u2713' : '\u2715';
 
-  return `<div class="source-row${isSelected ? ' selected' : ''}" style="margin-left:${ml}px" onclick="selectSource('${esc}')">
-    <button class="source-toggle ${toggleClass}" onclick="event.stopPropagation();toggleSource('${esc}')" title="${isActive ? 'Disable' : 'Enable'}">
+  return `<div class="source-row${isSelected ? ' selected' : ''}" style="margin-left:${ml}px" onclick="selectSource(${jsArg(src.name)})">
+    <button class="source-toggle ${toggleClass}" onclick="event.stopPropagation();toggleSource(${jsArg(src.name)})" title="${isActive ? 'Disable' : 'Enable'}">
       ${toggleIcon}
     </button>
     <div class="source-name">
-      <span style="font-weight:600;color:${isActive ? 'var(--green)' : 'var(--text)'}">${src.isGroup ? '[G] ' : ''}${src.name}</span>
+      <span style="font-weight:600;color:${isActive ? 'var(--green)' : 'var(--text)'}">${src.isGroup ? '[G] ' : ''}${escapeHtml(src.name)}</span>
     </div>
     <span class="source-type-badge">${src.type ? src.type.replace(/^.*_/, '') : 'src'}</span>
   </div>`;
@@ -6807,7 +6861,7 @@ function renderSourceTriggerDetail() {
   const currentMode = trig ? trig.trigger_mode_ui : 0;
   const currentBand = trig ? trig.trigger_band : 0;
   const currentThresh = trig ? trig.threshold : 0.3;
-  const esc = selectedSourceName.replace(/'/g, "\\'");
+  const esc = jsArg(selectedSourceName);
 
   const bandNames = ['Bass', 'Low-Mid', 'High-Mid', 'Treble'];
   const trigModes = ['Off', 'Band Trigger', 'Beat Trigger', 'Gate', 'Always On'];
@@ -6815,17 +6869,17 @@ function renderSourceTriggerDetail() {
   container.innerHTML = `<div class="trigger-detail">
     <div style="font-size:13px;font-weight:700;color:${isActive ? 'var(--green)' : 'var(--text)'};margin-bottom:10px;display:flex;align-items:center;gap:8px">
       <span style="width:8px;height:8px;border-radius:50%;background:${isActive ? 'var(--green)' : 'var(--red)'};flex-shrink:0"></span>
-      ${selectedSourceName}
+      ${escapeHtml(selectedSourceName)}
     </div>
     <div class="control-row">
       <div class="control-label"><span>Trigger Mode</span></div>
-      <select onchange="setSourceMode('${esc}', this.value);renderSourceTriggerDetail()">
+      <select onchange="setSourceMode(${esc}, this.value);renderSourceTriggerDetail()">
         ${trigModes.map((m, mi) => `<option value="${mi}" ${mi === currentMode ? 'selected' : ''}>${m}</option>`).join('')}
       </select>
     </div>
     <div class="control-row" style="margin-top:10px;${currentMode === 0 ? 'opacity:0.4;pointer-events:none' : ''}">
       <div class="control-label"><span>Band</span></div>
-      <select onchange="setSourceBand('${esc}', this.value)">
+      <select onchange="setSourceBand(${esc}, this.value)">
         ${bandNames.map((b, bi) => `<option value="${bi}" ${bi === currentBand ? 'selected' : ''}>${b}</option>`).join('')}
       </select>
     </div>
@@ -6836,7 +6890,7 @@ function renderSourceTriggerDetail() {
       </div>
       <input type="range" min="0" max="100" value="${(currentThresh*100).toFixed(0)}" step="5"
         oninput="this.parentElement.querySelector('.control-value').textContent=this.value+'%'"
-        onchange="setSourceThreshold('${esc}', this.value/100)">
+        onchange="setSourceThreshold(${esc}, this.value/100)">
     </div>
   </div>`;
 }
@@ -6847,7 +6901,7 @@ function renderSourceTriggers(container) {
   // Header with refresh
   html += `<div class="source-toolbar">`;
   html += `<select onchange="setActiveSourceScene(this.value)" ${availableScenes.length === 0 ? 'disabled' : ''}>
-    ${availableScenes.map(scene => `<option value="${scene}" ${scene === activeSourceScene ? 'selected' : ''}>${scene}</option>`).join('')}
+    ${availableScenes.map(scene => `<option value="${escapeHtml(scene)}" ${scene === activeSourceScene ? 'selected' : ''}>${escapeHtml(scene)}</option>`).join('')}
     ${availableScenes.length > 1 ? `<option value="__all__" ${activeSourceScene === '__all__' ? 'selected' : ''}>All Scenes</option>` : ''}
   </select>`;
   html += `<button class="add-row-btn" onclick="fetchSceneSources()" style="width:auto;padding:3px 10px;font-size:12px">&#x21bb; Refresh</button>`;
@@ -6892,9 +6946,9 @@ function renderSourceTriggers(container) {
         return n + c;
       }, 0);
 
-      html += `<div onclick="toggleSceneCollapse('${sceneKey}')" style="font-size:11px;font-weight:700;color:var(--accent);padding:6px 8px 2px;margin-top:4px;cursor:pointer;user-select:none;display:flex;align-items:center;gap:6px">
+      html += `<div onclick="toggleSceneCollapse(${jsArg(sceneKey)})" style="font-size:11px;font-weight:700;color:var(--accent);padding:6px 8px 2px;margin-top:4px;cursor:pointer;user-select:none;display:flex;align-items:center;gap:6px">
         <span style="font-size:9px">${arrow}</span>
-        <span>${sceneName}</span>
+        <span>${escapeHtml(sceneName)}</span>
         <span style="font-size:10px;color:var(--text-dim);font-weight:400">(${sources.length})</span>
         ${activeCount > 0 ? `<span style="font-size:9px;background:var(--accent);color:white;padding:1px 5px;border-radius:8px">${activeCount} active</span>` : ''}
       </div>`;
@@ -6909,7 +6963,7 @@ function renderSourceTriggers(container) {
             const groupCollapsed = collapsedScenes[groupKey] !== false;
             const gArrow = groupCollapsed ? '\u25B6' : '\u25BC';
 
-            html += `<div onclick="event.stopPropagation();toggleSceneCollapse('${groupKey}')" style="font-size:10px;color:var(--cyan);padding:3px 8px 1px;margin-left:16px;cursor:pointer;user-select:none;display:flex;align-items:center;gap:4px">
+            html += `<div onclick="event.stopPropagation();toggleSceneCollapse(${jsArg(groupKey)})" style="font-size:10px;color:var(--cyan);padding:3px 8px 1px;margin-left:16px;cursor:pointer;user-select:none;display:flex;align-items:center;gap:4px">
               <span style="font-size:8px">${gArrow}</span>
               <span>${src.children.length} items in group</span>
             </div>`;
@@ -7613,10 +7667,13 @@ async function triggerPad(idx) {
   }
   await new Promise(r => setTimeout(r, 80));
   if (pad.params) {
+    const batch = [];
     for (const [pname, pval] of Object.entries(pad.params)) {
+      if (pname.startsWith('_') || typeof pval !== 'number') continue;
       setMainParamValue(pname, pval, pad.effect);
-      await sendRequest('SetParam', { param: pname, value: pval });
+      batch.push({ param: pname, value: pval });
     }
+    await sendParamBatch(batch);
   }
   renderEffects();
   renderParams();

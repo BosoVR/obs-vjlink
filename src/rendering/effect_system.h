@@ -57,6 +57,11 @@ struct vjlink_effect_entry {
 	 * used to be recompiled 60x per second), only once the file
 	 * changes - see vjlink_effect_check_hot_reload(). */
 	bool             compile_failed;
+	/* Texture params, reset to the fallback each frame (a texture from
+	 * a destroyed render target must never stay bound) */
+#define VJLINK_MAX_TEX_PARAMS 16
+	gs_eparam_t     *tex_params[VJLINK_MAX_TEX_PARAMS];
+	uint32_t         tex_param_count;
 	bool             hidden;          /* true = not shown in UI dropdowns */
 	time_t           file_mtime;      /* last modification time for hot-reload */
 

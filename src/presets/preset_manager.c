@@ -8,6 +8,7 @@
 #include <util/platform.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static struct vjlink_preset g_presets[VJLINK_MAX_PRESETS];
 static uint32_t g_preset_count = 0;
@@ -393,6 +394,13 @@ void vjlink_preset_scan_directory(const char *path)
 	os_closedir(dir);
 }
 
+static int preset_name_cmp(const void *a, const void *b)
+{
+	const struct vjlink_preset *pa = a;
+	const struct vjlink_preset *pb = b;
+	return strcmp(pa->name, pb->name);
+}
+
 bool vjlink_preset_manager_init(void)
 {
 	if (g_initialized)
@@ -407,6 +415,10 @@ bool vjlink_preset_manager_init(void)
 		vjlink_preset_scan_directory(presets_path);
 		bfree(presets_path);
 	}
+
+	/* Directory order is filesystem dependent: sort by name so
+	 * Next/Prev and the preset hotkey slots are stable everywhere */
+	qsort(g_presets, g_preset_count, sizeof(g_presets[0]), preset_name_cmp);
 
 	g_initialized = true;
 	blog(LOG_INFO, "[VJLink] Preset manager initialized (%u presets)", g_preset_count);

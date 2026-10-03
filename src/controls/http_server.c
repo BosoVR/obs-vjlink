@@ -24,6 +24,7 @@ typedef int socket_t;
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 
 /*
  * Mini HTTP server - serves static files from the plugin data directory.
@@ -175,6 +176,30 @@ static void handle_client(socket_t client)
 	clean_path[sizeof(clean_path) - 1] = '\0';
 	char *query = strchr(clean_path, '?');
 	if (query) *query = '\0';
+
+	/* Percent-decode (%20 etc.) in place; files with spaces or non-ASCII
+	 * names were never found. ".." is re-checked after decoding. */
+	{
+		char *r = clean_path, *w = clean_path;
+		while (*r) {
+			if (r[0] == '%' && isxdigit((unsigned char)r[1]) &&
+			    isxdigit((unsigned char)r[2])) {
+				char hex[3] = {r[1], r[2], 0};
+				*w++ = (char)strtol(hex, NULL, 16);
+				r += 3;
+			} else {
+				*w++ = *r++;
+			}
+		}
+		*w = '\0';
+	}
+	if (strstr(clean_path, "..") || strchr(clean_path, '\\') ||
+	    strchr(clean_path, ':')) {
+		const char *body = "<h1>403 Forbidden</h1>";
+		send_response(client, 403, "Forbidden", "text/html",
+		              body, strlen(body));
+		return;
+	}
 
 	/* Build full filesystem path.
 	 * The HTTP root is the web-ui directory, but the Web UI also needs

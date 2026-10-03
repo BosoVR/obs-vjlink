@@ -138,6 +138,10 @@ void vjlink_audio_engine_destroy(struct vjlink_audio_engine *engine)
 	if (!engine)
 		return;
 
+	struct vjlink_context *ctx = vjlink_get_context();
+	if (ctx->audio_owner == engine)
+		ctx->audio_owner = NULL;
+
 	if (engine->bpm)
 		vjlink_bpm_detector_destroy(engine->bpm);
 
@@ -422,6 +426,23 @@ static void write_audio_texture(struct vjlink_audio_engine *engine)
  * update. Called every VJLINK_FFT_HOP samples. */
 static void process_hop(struct vjlink_audio_engine *engine)
 {
+	/* Only one engine drives the shared audio state. Another engine
+	 * takes over when the current owner has been silent for 0.5 s
+	 * (filter disabled/removed, source stopped). */
+	{
+		struct vjlink_context *octx = vjlink_get_context();
+		uint64_t now = os_gettime_ns();
+		if (octx->audio_owner != engine) {
+			if (octx->audio_owner && now - octx->audio_last_ns < 500000000ULL)
+				return;
+			octx->audio_owner = engine;
+			octx->active_bpm_detector = engine->bpm;
+			blog(LOG_INFO, "[VJLink] Audio engine %p now drives the analysis",
+			     (void *)engine);
+		}
+		octx->audio_last_ns = now;
+	}
+
 	/* Measure the real analysis rate for the diagnostics panel */
 	{
 		uint64_t now = os_gettime_ns();

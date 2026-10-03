@@ -42,6 +42,13 @@ void vjlink_audio_texture_upload(void)
 	if (!ctx->audio_texture)
 		return;
 
+	/* Upload once per OBS frame: the compositor and every effect filter
+	 * call this, and the data only changes with the audio hops */
+	uint64_t frame_ts = obs_get_video_frame_time();
+	if (frame_ts && frame_ts == ctx->audio_upload_frame_ts)
+		return;
+	ctx->audio_upload_frame_ts = frame_ts;
+
 	/* Get the read-side buffer (not currently being written by audio thread) */
 	float *data = vjlink_audio_buffer_read();
 
