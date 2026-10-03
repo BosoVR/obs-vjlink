@@ -19,11 +19,23 @@
       "default": 0,
       "min": 0,
       "max": 2,
+      "step": 1,
       "options": [
         "Overlay",
         "Edges",
         "Depth"
-      ]
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "source_dim",
+      "label": "Image Brightness",
+      "type": "float",
+      "default": 0.55,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
     },
     {
       "name": "edge_threshold",
@@ -32,16 +44,18 @@
       "default": 0.25,
       "min": 0,
       "max": 1,
-      "step": 0.01
+      "step": 0.01,
+      "group": "Main"
     },
     {
-      "name": "box_count",
-      "label": "Boxes",
+      "name": "edge_amount",
+      "label": "Edge Strength",
       "type": "float",
-      "default": 6,
+      "default": 1,
       "min": 0,
-      "max": 12,
-      "step": 1
+      "max": 2,
+      "step": 0.01,
+      "group": "Main"
     },
     {
       "name": "overlay_color",
@@ -50,12 +64,88 @@
       "default": 0,
       "min": 0,
       "max": 3,
+      "step": 1,
       "options": [
         "Green",
         "Cyan",
         "Magenta",
         "Yellow"
-      ]
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "point_density",
+      "label": "Point Grid (px)",
+      "type": "float",
+      "default": 56,
+      "min": 24,
+      "max": 160,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "points_amount",
+      "label": "Feature Points",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "mesh_amount",
+      "label": "Mesh Lines",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "box_count",
+      "label": "Boxes",
+      "type": "float",
+      "default": 6,
+      "min": 0,
+      "max": 12,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "box_size",
+      "label": "Box Size",
+      "type": "float",
+      "default": 1,
+      "min": 0.3,
+      "max": 3,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "relock_beats",
+      "label": "Relock Every N Beats",
+      "type": "float",
+      "default": 4,
+      "min": 1,
+      "max": 16,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "labels_on",
+      "label": "Labels",
+      "type": "int",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Main"
     },
     {
       "name": "scan_beats",
@@ -64,16 +154,232 @@
       "default": 2,
       "min": 0.25,
       "max": 8,
-      "step": 0.25
+      "step": 0.25,
+      "group": "Main"
+    },
+    {
+      "name": "scan_amount",
+      "label": "Scan Line",
+      "type": "float",
+      "default": 0.7,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "hud_digits",
+      "label": "Frame Counter",
+      "type": "int",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "speed",
+      "label": "Speed (Tempo)",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 4,
+      "step": 0.05,
+      "group": "Motion"
     },
     {
       "name": "audio_drive",
-      "label": "Audio Drive",
+      "label": "Audio Master",
       "type": "float",
       "default": 1.0,
-      "min": 0.0,
-      "max": 2.0,
-      "step": 0.05
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "beat_amount",
+      "label": "Beat Pulse",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "bass_amount",
+      "label": "Bass React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "mid_amount",
+      "label": "Mid React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "treble_amount",
+      "label": "Treble/Hats React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "kick_amount",
+      "label": "Kick React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "zoom",
+      "label": "Zoom",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.25,
+      "max": 4,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_x",
+      "label": "Offset X",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_y",
+      "label": "Offset Y",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "rotation",
+      "label": "Rotation",
+      "type": "float",
+      "default": 0.0,
+      "min": -180,
+      "max": 180,
+      "step": 1,
+      "group": "Transform"
+    },
+    {
+      "name": "mirror_mode",
+      "label": "Mirror",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "options": [
+        "Off",
+        "X",
+        "Y",
+        "X+Y"
+      ],
+      "group": "Transform"
+    },
+    {
+      "name": "color_hue",
+      "label": "Hue Shift",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_saturation",
+      "label": "Saturation",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_brightness",
+      "label": "Brightness",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_contrast",
+      "label": "Contrast",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_hue",
+      "label": "Tint Color",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_amount",
+      "label": "Tint Amount",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "invert_colors",
+      "label": "Invert Colors",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Color"
     }
   ]
 }

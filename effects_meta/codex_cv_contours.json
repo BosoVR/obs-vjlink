@@ -1,0 +1,74 @@
+{
+  "effect_id": "codex_cv_contours",
+  "name": "CODEX TEST - Computer Vision Contour Scan",
+  "category": "codex_test",
+  "role": "filter",
+  "requires_input": false,
+  "performance_group": "medium",
+  "description": "Sobel-Kanten mit Scanlinie und technischen Messmarkierungen; keine Objekterkennung.",
+  "params": [
+    {
+      "id": "speed",
+      "name": "Geschwindigkeit",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 4,
+      "step": 0.05
+    },
+    {
+      "id": "audio_drive",
+      "name": "Audio Drive",
+      "type": "float",
+      "default": 0.7,
+      "min": 0,
+      "max": 2,
+      "step": 0.05
+    },
+    {
+      "id": "edge_threshold",
+      "name": "Kantenschwelle",
+      "type": "float",
+      "default": 0.15,
+      "min": 0.01,
+      "max": 0.8,
+      "step": 0.01
+    },
+    {
+      "id": "edge_gain",
+      "name": "Kantenverstärkung",
+      "type": "float",
+      "default": 2,
+      "min": 0.5,
+      "max": 6,
+      "step": 0.1
+    },
+    {
+      "id": "source_mix",
+      "name": "Quellbild",
+      "type": "float",
+      "default": 0.18,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "id": "grid_density",
+      "name": "Messraster",
+      "type": "float",
+      "default": 8,
+      "min": 3,
+      "max": 24,
+      "step": 1
+    },
+    {
+      "id": "scan_width",
+      "name": "Scanbreite",
+      "type": "float",
+      "default": 0.025,
+      "min": 0.005,
+      "max": 0.15,
+      "step": 0.005
+    }
+  ]
+}

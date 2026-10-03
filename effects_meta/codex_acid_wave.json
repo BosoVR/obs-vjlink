@@ -1,0 +1,56 @@
+{
+  "effect_id": "codex_acid_wave",
+  "name": "CODEX TEST - Acid Wave",
+  "category": "codex_test",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "light",
+  "description": "Original researched Acid Wave procedural live-event visual.",
+  "params": [
+    {
+      "id": "speed",
+      "name": "speed",
+      "type": "float",
+      "default": 0.8,
+      "min": 0,
+      "max": 3,
+      "step": 0.01
+    },
+    {
+      "id": "audio_drive",
+      "name": "audio drive",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01
+    },
+    {
+      "id": "ring_density",
+      "name": "ring density",
+      "type": "float",
+      "default": 10,
+      "min": 3,
+      "max": 24,
+      "step": 0.01
+    },
+    {
+      "id": "warp",
+      "name": "warp",
+      "type": "float",
+      "default": 0.4,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "id": "lime_mix",
+      "name": "lime mix",
+      "type": "float",
+      "default": 0.55,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 /*
  * VJLink CLAUDE TEST - Halftone Press
- * AM halftone with rotated CMYK screens (C15 / M75 / Y0 / K45), Euclidean
- * cosine dot (round dots -> checkerboard -> holes), dot gain, riso
+ * AM halftone with rotated CMYK screens (C15 / M75 / Y0 / K45), selectable
+ * dot shape (Euclid / Round / Square / Diamond), dot gain, riso
  * misregistration, Ben-Day pop dots and line screens.
  * Works as filter on the input source, falls back to a procedural source.
  * Club mode = additive RGB screens on black (neon dots for LED walls).
@@ -12,7 +12,6 @@ uniform texture2d image;
 uniform float2    resolution;
 uniform float     time;
 uniform float4    bands;
-uniform float4    bands_raw;
 uniform float     beat_phase;
 uniform float     beat_count;
 uniform float     kick_onset;
@@ -20,14 +19,83 @@ uniform float     snare_onset;
 uniform float     hat_onset;
 uniform float     onset_strength;
 uniform float     has_input_source;
+uniform float     audio_drive;
 
 uniform float cell_size;        /* 3-64 px, default 10 */
 uniform float mode;             /* 0 CMYK 1 Mono 2 Ben-Day 3 Line 4 Riso */
+uniform float dot_shape;        /* 0 Euclid 1 Round 2 Square 3 Diamond */
 uniform float dot_gain;         /* 0-0.6, default 0.15 */
 uniform float misregistration;  /* 0-12 px, default 2 */
 uniform float screen_rotation;  /* -90..90 deg, default 0 */
 uniform float paper_mode;       /* 0 Paper, 1 Club Black */
-uniform float audio_drive;      /* 0-2, default 1 */
+uniform float cell_pulse;       /* 0-1, bass/kick cell size pulse, default 0.3 */
+uniform float kick_gain;        /* 0-1, extra dot gain on kick, default 0.3 */
+uniform float misreg_kick;      /* 0-12 px, misregistration jump on kick, default 4 */
+uniform float outline_strength; /* 0-1, Ben-Day outlines, default 1 */
+uniform float grain_amount;     /* 0-0.2, paper/ink grain, default 0.03 */
+uniform float source_speed;     /* 0-3, procedural source motion, default 1 */
+
+/* ---- CLAUDE TEST common controls (identical in every ct_ effect) ----
+ * Motion speed is ONLY controlled by `speed` - audio never scales time,
+ * audio only modulates size / brightness / amplitude. */
+uniform float speed;            /* 0-4, default 1 */
+uniform float beat_amount;      /* 0-2, default 1 - beat pulse strength */
+uniform float bass_amount;      /* 0-2, default 1 */
+uniform float mid_amount;       /* 0-2, default 1 */
+uniform float treble_amount;    /* 0-2, default 1 */
+uniform float kick_amount;      /* 0-2, default 1 */
+uniform float zoom;             /* 0.25-4, default 1 */
+uniform float offset_x;         /* -1..1, default 0 */
+uniform float offset_y;         /* -1..1, default 0 */
+uniform float rotation;         /* -180..180 deg, default 0 */
+uniform float mirror_mode;      /* 0 Off 1 X 2 Y 3 XY */
+uniform float color_hue;        /* 0-1, default 0 */
+uniform float color_saturation; /* 0-2, default 1 */
+uniform float color_brightness; /* 0-2, default 1 */
+uniform float color_contrast;   /* 0-2, default 1 */
+uniform float tint_hue;         /* 0-1, default 0 */
+uniform float tint_amount;      /* 0-1, default 0 */
+uniform float invert_colors;    /* 0/1, default 0 */
+
+float ctT() { return time * speed; }
+
+float2 ctUV(float2 uv)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    int mm = (int)floor(mirror_mode + 0.5);
+    if (mm == 1 || mm == 3) p.x = -abs(p.x);
+    if (mm == 2 || mm == 3) p.y = -abs(p.y);
+    float a = radians(rotation);
+    float ca = cos(a); float sa = sin(a);
+    p = float2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+    p /= max(zoom, 0.05);
+    p -= float2(offset_x, offset_y);
+    return p / float2(aspect, 1.0) + 0.5;
+}
+
+float3 ctHueRotate(float3 c, float a)
+{
+    float3 k = float3(0.57735, 0.57735, 0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+float3 ctPost(float3 c)
+{
+    c = ctHueRotate(c, color_hue * 6.2831853);
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    c = lerp(float3(l, l, l), c, color_saturation);
+    c = (c - 0.5) * color_contrast + 0.5;
+    c *= color_brightness;
+    float3 tint = 0.5 + 0.5 * cos(6.2831853 * (tint_hue + float3(0.0, 0.333, 0.667)));
+    float l2 = dot(saturate(c), float3(0.299, 0.587, 0.114));
+    c = lerp(c, tint * l2 * 1.6, saturate(tint_amount));
+    c = saturate(c);
+    if (invert_colors > 0.5) c = 1.0 - c;
+    return c;
+}
+/* ---- end common ---- */
 
 sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
 struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
@@ -54,9 +122,8 @@ float3 procSource(float2 uv, float bass, float pulse, bool club)
 {
     float aspect = resolution.x / max(resolution.y, 1.0);
     float2 p = (uv - 0.5) * float2(aspect, 1.0);
-    float t = time * 0.35;
+    float t = ctT() * 0.35 * source_speed;
     float3 c = 0.0;
-    float m = 0.0;
     float2 a = float2(sin(t * 1.1) * 0.45, cos(t * 0.8) * 0.22);
     float2 b = float2(cos(t * 0.7 + 2.0) * 0.50, sin(t * 1.3 + 1.0) * 0.25);
     float2 d = float2(sin(t * 0.5 + 4.0) * 0.30, sin(t * 0.9 + 3.0) * 0.28);
@@ -66,7 +133,7 @@ float3 procSource(float2 uv, float bass, float pulse, bool club)
     c += float3(1.0, 0.10, 0.45) * ga;
     c += float3(0.05, 0.55, 1.0) * gb;
     c += float3(1.0, 0.85, 0.05) * gd;
-    m = saturate(ga + gb + gd);
+    float m = saturate(ga + gb + gd);
     float r = length(p);
     float ring = exp(-abs(r - (0.15 + (1.0 - pulse) * 0.6)) * 18.0) * pulse;
     c += float3(0.2, 1.0, 0.6) * ring;
@@ -74,7 +141,6 @@ float3 procSource(float2 uv, float bass, float pulse, bool club)
     float grain = vnoise(p * 4.0 + t) * 0.25;
     if (club)
         return saturate(c * (1.0 + bass * 0.6) + grain * 0.15);
-    /* Paper: colours over light background */
     return saturate(lerp(float3(0.92, 0.92, 0.90) - grain * 0.2, c, m));
 }
 
@@ -96,16 +162,29 @@ float2 screenCell(float2 px, float ang, float cell, out float2 f)
     return float2(c * cp.x - s * cp.y, s * cp.x + c * cp.y);
 }
 
-/* Euclidean cosine dot: round dots -> checker at 50% -> holes. AA in pixel units */
+/* Dot mask for a tone 0..1, AA in cell units */
 float dotMask(float2 f, float tone, float cell)
 {
     tone = saturate(tone);
-    float v = 0.5 + 0.25 * (cos(6.2831853 * f.x) + cos(6.2831853 * f.y));
-    float th = 1.0 - tone;
     float w = 1.2 / max(cell, 1.0);
-    float m = smoothstep(th - w, th + w, v);
+    int sh = (int)floor(dot_shape + 0.5);
+    float m;
+    if (sh == 1) {
+        float d = length(f) - sqrt(tone / 3.14159);
+        m = 1.0 - smoothstep(-w, w, d);
+    } else if (sh == 2) {
+        float d = max(abs(f.x), abs(f.y)) - sqrt(tone) * 0.5;
+        m = 1.0 - smoothstep(-w, w, d);
+    } else if (sh == 3) {
+        float d = (abs(f.x) + abs(f.y)) - sqrt(tone * 0.5);
+        m = 1.0 - smoothstep(-w, w, d);
+    } else {
+        /* Euclidean cosine dot: round -> checker at 50% -> holes */
+        float v = 0.5 + 0.25 * (cos(6.2831853 * f.x) + cos(6.2831853 * f.y));
+        float th = 1.0 - tone;
+        m = smoothstep(th - w, th + w, v);
+    }
     if (tone < 0.003) m = 0.0;
-    /* very small cells: fade to flat tone to kill moire flicker */
     return lerp(m, tone, saturate((3.5 - cell) * 0.5));
 }
 
@@ -124,51 +203,45 @@ float gainCurve(float t, float g) { return saturate(t + g * 4.0 * t * (1.0 - t))
 
 float4 PSHalftone(VertInOut vert_in) : TARGET
 {
-    float2 uv = vert_in.uv;
+    float2 uv = ctUV(vert_in.uv);
     float ad = max(audio_drive, 0.0);
-    float bass = saturate(bands.x * ad);
-    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
-    float treb = saturate(bands.w * ad);
-    float kick = saturate(kick_onset * ad);
-    float snare = saturate(snare_onset * ad);
-    float pulse = pow(saturate(1.0 - beat_phase), 4.0);
+    float bass = saturate(bands.x * ad * bass_amount);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad * mid_amount);
+    float treb = saturate(bands.w * ad * treble_amount);
+    float kick = saturate(kick_onset * ad * kick_amount);
+    float snare = saturate(snare_onset * ad * mid_amount);
+    float pulse = pow(saturate(1.0 - beat_phase), 4.0) * beat_amount;
     bool club = (paper_mode > 0.5);
     int md = (int)floor(mode + 0.5);
 
     float2 res = max(resolution, float2(1.0, 1.0));
-    float2 px = (uv - 0.5) * res;                       /* centred pixels */
-    float cell = max(cell_size, 2.0) * (1.0 + bass * 0.18 + kick * 0.12);
-    float g = dot_gain + kick * 0.30;
-    float base = radians(screen_rotation) + sin(time * 0.07) * 0.04 + mids * 0.05;
-    float mis = misregistration + kick * 5.0 + snare * 3.0;
-    float2 jit = (float2(hash21(float2(floor(time * 12.0), 1.0)),
-                         hash21(float2(floor(time * 12.0), 7.0))) - 0.5) * treb * 1.5;
+    float2 px = (uv - 0.5) * res;
+    float cell = max(cell_size, 2.0) * (1.0 + (bass * 0.6 + kick * 0.4) * cell_pulse);
+    float g = dot_gain + kick * kick_gain;
+    float base = radians(screen_rotation) + mids * 0.05;
+    float mis = misregistration + kick * misreg_kick + snare * misreg_kick * 0.5;
+    float jt = floor(ctT() * 12.0);
+    float2 jit = (float2(hash21(float2(jt, 1.0)), hash21(float2(jt, 7.0))) - 0.5) * treb * 1.5;
 
-    float3 paper = float3(0.97, 0.95, 0.90) * (0.97 + 0.03 * vnoise(px * 0.45));
+    float3 paper = float3(0.97, 0.95, 0.90) * (1.0 - grain_amount + grain_amount * vnoise(px * 0.45));
     float3 col;
     float2 f;
     float2 cpx;
 
     if (md == 0) {
-        /* ---------- CMYK (paper) / RGB (club) ---------- */
         float2 offC = float2( 1.0,  0.0) * mis + jit;
         float2 offM = float2(-0.7,  0.7) * mis - jit;
         float2 offY = float2( 0.0, -1.0) * mis;
-        float a0 = base + radians(15.0);
-        float a1 = base + radians(75.0);
-        float a2 = base;
-        float a3 = base + radians(45.0);
-
-        cpx = screenCell(px + offC, a0, cell, f);
+        cpx = screenCell(px + offC, base + radians(15.0), cell, f);
         float3 sC = source((cpx - offC) / res + 0.5, bass, pulse, club);
         float2 fC = f;
-        cpx = screenCell(px + offM, a1, cell, f);
+        cpx = screenCell(px + offM, base + radians(75.0), cell, f);
         float3 sM = source((cpx - offM) / res + 0.5, bass, pulse, club);
         float2 fM = f;
-        cpx = screenCell(px + offY, a2, cell, f);
+        cpx = screenCell(px + offY, base, cell, f);
         float3 sY = source((cpx - offY) / res + 0.5, bass, pulse, club);
         float2 fY = f;
-        cpx = screenCell(px, a3, cell, f);
+        cpx = screenCell(px, base + radians(45.0), cell, f);
         float3 sK = source(cpx / res + 0.5, bass, pulse, club);
         float2 fK = f;
 
@@ -192,18 +265,11 @@ float4 PSHalftone(VertInOut vert_in) : TARGET
             col *= lerp(float3(1, 1, 1), float3(0.10, 0.10, 0.12), dotMask(fK, gainCurve(kK * 0.85, g), cell));
         }
     } else if (md == 1) {
-        /* ---------- Mono K screen ---------- */
         cpx = screenCell(px, base + radians(45.0), cell, f);
         float l = lum(source(cpx / res + 0.5, bass, pulse, club));
-        if (club) {
-            float m = dotMask(f, gainCurve(l, g), cell);
-            col = lerp(float3(0.0, 0.0, 0.0), float3(0.85, 1.0, 0.95), m);
-        } else {
-            float m = dotMask(f, gainCurve(1.0 - l, g), cell);
-            col = lerp(paper, float3(0.08, 0.08, 0.10), m);
-        }
+        if (club) col = lerp(float3(0, 0, 0), float3(0.85, 1.0, 0.95), dotMask(f, gainCurve(l, g), cell));
+        else      col = lerp(paper, float3(0.08, 0.08, 0.10), dotMask(f, gainCurve(1.0 - l, g), cell));
     } else if (md == 2) {
-        /* ---------- Ben-Day pop dots + black outlines ---------- */
         cpx = screenCell(px, base + radians(45.0), cell, f);
         float3 s = source(cpx / res + 0.5, bass, pulse, club);
         float l = lum(s);
@@ -217,27 +283,19 @@ float4 PSHalftone(VertInOut vert_in) : TARGET
         col = lerp(bg, ink, dm * step(0.18, l) * (1.0 - step(0.85, l)));
         if (l > 0.85) col = club ? ink : paper;
         if (l < 0.18) col = float3(0.05, 0.05, 0.06);
-        /* outlines from pixel-level luminance edges */
         float2 e = 1.5 / res;
         float lx = lum(source(uv + float2(e.x, 0), bass, pulse, club)) - lum(source(uv - float2(e.x, 0), bass, pulse, club));
         float ly = lum(source(uv + float2(0, e.y), bass, pulse, club)) - lum(source(uv - float2(0, e.y), bass, pulse, club));
-        float edge = smoothstep(0.10, 0.25, sqrt(lx * lx + ly * ly));
+        float edge = smoothstep(0.10, 0.25, sqrt(lx * lx + ly * ly)) * outline_strength;
         col = lerp(col, club ? float3(1, 1, 1) : float3(0.03, 0.03, 0.04), edge);
     } else if (md == 3) {
-        /* ---------- Line screen (wavy on mids) ---------- */
         float2 wp = px;
-        wp.y += sin(px.x / cell * 0.35 + time * 1.5) * cell * 0.35 * mids;
+        wp.y += sin(px.x / cell * 0.35 + ctT() * 1.5) * cell * 0.35 * mids;
         cpx = screenCell(wp, base + radians(30.0), cell, f);
         float l = lum(source(cpx / res + 0.5, bass, pulse, club));
-        if (club) {
-            float m = lineMask(f, gainCurve(l, g), cell);
-            col = lerp(float3(0, 0, 0), float3(0.55, 1.0, 0.1), m);
-        } else {
-            float m = lineMask(f, gainCurve(1.0 - l, g), cell);
-            col = lerp(paper, float3(0.08, 0.08, 0.10), m);
-        }
+        if (club) col = lerp(float3(0, 0, 0), float3(0.55, 1.0, 0.1), lineMask(f, gainCurve(l, g), cell));
+        else      col = lerp(paper, float3(0.08, 0.08, 0.10), lineMask(f, gainCurve(1.0 - l, g), cell));
     } else {
-        /* ---------- Riso: 2 fluo inks, misregistered, grainy ---------- */
         float2 offA = float2(0.8, 0.5) * mis + jit;
         float2 offB = float2(-0.6, -0.4) * mis;
         cpx = screenCell(px + offA, base + radians(15.0), cell, f);
@@ -249,14 +307,11 @@ float4 PSHalftone(VertInOut vert_in) : TARGET
         float tPink = saturate((sA.r - sA.b) * 0.9 + 0.35) * (1.0 - lum(sA) * 0.55);
         float tBlue = 1.0 - lum(sB);
         if (club) { tPink = saturate(sA.r * 1.2); tBlue = saturate(sB.b + sB.g * 0.4); }
-        float grainA = 0.85 + 0.15 * vnoise(px * 0.7);
-        float grainB = 0.85 + 0.15 * vnoise(px * 0.7 + 31.0);
-        float mA = dotMask(fA, gainCurve(tPink, g), cell) * grainA;
-        float mB = dotMask(fB, gainCurve(tBlue, g), cell) * grainB;
+        float gr = grain_amount * 5.0;
+        float mA = dotMask(fA, gainCurve(tPink, g), cell) * (1.0 - gr * 0.15 + gr * 0.15 * vnoise(px * 0.7));
+        float mB = dotMask(fB, gainCurve(tBlue, g), cell) * (1.0 - gr * 0.15 + gr * 0.15 * vnoise(px * 0.7 + 31.0));
         if (club) {
-            col = float3(0.02, 0.0, 0.03);
-            col += float3(1.0, 0.28, 0.60) * mA;
-            col += float3(0.0, 0.55, 1.0) * mB;
+            col = float3(0.02, 0.0, 0.03) + float3(1.0, 0.28, 0.60) * mA + float3(0.0, 0.55, 1.0) * mB;
         } else {
             col = paper;
             col *= lerp(float3(1, 1, 1), float3(1.0, 0.28, 0.60), mA);
@@ -264,9 +319,7 @@ float4 PSHalftone(VertInOut vert_in) : TARGET
         }
     }
 
-    /* subtle onset press flash */
-    col = lerp(col, club ? col * 1.6 : col * 0.9, saturate(onset_strength * ad) * 0.25);
-    return float4(saturate(col), 1.0);
+    return float4(ctPost(saturate(col)), 1.0);
 }
 
 technique Draw {

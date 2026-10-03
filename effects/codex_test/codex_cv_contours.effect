@@ -1,0 +1,50 @@
+/* COMPUTER VISION LOOK: eight-neighbor Sobel edges with scan and measurement marks. Input image or sharp geometric fallback; no object recognition. */
+uniform float4x4 ViewProj;
+uniform float2 resolution;
+uniform float time;
+uniform float4 bands;
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertInOut VSDefault(VertInOut v) { VertInOut o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o; }
+uniform float speed = 1.0;
+uniform float audio_drive = 0.7;
+uniform float edge_threshold = 0.15;
+uniform float edge_gain = 2.0;
+uniform float source_mix = 0.18;
+uniform float grid_density = 8.0;
+uniform float scan_width = 0.025;
+uniform texture2d image;
+uniform float has_input_source;
+sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+float3 sourceAt(float2 uv) {
+ float2 p=(uv-0.5)*float2(resolution.x/max(resolution.y,1.0),1.0);
+ float t=time*speed;
+ float orb=exp(-5.0*dot(p-float2(0.22*sin(t),0.15*cos(t*0.7)),p-float2(0.22*sin(t),0.15*cos(t*0.7))));
+ float wave=0.5+0.5*sin(16.0*length(p)-t*2.0+2.0*sin(p.x*5.0));
+ float2 moving=p-float2(.22*sin(t*.6),.13*cos(t*.8));
+ float circle=1-smoothstep(.225,.227,length(moving));
+ float2 box=abs(p-float2(-.24*cos(t*.5),.12*sin(t*.4)));
+ float panel=(1-smoothstep(.18,.182,box.x))*(1-smoothstep(.12,.122,box.y));
+ float strut=(1-smoothstep(.013,.015,abs(p.y-.15*sin(p.x*9+t))));
+ float3 result=float3(.015,.02,.03)+float3(.85,.95,.7)*circle+float3(.5,.18,.7)*panel+float3(.4,.75,.9)*strut;
+ if(has_input_source>0.5) result=image.Sample(texSampler,saturate(uv)).rgb;
+ return result;
+}
+
+float sampleLum(float2 uv) { return dot(sourceAt(uv),float3(.2126,.7152,.0722)); }
+float4 PSMain(VertInOut v) : TARGET {
+ float2 uv=v.uv,px=1/max(resolution,float2(1,1));
+ float a=sampleLum(uv+px*float2(-1,-1)),b=sampleLum(uv+px*float2(0,-1)),c=sampleLum(uv+px*float2(1,-1));
+ float d=sampleLum(uv+px*float2(-1,0)),e=sampleLum(uv+px*float2(1,0));
+ float f=sampleLum(uv+px*float2(-1,1)),g=sampleLum(uv+px*float2(0,1)),h=sampleLum(uv+px*float2(1,1));
+ float2 grad=float2(-a-2*d-f+c+2*e+h,-a-2*b-c+f+2*g+h);
+ float edge=smoothstep(edge_threshold,edge_threshold+.08,length(grad)*edge_gain);
+ float scan=exp(-abs(uv.y-frac(time*speed*.15))/max(scan_width,.005));
+ float2 cell=abs(frac(uv*grid_density)-.5);
+ float ticks=(1-smoothstep(.015,.03,min(cell.x,cell.y)))*(1-smoothstep(.07,.1,max(cell.x,cell.y)));
+ float3 col=sourceAt(uv)*source_mix*.65;
+ col+=float3(.1,1,.62)*edge*(.65+scan+bands.x*audio_drive*.5);
+ col+=float3(.08,.36,.29)*ticks+float3(.1,.7,.5)*scan*.24;
+ return float4(saturate(col),1);
+}
+technique Draw { pass { vertex_shader = VSDefault(v); pixel_shader = PSMain(v); } }
+

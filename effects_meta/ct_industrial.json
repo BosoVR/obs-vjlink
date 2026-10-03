@@ -13,49 +13,14 @@
   "description": "Warehouse machinery: fan god rays through smoke, slamming pistons, concrete/rust, beacon, sparks.",
   "params": [
     {
-      "name": "strobe_amount",
-      "label": "Strobe",
+      "name": "fan_size",
+      "label": "Fan Size",
       "type": "float",
-      "default": 0.4,
-      "min": 0,
-      "max": 1,
-      "step": 0.05
-    },
-    {
-      "name": "smoke_density",
-      "label": "Smoke",
-      "type": "float",
-      "default": 0.45,
-      "min": 0,
-      "max": 1,
-      "step": 0.05
-    },
-    {
-      "name": "light_temp",
-      "label": "Light Temp",
-      "type": "float",
-      "default": 0.2,
-      "min": 0,
-      "max": 1,
-      "step": 0.05
-    },
-    {
-      "name": "rust",
-      "label": "Rust",
-      "type": "float",
-      "default": 0.3,
-      "min": 0,
-      "max": 1,
-      "step": 0.05
-    },
-    {
-      "name": "shake_amount",
-      "label": "Shake",
-      "type": "float",
-      "default": 0.35,
-      "min": 0,
-      "max": 1,
-      "step": 0.05
+      "default": 0.32,
+      "min": 0.1,
+      "max": 0.5,
+      "step": 0.005,
+      "group": "Main"
     },
     {
       "name": "fan_blades",
@@ -64,16 +29,356 @@
       "default": 5,
       "min": 3,
       "max": 9,
-      "step": 1
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "fan_speed",
+      "label": "Fan Speed",
+      "type": "float",
+      "default": 1.5,
+      "min": 0,
+      "max": 5,
+      "step": 0.05,
+      "group": "Main"
+    },
+    {
+      "name": "ray_amount",
+      "label": "God Rays",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "smoke_density",
+      "label": "Smoke",
+      "type": "float",
+      "default": 0.45,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "light_temp",
+      "label": "Light (Sodium->Cold)",
+      "type": "float",
+      "default": 0.2,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "grate_amount",
+      "label": "Grate",
+      "type": "float",
+      "default": 0.85,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "rust",
+      "label": "Rust",
+      "type": "float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "pistons_on",
+      "label": "Pistons",
+      "type": "int",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "piston_travel",
+      "label": "Piston Travel",
+      "type": "float",
+      "default": 0.33,
+      "min": 0,
+      "max": 0.6,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "spark_amount",
+      "label": "Sparks",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "beacon_on",
+      "label": "Beacon",
+      "type": "int",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "beacon_speed",
+      "label": "Beacon Speed",
+      "type": "float",
+      "default": 4,
+      "min": 0,
+      "max": 10,
+      "step": 0.1,
+      "group": "Main"
+    },
+    {
+      "name": "strobe_amount",
+      "label": "Kick Strobe",
+      "type": "float",
+      "default": 0.4,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "shake_amount",
+      "label": "Kick Shake",
+      "type": "float",
+      "default": 0.35,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "grain_amount",
+      "label": "Grain",
+      "type": "float",
+      "default": 0.05,
+      "min": 0,
+      "max": 0.2,
+      "step": 0.005,
+      "group": "Main"
+    },
+    {
+      "name": "speed",
+      "label": "Speed (Tempo)",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 4,
+      "step": 0.05,
+      "group": "Motion"
     },
     {
       "name": "audio_drive",
-      "label": "Audio Drive",
+      "label": "Audio Master",
       "type": "float",
       "default": 1.0,
-      "min": 0.0,
-      "max": 2.0,
-      "step": 0.05
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "beat_amount",
+      "label": "Beat Pulse",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "bass_amount",
+      "label": "Bass React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "mid_amount",
+      "label": "Mid React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "treble_amount",
+      "label": "Treble/Hats React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "kick_amount",
+      "label": "Kick React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "zoom",
+      "label": "Zoom",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.25,
+      "max": 4,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_x",
+      "label": "Offset X",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_y",
+      "label": "Offset Y",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "rotation",
+      "label": "Rotation",
+      "type": "float",
+      "default": 0.0,
+      "min": -180,
+      "max": 180,
+      "step": 1,
+      "group": "Transform"
+    },
+    {
+      "name": "mirror_mode",
+      "label": "Mirror",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "options": [
+        "Off",
+        "X",
+        "Y",
+        "X+Y"
+      ],
+      "group": "Transform"
+    },
+    {
+      "name": "color_hue",
+      "label": "Hue Shift",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_saturation",
+      "label": "Saturation",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_brightness",
+      "label": "Brightness",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_contrast",
+      "label": "Contrast",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_hue",
+      "label": "Tint Color",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_amount",
+      "label": "Tint Amount",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "invert_colors",
+      "label": "Invert Colors",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Color"
     }
   ]
 }

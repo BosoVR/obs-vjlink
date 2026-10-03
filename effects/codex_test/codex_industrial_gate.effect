@@ -1,0 +1,28 @@
+// Original procedural study for CODEX TEST EFFECK. No external assets.
+uniform float4x4 ViewProj;
+uniform float2 resolution;
+uniform float time;
+uniform float4 bands;
+uniform float speed;
+uniform float audio_drive;
+uniform float gate_open;
+uniform float caution_width;
+uniform float roughness;
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertInOut VSDefault(VertInOut vert_in) { VertInOut o; o.pos=mul(float4(vert_in.pos.xyz,1.0),ViewProj); o.uv=vert_in.uv; return o; }
+float4 PSMain(VertInOut v) : TARGET { float2 p=(v.uv-0.5)*2.0; p.x*=resolution.x/max(resolution.y,1.0); float t=time*speed; float a=saturate(bands.x)*audio_drive;
+
+float opening=gate_open+0.07*sin(t)+a*0.06;float plate=step(opening,abs(p.x));
+float grain=frac(sin(dot(floor(v.uv*resolution),float2(12.9898,78.233)))*43758.545);
+float3 steel=float3(0.16,0.18,0.19)*(0.78+grain*roughness*0.35);
+steel+=float3(0.12,0.13,0.14)*(0.5+0.5*sin(p.y*25.0));
+float edge=1.0-smoothstep(caution_width,caution_width+0.008,abs(abs(p.x)-opening));
+float hazard=step(0.5,frac((p.x+p.y)*12.0));steel=lerp(steel,lerp(float3(0.018,0.018,0.02),float3(0.88,0.62,0.065),hazard),edge);
+float bolt=1.0-smoothstep(0.012,0.019,length(float2(abs(p.x)-0.68,abs(p.y)-0.31)));steel=lerp(steel,float3(0.62,0.64,0.63),bolt);
+float3 background=float3(0.015,0.012,0.009)+float3(0.34,0.08,0.015)*(1.0-smoothstep(0.0,0.5,abs(p.x)))*(0.65+a*0.15);
+return float4(lerp(background,steel,plate),1.0);
+}
+
+technique Draw { pass { vertex_shader = VSDefault(vert_in); pixel_shader = PSMain(v); } }
+
+

@@ -13,22 +13,14 @@
   "description": "Pink/teal gradient, checker/marble floor, Greek columns, Win95 windows, dolphin, VHS tears.",
   "params": [
     {
-      "name": "window_count",
-      "label": "Windows",
+      "name": "horizon_y",
+      "label": "Horizon",
       "type": "float",
-      "default": 3,
-      "min": 0,
-      "max": 6,
-      "step": 1
-    },
-    {
-      "name": "glitch_amount",
-      "label": "VHS Glitch",
-      "type": "float",
-      "default": 0.3,
-      "min": 0,
-      "max": 1,
-      "step": 0.05
+      "default": 0.62,
+      "min": 0.4,
+      "max": 0.85,
+      "step": 0.005,
+      "group": "Main"
     },
     {
       "name": "floor_mode",
@@ -37,10 +29,42 @@
       "default": 0,
       "min": 0,
       "max": 1,
+      "step": 1,
       "options": [
         "Checker",
         "Marble"
-      ]
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "floor_speed",
+      "label": "Floor Speed",
+      "type": "float",
+      "default": 0.4,
+      "min": 0,
+      "max": 3,
+      "step": 0.05,
+      "group": "Main"
+    },
+    {
+      "name": "floor_scale",
+      "label": "Floor Scale",
+      "type": "float",
+      "default": 1.5,
+      "min": 0.5,
+      "max": 4,
+      "step": 0.05,
+      "group": "Main"
+    },
+    {
+      "name": "floor_pulse",
+      "label": "Floor Beat Pulse",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
     },
     {
       "name": "columns_on",
@@ -49,28 +73,306 @@
       "default": 1,
       "min": 0,
       "max": 1,
+      "step": 1,
       "options": [
         "Off",
         "On"
-      ]
+      ],
+      "group": "Main"
     },
     {
-      "name": "hue_shift",
-      "label": "Hue Shift",
+      "name": "column_spread",
+      "label": "Column Spread",
       "type": "float",
-      "default": 0,
+      "default": 0.62,
+      "min": 0.2,
+      "max": 0.9,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "dolphin_on",
+      "label": "Dolphin",
+      "type": "int",
+      "default": 1,
       "min": 0,
       "max": 1,
-      "step": 0.01
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "dolphin_beats",
+      "label": "Dolphin Leap Beats",
+      "type": "float",
+      "default": 8,
+      "min": 2,
+      "max": 32,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "window_count",
+      "label": "Windows",
+      "type": "float",
+      "default": 3,
+      "min": 0,
+      "max": 6,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "window_size",
+      "label": "Window Size",
+      "type": "float",
+      "default": 1,
+      "min": 0.5,
+      "max": 2,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "window_beats",
+      "label": "Window Shuffle Beats",
+      "type": "float",
+      "default": 8,
+      "min": 2,
+      "max": 32,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "glitch_amount",
+      "label": "VHS Glitch",
+      "type": "float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "chroma_amount",
+      "label": "Chroma Bleed",
+      "type": "float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "scanline_amount",
+      "label": "Scanlines",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "speed",
+      "label": "Speed (Tempo)",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 4,
+      "step": 0.05,
+      "group": "Motion"
     },
     {
       "name": "audio_drive",
-      "label": "Audio Drive",
+      "label": "Audio Master",
       "type": "float",
       "default": 1.0,
-      "min": 0.0,
-      "max": 2.0,
-      "step": 0.05
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "beat_amount",
+      "label": "Beat Pulse",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "bass_amount",
+      "label": "Bass React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "mid_amount",
+      "label": "Mid React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "treble_amount",
+      "label": "Treble/Hats React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "kick_amount",
+      "label": "Kick React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "zoom",
+      "label": "Zoom",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.25,
+      "max": 4,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_x",
+      "label": "Offset X",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_y",
+      "label": "Offset Y",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "rotation",
+      "label": "Rotation",
+      "type": "float",
+      "default": 0.0,
+      "min": -180,
+      "max": 180,
+      "step": 1,
+      "group": "Transform"
+    },
+    {
+      "name": "mirror_mode",
+      "label": "Mirror",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "options": [
+        "Off",
+        "X",
+        "Y",
+        "X+Y"
+      ],
+      "group": "Transform"
+    },
+    {
+      "name": "color_hue",
+      "label": "Hue Shift",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_saturation",
+      "label": "Saturation",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_brightness",
+      "label": "Brightness",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_contrast",
+      "label": "Contrast",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_hue",
+      "label": "Tint Color",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_amount",
+      "label": "Tint Amount",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "invert_colors",
+      "label": "Invert Colors",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Color"
     }
   ]
 }

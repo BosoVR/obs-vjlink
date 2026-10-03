@@ -1,0 +1,53 @@
+/* CMYK HALFTONE: four independently center-sampled rotated print plates, subtractive mixing and registration offset. Input image or procedural fallback. */
+uniform float4x4 ViewProj;
+uniform float2 resolution;
+uniform float time;
+uniform float4 bands;
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertInOut VSDefault(VertInOut v) { VertInOut o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o; }
+uniform float speed = 1.0;
+uniform float audio_drive = 0.7;
+uniform float dot_pitch = 10.0;
+uniform float registration = 2.0;
+uniform float ink_amount = 1.0;
+uniform float black_strength = 0.65;
+uniform texture2d image;
+uniform float has_input_source;
+sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+float3 sourceAt(float2 uv) {
+ float2 p=(uv-0.5)*float2(resolution.x/max(resolution.y,1.0),1.0);
+ float t=time*speed;
+ float orb=exp(-5.0*dot(p-float2(0.22*sin(t),0.15*cos(t*0.7)),p-float2(0.22*sin(t),0.15*cos(t*0.7))));
+ float wave=0.5+0.5*sin(16.0*length(p)-t*2.0+2.0*sin(p.x*5.0));
+ float3 result=saturate(float3(orb,wave*0.75,0.5+0.5*cos(p.x*7.0+t))*0.85);
+ if(has_input_source>0.5) result=image.Sample(texSampler,saturate(uv)).rgb;
+ return result;
+}
+
+float plate(float2 px,float ang,float channel,float2 offset) {
+ float cs=cos(ang),sn=sin(ang),pitch=max(dot_pitch,4.0);
+ float2 shifted=px+offset;
+ float2 q=float2(cs*shifted.x-sn*shifted.y,sn*shifted.x+cs*shifted.y)/pitch;
+ float2 ctr=(floor(q)+.5)*pitch;
+ float2 uv=(float2(cs*ctr.x+sn*ctr.y,-sn*ctr.x+cs*ctr.y)-offset)/max(resolution,float2(1,1));
+ float3 rgb=sourceAt(uv);
+ float k=(1-max(max(rgb.r,rgb.g),rgb.b))*black_strength;
+ float3 cmy=saturate((1-rgb-k)/max(1-k,.001));
+ float tone=channel<.5?cmy.r:(channel<1.5?cmy.g:(channel<2.5?cmy.b:k));
+ float r=sqrt(saturate(tone*ink_amount))*.59;
+ float d=length(frac(q)-.5),aa=max(fwidth(d),.6/pitch);
+ return tone>0.0 ? 1-smoothstep(r-aa,r+aa,d) : 0.0;
+}
+float4 PSMain(VertInOut v) : TARGET {
+ float2 px=v.uv*resolution;
+ float shift=registration*(1+bands.x*audio_drive*.5);
+ float2 drift=float2(cos(time*speed*.4),sin(time*speed*.4))*shift;
+ float c=plate(px,.261799,0,drift);
+ float m=plate(px,1.308997,1,-drift);
+ float y=plate(px,0,2,float2(drift.y,-drift.x));
+ float k=plate(px,.785398,3,float2(0,0));
+ float3 paper=float3(.98,.96,.91);
+ return float4(paper*float3(1-c*.94,1-m*.94,1-y*.94)*(1-k*.97),1);
+}
+technique Draw { pass { vertex_shader = VSDefault(v); pixel_shader = PSMain(v); } }
+

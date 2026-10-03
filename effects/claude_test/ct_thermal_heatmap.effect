@@ -17,14 +17,84 @@ uniform float     kick_onset;
 uniform float     hat_onset;
 uniform float     onset_strength;
 uniform float     has_input_source;
+uniform float     audio_drive;
 
 uniform float palette_mode;  /* 0 Ironbow 1 Rainbow 2 White-Hot 3 Black-Hot 4 Arctic */
 uniform float temp_gain;     /* 0.5-3, default 1.3 */
 uniform float temp_offset;   /* -0.5..0.5, default 0 */
 uniform float sensor_res;    /* 0-1, default 0.35 */
+uniform float noise_amount;  /* 0-0.2, default 0.03 */
 uniform float blob_count;    /* 0-12, default 8 (generator) */
+uniform float blob_size;     /* 0.3-3, default 1 */
+uniform float blob_speed;    /* 0-3, default 1 */
+uniform float plume_amount;  /* 0-1, default 0.35 */
+uniform float heat_ring;     /* 0-1, beat heat ring, default 0.5 */
 uniform float hud_amount;    /* 0-1, default 1 */
-uniform float audio_drive;   /* 0-2, default 1 */
+uniform float crosshair_on;  /* 0/1, default 1 */
+uniform float scale_bar_on;  /* 0/1, default 1 */
+uniform float readout_on;    /* 0/1, default 1 */
+
+/* ---- CLAUDE TEST common controls (identical in every ct_ effect) ----
+ * Motion speed is ONLY controlled by `speed` - audio never scales time,
+ * audio only modulates size / brightness / amplitude. */
+uniform float speed;            /* 0-4, default 1 */
+uniform float beat_amount;      /* 0-2, default 1 - beat pulse strength */
+uniform float bass_amount;      /* 0-2, default 1 */
+uniform float mid_amount;       /* 0-2, default 1 */
+uniform float treble_amount;    /* 0-2, default 1 */
+uniform float kick_amount;      /* 0-2, default 1 */
+uniform float zoom;             /* 0.25-4, default 1 */
+uniform float offset_x;         /* -1..1, default 0 */
+uniform float offset_y;         /* -1..1, default 0 */
+uniform float rotation;         /* -180..180 deg, default 0 */
+uniform float mirror_mode;      /* 0 Off 1 X 2 Y 3 XY */
+uniform float color_hue;        /* 0-1, default 0 */
+uniform float color_saturation; /* 0-2, default 1 */
+uniform float color_brightness; /* 0-2, default 1 */
+uniform float color_contrast;   /* 0-2, default 1 */
+uniform float tint_hue;         /* 0-1, default 0 */
+uniform float tint_amount;      /* 0-1, default 0 */
+uniform float invert_colors;    /* 0/1, default 0 */
+
+float ctT() { return time * speed; }
+
+float2 ctUV(float2 uv)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    int mm = (int)floor(mirror_mode + 0.5);
+    if (mm == 1 || mm == 3) p.x = -abs(p.x);
+    if (mm == 2 || mm == 3) p.y = -abs(p.y);
+    float a = radians(rotation);
+    float ca = cos(a); float sa = sin(a);
+    p = float2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+    p /= max(zoom, 0.05);
+    p -= float2(offset_x, offset_y);
+    return p / float2(aspect, 1.0) + 0.5;
+}
+
+float3 ctHueRotate(float3 c, float a)
+{
+    float3 k = float3(0.57735, 0.57735, 0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+float3 ctPost(float3 c)
+{
+    c = ctHueRotate(c, color_hue * 6.2831853);
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    c = lerp(float3(l, l, l), c, color_saturation);
+    c = (c - 0.5) * color_contrast + 0.5;
+    c *= color_brightness;
+    float3 tint = 0.5 + 0.5 * cos(6.2831853 * (tint_hue + float3(0.0, 0.333, 0.667)));
+    float l2 = dot(saturate(c), float3(0.299, 0.587, 0.114));
+    c = lerp(c, tint * l2 * 1.6, saturate(tint_amount));
+    c = saturate(c);
+    if (invert_colors > 0.5) c = 1.0 - c;
+    return c;
+}
+/* ---- end common ---- */
 
 sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
 struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
@@ -75,34 +145,32 @@ float3 thermalPalette(float x, int pm)
     if (pm == 4)
         return ramp7(x, float3(0, 0, 0.05), float3(0.0, 0.10, 0.35), float3(0.0, 0.45, 0.80), float3(0.45, 0.85, 1.0),
                      float3(0.95, 0.95, 1.0), float3(1.0, 0.75, 0.35), float3(1.0, 0.95, 0.80), 0.15, 0.35, 0.55, 0.75, 0.9);
-    /* Ironbow (FLIR-style stops) */
     return ramp7(x, float3(0, 0, 0), float3(0.004, 0.035, 0.188), float3(0.459, 0.004, 0.627),
                  float3(0.816, 0.145, 0.455), float3(1.0, 0.463, 0.075), float3(0.988, 0.776, 0.004),
                  float3(1.0, 1.0, 0.90), 0.10, 0.30, 0.50, 0.68, 0.85);
 }
 
-float procHeat(float2 uv, float bass, float mids, float kick, float pulse)
+float procHeat(float2 uv, float bass, float kick, float pulse)
 {
     float aspect = resolution.x / max(resolution.y, 1.0);
     float2 p = (uv - 0.5) * float2(aspect, 1.0);
-    float t = time * (0.25 + mids * 0.6);
+    float t = ctT() * 0.25 * blob_speed;
     float h = 0.0;
     int nb = (int)floor(blob_count + 0.5);
+    float bs = max(blob_size, 0.1);
     for (int i = 0; i < 12; i++) {
         if (i < nb) {
             float fi = (float)i;
             float2 c = float2(sin(t * (0.5 + hash11(fi) * 0.6) + fi * 2.3) * 0.7,
                               cos(t * (0.4 + hash11(fi + 4.0) * 0.5) + fi * 1.7) * 0.35);
-            float s = 10.0 + hash11(fi + 9.0) * 14.0 - bass * 5.0;
+            float s = (10.0 + hash11(fi + 9.0) * 14.0) / (bs * bs) * (1.0 - bass * 0.35);
             h += exp(-dot(p - c, p - c) * s) * (0.45 + hash11(fi + 2.0) * 0.4);
         }
     }
-    /* rising plumes */
-    float plume = fbm(float2(p.x * 3.0, p.y * 2.0 + time * (0.6 + mids)) + fbm(p * 2.0 - t) * 1.5);
-    h += plume * 0.35 * smoothstep(0.6, -0.5, p.y);
-    /* kick heat ring from centre */
+    float plume = fbm(float2(p.x * 3.0, p.y * 2.0 + ctT() * 0.6) + fbm(p * 2.0 - t) * 1.5);
+    h += plume * plume_amount * smoothstep(0.6, -0.5, p.y);
     float r = length(p);
-    h += exp(-abs(r - (1.0 - pulse) * 0.8) * 14.0) * pulse * (0.25 + kick * 0.6);
+    h += exp(-abs(r - (1.0 - pulse) * 0.8) * 14.0) * pulse * (0.25 + kick * 0.6) * heat_ring;
     return h;
 }
 
@@ -118,7 +186,6 @@ int segMask(int d)
     if (d == 4) return 102; if (d == 5) return 109; if (d == 6) return 125; if (d == 7) return 7;
     if (d == 8) return 127; return 111;
 }
-/* p: 0..1 box, y down. returns sdf in box units */
 float digit7(float2 p, int d)
 {
     int m = segMask(d);
@@ -135,18 +202,16 @@ float digit7(float2 p, int d)
 
 float4 PSThermal(VertInOut vert_in) : TARGET
 {
-    float2 uv = vert_in.uv;
+    float2 uv = ctUV(vert_in.uv);
     float ad = max(audio_drive, 0.0);
-    float bass = saturate(bands.x * ad);
-    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
-    float treb = saturate(bands.w * ad);
-    float kick = saturate(kick_onset * ad);
-    float pulse = pow(saturate(1.0 - beat_phase), 3.0);
+    float bass = saturate(bands.x * ad * bass_amount);
+    float treb = saturate(bands.w * ad * treble_amount);
+    float kick = saturate(kick_onset * ad * kick_amount);
+    float pulse = pow(saturate(1.0 - beat_phase), 3.0) * beat_amount;
     int pm = (int)floor(palette_mode + 0.5);
     float2 res = max(resolution, float2(1.0, 1.0));
     float aspect = res.x / res.y;
 
-    /* low-res sensor grid */
     float sensH = lerp(res.y, 90.0, saturate(sensor_res));
     float2 grid = float2(sensH * aspect, sensH);
     float2 suv = (floor(uv * grid) + 0.5) / grid;
@@ -164,54 +229,50 @@ float4 PSThermal(VertInOut vert_in) : TARGET
         float2 pc = (uv - 0.5) * float2(aspect, 1.0);
         heat += exp(-dot(pc, pc) * 4.0) * (bass * 0.12 + kick * 0.15);
     } else {
-        heat = procHeat(suv, bass, mids, kick, pulse);
+        heat = procHeat(suv, bass, kick, pulse);
     }
 
     heat = saturate((heat - 0.5) * temp_gain + 0.5 + temp_offset + bass * 0.05);
-    heat += (hash21(floor(uv * grid) + floor(time * 30.0)) - 0.5) * (0.02 + treb * 0.05);
+    heat += (hash21(floor(uv * grid) + floor(ctT() * 30.0)) - 0.5) * noise_amount * (1.0 + treb);
     float3 col = thermalPalette(heat, pm);
 
-    /* ---------- HUD ---------- */
     float hud = saturate(hud_amount);
     if (hud > 0.01) {
         float3 hc = (pm == 2 || pm == 4) ? float3(0.1, 0.1, 0.1) : float3(1, 1, 1);
         if (pm == 3) hc = float3(0, 0, 0);
-        float2 pp = (uv - 0.5) * res;
-        float px1 = 1.5;
-        /* crosshair */
+        float2 sp = vert_in.uv * res;
+        float2 pp = sp - res * 0.5;
         float ch = 0.0;
-        ch = max(ch, (1.0 - smoothstep(px1 - 0.5, px1 + 0.5, abs(pp.y))) * step(12.0, abs(pp.x)) * step(abs(pp.x), 40.0));
-        ch = max(ch, (1.0 - smoothstep(px1 - 0.5, px1 + 0.5, abs(pp.x))) * step(12.0, abs(pp.y)) * step(abs(pp.y), 40.0));
-        /* corner brackets */
-        float2 q = abs(uv - 0.5) * res - (res * 0.5 - 40.0);
+        if (crosshair_on > 0.5) {
+            ch = max(ch, (1.0 - smoothstep(1.0, 2.0, abs(pp.y))) * step(12.0, abs(pp.x)) * step(abs(pp.x), 40.0));
+            ch = max(ch, (1.0 - smoothstep(1.0, 2.0, abs(pp.x))) * step(12.0, abs(pp.y)) * step(abs(pp.y), 40.0));
+        }
+        float2 q = abs(vert_in.uv - 0.5) * res - (res * 0.5 - 40.0);
         float br = 0.0;
         if (q.x > -60.0 && q.y > -60.0 && q.x < 2.0 && q.y < 2.0)
             br = step(-2.0, q.x) + step(-2.0, q.y);
-        /* scale bar on right */
-        float barX = res.x - 60.0;
-        float2 sp = uv * res;
         float3 barCol = 0.0; float barM = 0.0;
-        if (sp.x > barX && sp.x < barX + 14.0 && sp.y > res.y * 0.2 && sp.y < res.y * 0.8) {
-            float bt = 1.0 - (sp.y - res.y * 0.2) / (res.y * 0.6);
-            barCol = thermalPalette(bt, pm); barM = 1.0;
+        float barX = res.x - 60.0;
+        if (scale_bar_on > 0.5 && sp.x > barX && sp.x < barX + 14.0 && sp.y > res.y * 0.2 && sp.y < res.y * 0.8) {
+            barCol = thermalPalette(1.0 - (sp.y - res.y * 0.2) / (res.y * 0.6), pm); barM = 1.0;
         }
-        /* spot temperature readout top-left (digits from centre heat) */
-        float centreHeat = saturate(heat);
-        int tempC = (int)(18.0 + centreHeat * 70.0 + pulse * 2.0);
-        float2 dp = (sp - float2(40.0, 40.0)) / float2(22.0, 40.0);
         float dig = 0.0;
-        if (dp.y > -0.2 && dp.y < 1.2) {
-            if (dp.x > -0.2 && dp.x < 1.2) dig = 1.0 - smoothstep(0.06, 0.12, digit7(dp, (tempC / 10) % 10));
-            float2 dp2 = dp - float2(1.6, 0.0);
-            if (dp2.x > -0.2 && dp2.x < 1.2) dig = max(dig, 1.0 - smoothstep(0.06, 0.12, digit7(dp2, tempC % 10)));
-            float2 dg = dp - float2(3.0, 0.1);
-            dig = max(dig, (1.0 - smoothstep(0.03, 0.08, abs(length(dg * float2(1.0, 0.55)) - 0.18))) * step(length(dg), 0.6));
+        if (readout_on > 0.5) {
+            int tempC = (int)(18.0 + saturate(heat) * 70.0);
+            float2 dp = (sp - float2(40.0, 40.0)) / float2(22.0, 40.0);
+            if (dp.y > -0.2 && dp.y < 1.2) {
+                if (dp.x > -0.2 && dp.x < 1.2) dig = 1.0 - smoothstep(0.06, 0.12, digit7(dp, (tempC / 10) % 10));
+                float2 dp2 = dp - float2(1.6, 0.0);
+                if (dp2.x > -0.2 && dp2.x < 1.2) dig = max(dig, 1.0 - smoothstep(0.06, 0.12, digit7(dp2, tempC % 10)));
+                float2 dg = dp - float2(3.0, 0.1);
+                dig = max(dig, (1.0 - smoothstep(0.03, 0.08, abs(length(dg * float2(1.0, 0.55)) - 0.18))) * step(length(dg), 0.6));
+            }
         }
         col = lerp(col, barCol, barM * hud);
         col = lerp(col, hc, saturate(ch + br + dig) * hud);
     }
 
-    return float4(saturate(col), 1.0);
+    return float4(ctPost(saturate(col)), 1.0);
 }
 
 technique Draw {

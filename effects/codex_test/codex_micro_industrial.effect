@@ -1,0 +1,29 @@
+// Original procedural study for CODEX TEST EFFECK. No external assets.
+uniform float4x4 ViewProj;
+uniform float2 resolution;
+uniform float time;
+uniform float4 bands;
+uniform float speed;
+uniform float audio_drive;
+uniform float grid_density;
+uniform float barcode_density;
+uniform float accent;
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertInOut VSDefault(VertInOut vert_in) { VertInOut o; o.pos=mul(float4(vert_in.pos.xyz,1.0),ViewProj); o.uv=vert_in.uv; return o; }
+float4 PSMain(VertInOut v) : TARGET { float2 p=(v.uv-0.5)*2.0; p.x*=resolution.x/max(resolution.y,1.0); float t=time*speed; float a=saturate(bands.x)*audio_drive;
+
+float2 q=v.uv;float2 g=frac(q*grid_density);float gridLine=(1.0-smoothstep(0.006,0.014,min(g.x,g.y)));
+float3 col=float3(0.045,0.053,0.055)+gridLine*0.13;
+float barID=floor(q.x*barcode_density);float noise=frac(sin(barID*17.131)*43758.545);
+float barcode=step(0.42,noise)*step(0.76,q.y)*step(q.y,0.89)*step(0.2,frac(q.x*barcode_density));
+col=lerp(col,float3(0.85,0.86,0.8),barcode);
+float inspect=1.0-smoothstep(0.001,0.004,abs(q.x-frac(t*0.14)));col+=inspect*float3(0.72,0.48,0.08)*accent;
+float2 local=frac(q*float2(9.0,7.0));float ticks=step(local.x,0.24)*step(local.y,0.045);float nodes=1.0-smoothstep(0.012,0.025,length(local-float2(0.5,0.5)));
+float active=0.5+0.5*sin(floor(q.x*9.0)*3.0+floor(q.y*7.0)*7.0+t+a);
+col+=ticks*0.43+nodes*active*float3(0.8,0.5,0.08)*accent;
+return float4(saturate(col),1.0);
+}
+
+technique Draw { pass { vertex_shader = VSDefault(vert_in); pixel_shader = PSMain(v); } }
+
+

@@ -2,7 +2,7 @@
  * VJLink CLAUDE TEST - 3D Surrealism
  * Raymarched semi-surreal stage: endless corridor of coral arches on a
  * pale sand plane, a floating chrome sphere and drifting pastel orbs and
- * rings, low sun with soft shadows, peach horizon fog.
+ * ring, low sun with soft shadows, peach horizon fog.
  * Budget: 72 march steps + 20 shadow steps, analytic reflections.
  */
 
@@ -15,13 +15,84 @@ uniform float     beat_count;
 uniform float     kick_onset;
 uniform float     hat_onset;
 uniform float     onset_strength;
+uniform float     audio_drive;
 
+uniform float camera_speed;  /* 0-3, default 0.6 */
+uniform float camera_height; /* 0.5-3, default 1.3 */
+uniform float camera_sway;   /* 0-2, default 1 */
+uniform float field_of_view; /* 0.8-3, default 1.6 (lens) */
 uniform float arch_spacing;  /* 2-10, default 4 */
+uniform float arch_width;    /* 1.2-4, default 2.4 */
+uniform float sphere_size;   /* 0.2-2, default 0.75 */
 uniform float float_amount;  /* 0-2, default 1 */
 uniform float chrome_mix;    /* 0-1, default 0.7 */
+uniform float orb_count;     /* 0-3, default 3 */
+uniform float ring_on;       /* 0/1, default 1 */
 uniform float sun_angle;     /* 5-80 deg, default 25 */
-uniform float camera_speed;  /* 0-3, default 0.6 */
-uniform float audio_drive;   /* 0-2, default 1 */
+uniform float fog_density;   /* 0-0.2, default 0.045 */
+uniform float shadow_amount; /* 0-1, default 1 */
+
+/* ---- CLAUDE TEST common controls (identical in every ct_ effect) ----
+ * Motion speed is ONLY controlled by `speed` - audio never scales time,
+ * audio only modulates size / brightness / amplitude. */
+uniform float speed;            /* 0-4, default 1 */
+uniform float beat_amount;      /* 0-2, default 1 - beat pulse strength */
+uniform float bass_amount;      /* 0-2, default 1 */
+uniform float mid_amount;       /* 0-2, default 1 */
+uniform float treble_amount;    /* 0-2, default 1 */
+uniform float kick_amount;      /* 0-2, default 1 */
+uniform float zoom;             /* 0.25-4, default 1 */
+uniform float offset_x;         /* -1..1, default 0 */
+uniform float offset_y;         /* -1..1, default 0 */
+uniform float rotation;         /* -180..180 deg, default 0 */
+uniform float mirror_mode;      /* 0 Off 1 X 2 Y 3 XY */
+uniform float color_hue;        /* 0-1, default 0 */
+uniform float color_saturation; /* 0-2, default 1 */
+uniform float color_brightness; /* 0-2, default 1 */
+uniform float color_contrast;   /* 0-2, default 1 */
+uniform float tint_hue;         /* 0-1, default 0 */
+uniform float tint_amount;      /* 0-1, default 0 */
+uniform float invert_colors;    /* 0/1, default 0 */
+
+float ctT() { return time * speed; }
+
+float2 ctUV(float2 uv)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    int mm = (int)floor(mirror_mode + 0.5);
+    if (mm == 1 || mm == 3) p.x = -abs(p.x);
+    if (mm == 2 || mm == 3) p.y = -abs(p.y);
+    float a = radians(rotation);
+    float ca = cos(a); float sa = sin(a);
+    p = float2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+    p /= max(zoom, 0.05);
+    p -= float2(offset_x, offset_y);
+    return p / float2(aspect, 1.0) + 0.5;
+}
+
+float3 ctHueRotate(float3 c, float a)
+{
+    float3 k = float3(0.57735, 0.57735, 0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+float3 ctPost(float3 c)
+{
+    c = ctHueRotate(c, color_hue * 6.2831853);
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    c = lerp(float3(l, l, l), c, color_saturation);
+    c = (c - 0.5) * color_contrast + 0.5;
+    c *= color_brightness;
+    float3 tint = 0.5 + 0.5 * cos(6.2831853 * (tint_hue + float3(0.0, 0.333, 0.667)));
+    float l2 = dot(saturate(c), float3(0.299, 0.587, 0.114));
+    c = lerp(c, tint * l2 * 1.6, saturate(tint_amount));
+    c = saturate(c);
+    if (invert_colors > 0.5) c = 1.0 - c;
+    return c;
+}
+/* ---- end common ---- */
 
 struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
 
@@ -33,22 +104,21 @@ VertInOut VSDefault(VertInOut vert_in)
     return o;
 }
 
-float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
 float sdBox3(float3 p, float3 b) { float3 d = abs(p) - b; return length(max(d, 0.0)) + min(max(d.x, max(d.y, d.z)), 0.0); }
 float sdTorus(float3 p, float2 t) { float2 q = float2(length(p.xy) - t.x, p.z); return length(q) - t.y; }
 
 /* x: distance, y: material (0 ground, 1 arch, 2 chrome, 3 orb, 4 ring) */
 float2 mapScene(float3 p, float camZ, float bob, float bass)
 {
+    float T = ctT();
     float2 res = float2(p.y, 0.0);
 
-    /* arch corridor, repeated along z */
     float sp = max(arch_spacing, 2.0);
     float3 q = p;
     q.z = fmod(q.z + sp * 1000.0, sp) - sp * 0.5;
     for (int s = 0; s < 2; s++) {
         float side = (s == 0) ? -1.0 : 1.0;
-        float3 aq = q - float3(side * 2.4, 0.0, 0.0);
+        float3 aq = q - float3(side * arch_width, 0.0, 0.0);
         float wall = sdBox3(aq - float3(0.0, 1.6, 0.0), float3(0.9, 1.6, 0.25));
         float hole = max(length(aq.xy - float2(0.0, 1.3)) - 0.6, -(aq.y - 1.3));
         hole = min(hole, sdBox3(aq - float3(0.0, 0.65, 0.0), float3(0.6, 0.65, 1.0)));
@@ -56,26 +126,28 @@ float2 mapScene(float3 p, float camZ, float bob, float bass)
         if (arch < res.x) res = float2(arch, 1.0);
     }
 
-    /* floating chrome sphere ahead of camera */
     float3 cp = p - float3(0.0, 1.4 + bob * 0.25, camZ + 5.0);
-    float sph = length(cp) - (0.75 + bass * 0.12);
+    float sph = length(cp) - (sphere_size + bass * 0.12);
     if (sph < res.x) res = float2(sph, 2.0);
 
-    /* small orbs */
+    int no = (int)floor(orb_count + 0.5);
     for (int i = 0; i < 3; i++) {
-        float fi = (float)i;
-        float3 op = p - float3(sin(time * 0.3 + fi * 2.1) * 1.4, 2.5 + sin(time * 0.5 + fi) * 0.4 * float_amount,
-                                camZ + 7.0 + fi * 2.5);
-        float od = length(op) - 0.22;
-        if (od < res.x) res = float2(od, 3.0);
+        if (i < no) {
+            float fi = (float)i;
+            float3 op = p - float3(sin(T * 0.3 + fi * 2.1) * 1.4, 2.5 + sin(T * 0.5 + fi) * 0.4 * float_amount,
+                                    camZ + 7.0 + fi * 2.5);
+            float od = length(op) - 0.22;
+            if (od < res.x) res = float2(od, 3.0);
+        }
     }
 
-    /* tilted ring */
-    float3 rp = p - float3(-1.0, 2.2 + bob * 0.3, camZ + 9.0);
-    float ca = cos(time * 0.4); float sa = sin(time * 0.4);
-    rp.xz = float2(ca * rp.x - sa * rp.z, sa * rp.x + ca * rp.z);
-    float rd = sdTorus(rp, float2(0.6, 0.06));
-    if (rd < res.x) res = float2(rd, 4.0);
+    if (ring_on > 0.5) {
+        float3 rp = p - float3(-1.0, 2.2 + bob * 0.3, camZ + 9.0);
+        float ca = cos(T * 0.4); float sa = sin(T * 0.4);
+        rp.xz = float2(ca * rp.x - sa * rp.z, sa * rp.x + ca * rp.z);
+        float rd = sdTorus(rp, float2(0.6, 0.06));
+        if (rd < res.x) res = float2(rd, 4.0);
+    }
     return res;
 }
 
@@ -110,31 +182,31 @@ float3 skyCol(float3 rd, float3 sunDir)
 
 float3 groundCol(float3 p)
 {
-    float3 sand = float3(0.96, 0.86, 0.78);
     float rip = 0.5 + 0.5 * sin(p.x * 3.0 + sin(p.z * 0.7) * 2.0);
-    return sand * (0.92 + 0.08 * rip);
+    return float3(0.96, 0.86, 0.78) * (0.92 + 0.08 * rip);
 }
 
 float4 PSSurreal3D(VertInOut vert_in) : TARGET
 {
-    float2 uv = vert_in.uv;
+    float2 uv = ctUV(vert_in.uv);
     float ad = max(audio_drive, 0.0);
-    float bass = saturate(bands.x * ad);
-    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
-    float treb = saturate(bands.w * ad);
-    float kick = saturate(kick_onset * ad);
-    float pulse = pow(saturate(1.0 - beat_phase), 3.0);
+    float bass = saturate(bands.x * ad * bass_amount);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad * mid_amount);
+    float treb = saturate(bands.w * ad * treble_amount);
+    float kick = saturate(kick_onset * ad * kick_amount);
+    float pulse = pow(saturate(1.0 - beat_phase), 3.0) * beat_amount;
     float aspect = resolution.x / max(resolution.y, 1.0);
     float2 sp = (uv - 0.5) * float2(aspect, -1.0);
+    float T = ctT();
 
-    float camZ = time * camera_speed * 1.5 + (beat_count + smoothstep(0.0, 0.4, beat_phase)) * 0.15 * camera_speed;
-    float bob = sin(time * 1.2) * float_amount + kick * 0.6 * float_amount;
-    float3 ro = float3(sin(time * 0.15) * 0.4, 1.3, camZ);
+    float camZ = T * camera_speed * 1.5;
+    float bob = sin(T * 1.2) * float_amount + kick * 0.6 * float_amount;
+    float3 ro = float3(sin(T * 0.15) * 0.4 * camera_sway, camera_height, camZ);
     float3 ta = float3(0.0, 1.5, camZ + 5.0);
     float3 fw = normalize(ta - ro);
     float3 rt = normalize(cross(float3(0, 1, 0), fw));
     float3 up = cross(fw, rt);
-    float3 rd = normalize(fw * 1.6 + rt * sp.x + up * sp.y);
+    float3 rd = normalize(fw * field_of_view + rt * sp.x + up * sp.y);
 
     float sa = radians(clamp(sun_angle, 5.0, 80.0));
     float3 sunDir = normalize(float3(0.6, sin(sa), -0.4 + cos(sa) * 0.2));
@@ -152,10 +224,9 @@ float4 PSSurreal3D(VertInOut vert_in) : TARGET
     if (hit.x > 0.0) {
         float3 pos = ro + rd * hit.x;
         float3 n = calcNormal(pos, camZ, bob, bass);
-        float sh = softShadow(pos + n * 0.01, sunDir, camZ, bob, bass);
+        float sh = lerp(1.0, softShadow(pos + n * 0.01, sunDir, camZ, bob, bass), shadow_amount);
         float dif = saturate(dot(n, sunDir)) * sh;
         float amb = 0.5 + 0.5 * n.y;
-        float3 lilac = float3(0.55, 0.45, 0.75);
         float3 albedo;
         int mat = (int)(hit.y + 0.5);
         if (mat == 0) albedo = groundCol(pos);
@@ -163,37 +234,28 @@ float4 PSSurreal3D(VertInOut vert_in) : TARGET
         else if (mat == 3) albedo = float3(0.75, 0.70, 1.0);
         else albedo = float3(1.0, 0.85, 0.55);
 
-        col = albedo * (dif * float3(1.0, 0.95, 0.88) * 1.1 + amb * lilac * 0.45);
+        col = albedo * (dif * float3(1.0, 0.95, 0.88) * 1.1 + amb * float3(0.55, 0.45, 0.75) * 0.45);
 
         if (mat == 2) {
-            /* chrome: analytic reflection into sky + ground plane */
             float3 rr = reflect(rd, n);
             float3 rc;
             if (rr.y < 0.0) {
-                float gt = -pos.y / rr.y;
-                float3 gp = pos + rr * gt;
+                float3 gp = pos + rr * (-pos.y / rr.y);
                 rc = groundCol(gp) * 0.9;
-                float stripe = step(0.5, frac(gp.z / max(arch_spacing, 2.0)));
-                rc = lerp(rc, float3(0.98, 0.55, 0.50), stripe * 0.25);
+                rc = lerp(rc, float3(0.98, 0.55, 0.50), step(0.5, frac(gp.z / max(arch_spacing, 2.0))) * 0.25);
             } else {
                 rc = skyCol(rr, sunDir);
             }
             float fres = pow(1.0 - saturate(dot(-rd, n)), 4.0);
             col = lerp(col, rc * (1.0 + pulse * 0.4 * bass), chrome_mix * (0.75 + fres * 0.25));
-            float spec = pow(saturate(dot(rr, sunDir)), 80.0);
-            col += spec * (1.0 + treb * 2.0);
+            col += pow(saturate(dot(rr, sunDir)), 80.0) * (1.0 + treb * 2.0);
         }
-        if (mat == 0) {
-            /* still water sheen far away */
-            col = lerp(col, skyCol(reflect(rd, float3(0, 1, 0)), sunDir), 0.18);
-        }
-        float fog = 1.0 - exp(-hit.x * 0.045);
-        col = lerp(col, float3(1.0, 0.80, 0.70), fog);
+        if (mat == 0) col = lerp(col, skyCol(reflect(rd, float3(0, 1, 0)), sunDir), 0.18);
+        col = lerp(col, float3(1.0, 0.80, 0.70), 1.0 - exp(-hit.x * fog_density));
     }
 
-    col = pow(saturate(col), float3(0.95, 0.95, 0.95));
-    col *= 1.0 - 0.25 * dot(uv - 0.5, uv - 0.5) * 2.0;
-    return float4(saturate(col), 1.0);
+    col *= 1.0 - 0.25 * dot(vert_in.uv - 0.5, vert_in.uv - 0.5) * 2.0;
+    return float4(ctPost(saturate(col)), 1.0);
 }
 
 technique Draw {

@@ -30,6 +30,7 @@ static const struct {
 	{"postprocess", "VJLinkCategory.postprocess"},
 	{"flash",       "VJLinkCategory.flash"},
 	{"claude_test", "VJLinkCategory.claude_test"},
+	{"codex_test", "VJLinkCategory.codex_test"},
 	{NULL, NULL}
 };
 

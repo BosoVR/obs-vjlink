@@ -13,40 +13,34 @@
   "description": "Melting liquid-chrome blobs, spiky tribal core, op-art moire lines, acid green on black.",
   "params": [
     {
-      "name": "chrome_sharpness",
-      "label": "Chrome Sharpness",
+      "name": "blob_count",
+      "label": "Blob Count",
       "type": "float",
-      "default": 0.7,
-      "min": 0,
-      "max": 1,
-      "step": 0.05
+      "default": 5,
+      "min": 1,
+      "max": 8,
+      "step": 1,
+      "group": "Main"
     },
     {
-      "name": "acid_mix",
-      "label": "Acid Mix",
+      "name": "blob_size",
+      "label": "Blob Size",
       "type": "float",
-      "default": 0.45,
-      "min": 0,
-      "max": 1,
-      "step": 0.05
+      "default": 1,
+      "min": 0.3,
+      "max": 2,
+      "step": 0.01,
+      "group": "Main"
     },
     {
-      "name": "spike_count",
-      "label": "Spikes",
+      "name": "flow_speed",
+      "label": "Flow Speed",
       "type": "float",
-      "default": 6,
+      "default": 1,
       "min": 0,
-      "max": 12,
-      "step": 1
-    },
-    {
-      "name": "moire_density",
-      "label": "Moire Density",
-      "type": "float",
-      "default": 30,
-      "min": 5,
-      "max": 80,
-      "step": 1
+      "max": 3,
+      "step": 0.05,
+      "group": "Main"
     },
     {
       "name": "melt",
@@ -55,16 +49,308 @@
       "default": 0.5,
       "min": 0,
       "max": 1,
-      "step": 0.05
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "chrome_sharpness",
+      "label": "Chrome Sharpness",
+      "type": "float",
+      "default": 0.7,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "acid_mix",
+      "label": "Acid Color Mix",
+      "type": "float",
+      "default": 0.45,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "spike_count",
+      "label": "Spikes",
+      "type": "float",
+      "default": 6,
+      "min": 0,
+      "max": 12,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "spike_length",
+      "label": "Spike Length",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "spike_spin",
+      "label": "Spike Spin",
+      "type": "float",
+      "default": 0.4,
+      "min": -2,
+      "max": 2,
+      "step": 0.05,
+      "group": "Main"
+    },
+    {
+      "name": "moire_density",
+      "label": "Moire Density",
+      "type": "float",
+      "default": 30,
+      "min": 5,
+      "max": 80,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "moire_speed",
+      "label": "Moire Speed",
+      "type": "float",
+      "default": 3,
+      "min": 0,
+      "max": 6,
+      "step": 0.05,
+      "group": "Main"
+    },
+    {
+      "name": "grid_amount",
+      "label": "Grid",
+      "type": "float",
+      "default": 0.1,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "zoom_punch",
+      "label": "Kick Zoom Punch",
+      "type": "float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "outline_amount",
+      "label": "Outline",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "speed",
+      "label": "Speed (Tempo)",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 4,
+      "step": 0.05,
+      "group": "Motion"
     },
     {
       "name": "audio_drive",
-      "label": "Audio Drive",
+      "label": "Audio Master",
       "type": "float",
       "default": 1.0,
-      "min": 0.0,
-      "max": 2.0,
-      "step": 0.05
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "beat_amount",
+      "label": "Beat Pulse",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "bass_amount",
+      "label": "Bass React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "mid_amount",
+      "label": "Mid React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "treble_amount",
+      "label": "Treble/Hats React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "kick_amount",
+      "label": "Kick React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "zoom",
+      "label": "Zoom",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.25,
+      "max": 4,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_x",
+      "label": "Offset X",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_y",
+      "label": "Offset Y",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "rotation",
+      "label": "Rotation",
+      "type": "float",
+      "default": 0.0,
+      "min": -180,
+      "max": 180,
+      "step": 1,
+      "group": "Transform"
+    },
+    {
+      "name": "mirror_mode",
+      "label": "Mirror",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "options": [
+        "Off",
+        "X",
+        "Y",
+        "X+Y"
+      ],
+      "group": "Transform"
+    },
+    {
+      "name": "color_hue",
+      "label": "Hue Shift",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_saturation",
+      "label": "Saturation",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_brightness",
+      "label": "Brightness",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_contrast",
+      "label": "Contrast",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_hue",
+      "label": "Tint Color",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_amount",
+      "label": "Tint Amount",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "invert_colors",
+      "label": "Invert Colors",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Color"
     }
   ]
 }

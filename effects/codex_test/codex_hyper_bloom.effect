@@ -1,0 +1,68 @@
+/* CODEX TEST - Petal Cathedral
+ * Layered floral petals opening in pastel light with curved petal shading.
+ * Standalone OBS generator. Audio changes motion/shape; time animates in silence.
+ * Six metadata controls. No textures, external assets or feedback state.
+ */
+uniform float4x4 ViewProj;
+uniform float2 resolution;
+uniform float time;
+uniform float4 bands;
+uniform float speed;
+uniform float audio_drive;
+uniform float scale;
+uniform float detail;
+uniform float intensity;
+uniform float hue;
+struct VertInOut {
+ float4 pos : POSITION;
+ float2 uv : TEXCOORD0;
+ }
+;
+VertInOut VSDefault(VertInOut v) {
+ VertInOut o;
+ o.pos=mul(float4(v.pos.xyz,1.0),ViewProj);
+ o.uv=v.uv;
+ return o;
+ }
+float3 palette(float x) {
+ return 0.5+0.5*cos(6.283185*(x+hue+float3(0.0,0.33,0.67)));
+ }
+float2 turn(float2 p,float a) {
+ return float2(cos(a)*p.x-sin(a)*p.y,sin(a)*p.x+cos(a)*p.y);
+ }
+float4 PSMain(VertInOut v) : TARGET {
+float2 p=(v.uv-0.5)*2.0;
+ p.x*=resolution.x/max(resolution.y,1.0);
+ p*=max(scale,0.1);
+float t=time*speed;
+ float pulse=saturate(bands.x)*audio_drive;
+float3 col=float3(0.015,0.015,0.025);
+float radial=length(p);
+float angle=atan2(p.y,p.x);
+for(int j=4;
+j>=0;
+j--){
+float fi=(float)j;
+float count=5.0+floor(detail*3.0)+fi;
+float local=abs(frac((angle+t*0.055*(fi-2.0))/6.283185*count+0.5)-0.5)*6.283185/count;
+float opening=0.32+fi*0.19+pulse*0.08+0.025*sin(t+fi);
+float2 q=float2(radial*cos(local)-opening,radial*sin(local));
+float ellipse=length(q/float2(0.32+fi*0.025,0.12+fi*0.02));
+float mask=1.0-smoothstep(0.96,1.02,ellipse);
+float depth=sqrt(saturate(1.0-ellipse*ellipse));
+float3 petal=lerp(palette(fi*0.08+t*0.006),float3(1.0,0.85,0.92),0.45)*(0.45+depth*0.55);
+petal+=pow(saturate(depth),7.0)*0.18;
+col=lerp(col,petal,mask);
+}
+col+=float3(1.0,0.8,0.45)*exp(-radial*radial*100.0)*0.7;
+col=saturate(col*max(intensity,0.0));
+return float4(col,1.0);
+}
+technique Draw {
+ pass {
+ vertex_shader = VSDefault(v);
+ pixel_shader = PSMain(v);
+ }
+ }
+
+

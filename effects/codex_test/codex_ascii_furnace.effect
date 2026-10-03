@@ -1,0 +1,57 @@
+/* ASCII: luminance selects actual analytic punctuation and symbol strokes. Input image or animated procedural fallback. */
+uniform float4x4 ViewProj;
+uniform float2 resolution;
+uniform float time;
+uniform float4 bands;
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertInOut VSDefault(VertInOut v) { VertInOut o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o; }
+uniform float speed = 1.0;
+uniform float audio_drive = 0.7;
+uniform float char_size = 12.0;
+uniform float contrast = 1.4;
+uniform float stroke_width = 0.055;
+uniform float color_preserve = 0.25;
+uniform float ember_glow = 0.6;
+uniform texture2d image;
+uniform float has_input_source;
+sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+float3 sourceAt(float2 uv) {
+ float2 p=(uv-0.5)*float2(resolution.x/max(resolution.y,1.0),1.0);
+ float t=time*speed;
+ float orb=exp(-5.0*dot(p-float2(0.22*sin(t),0.15*cos(t*0.7)),p-float2(0.22*sin(t),0.15*cos(t*0.7))));
+ float wave=0.5+0.5*sin(16.0*length(p)-t*2.0+2.0*sin(p.x*5.0));
+ float3 result=saturate(float3(orb,wave*0.75,0.5+0.5*cos(p.x*7.0+t))*0.85);
+ if(has_input_source>0.5) result=image.Sample(texSampler,saturate(uv)).rgb;
+ return result;
+}
+
+float segment(float2 p,float2 a,float2 b,float width,float aa) {
+ float2 ab=b-a;float dist=length(p-a-ab*saturate(dot(p-a,ab)/max(dot(ab,ab),.0001)));
+ return 1-smoothstep(width-aa,width+aa,dist);
+}
+float glyph(float2 p,float level,float aa) {
+ float w=stroke_width;
+ if(level<1) return 0;
+ if(level<2) return segment(p,float2(0,.55),float2(.01,.55),w,aa);
+ if(level<3) return max(segment(p,float2(0,.35),float2(0,.35),w,aa),segment(p,float2(0,-.35),float2(0,-.35),w,aa));
+ float h=segment(p,float2(-.55,0),float2(.55,0),w,aa);
+ if(level<4) return max(segment(p,float2(-.55,-.23),float2(.55,-.23),w,aa),segment(p,float2(-.55,.23),float2(.55,.23),w,aa));
+ float plus=max(h,segment(p,float2(0,-.65),float2(0,.65),w,aa));
+ if(level<5) return plus;
+ if(level<6) return max(plus,max(segment(p,float2(-.5,-.55),float2(.5,.55),w,aa),segment(p,float2(.5,-.55),float2(-.5,.55),w,aa)));
+ float bars=max(segment(p,float2(-.58,-.25),float2(.58,-.25),w,aa),segment(p,float2(-.58,.25),float2(.58,.25),w,aa));
+ return max(bars,max(segment(p,float2(-.27,-.65),float2(-.27,.65),w,aa),segment(p,float2(.27,-.65),float2(.27,.65),w,aa)));
+}
+float4 PSMain(VertInOut v) : TARGET {
+ float2 cell=float2(max(char_size,6),max(char_size,6)*1.6);
+ float2 q=v.uv*resolution/cell;
+ float2 uv=(floor(q)+.5)*cell/max(resolution,float2(1,1));
+ float3 src=sourceAt(uv);float lum=dot(src,float3(.2126,.7152,.0722));
+ lum=saturate((lum-.5)*contrast+.5+bands.x*audio_drive*.12);
+ float mark=glyph((frac(q)-.5)*2,floor(lum*6.999),2/max(char_size,6));
+ float3 ember=lerp(float3(.12,1,.48),float3(1,.28,.035),ember_glow);
+ float3 col=lerp(ember,src,color_preserve)*(0.6+lum*.8);
+ return float4(float3(.004,.009,.006)+col*mark,1);
+}
+technique Draw { pass { vertex_shader = VSDefault(v); pixel_shader = PSMain(v); } }
+
