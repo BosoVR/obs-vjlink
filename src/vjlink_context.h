@@ -56,9 +56,15 @@ struct vjlink_context {
     /* GPU audio data texture (512x4 RGBA32F) */
     gs_texture_t    *audio_texture;
     bool             audio_texture_created;
+    uint64_t         audio_upload_frame_ts; /* last upload (once per frame) */
 
-    /* Compositor render target */
-    gs_texrender_t  *compositor_output;
+    /* Final compositor frame (incl. band effects / luma alpha, without
+     * debug overlay) for video wall sources. Graphics thread only. */
+    gs_texture_t    *compositor_output;
+    /* The compositor source (weak) and the OBS frame it last rendered:
+     * video walls render it themselves when it isn't visible anywhere. */
+    obs_weak_source_t *compositor_weak;
+    volatile uint64_t compositor_frame_ts;
     uint32_t         compositor_width;
     uint32_t         compositor_height;
 
@@ -90,11 +96,59 @@ struct vjlink_context {
     volatile float   beat_4_1;       /* phase across 4 beats  (one bar)   */
     volatile uint32_t beat_count;    /* monotonic beat counter */
 
+    /* Display spectrum: 64 log-spaced bins, 0..1 (audio thread) */
+#define VJLINK_SPECTRUM_BINS 64
+    volatile float   spectrum[VJLINK_SPECTRUM_BINS];
+
+    /* Audio ownership: with several VJLink Audio Analyzer filters only
+     * one engine drives the shared audio values (no flip-flopping).
+     * Audio thread only. */
+    void            *audio_owner;
+    volatile uint64_t audio_last_ns; /* last analysis hop of the owner */
+
+    /* Diagnostics */
+    volatile float   audio_hop_hz;   /* analysis hops per second */
+    volatile float   render_fps;     /* compositor frames rendered per second */
+    volatile bool    state_transparent_bg; /* mirrored from compositor */
+    volatile bool    state_debug_overlay;
+
+    /* Saved band slots restored at startup (state file), applied on the
+     * render thread once the compositor exists. Guarded by `mutex`. */
+#define VJLINK_RESTORE_BAND_PARAMS 32
+    struct {
+        char  effect_id[64];
+        float threshold, intensity, attack, release, hold, blend_alpha;
+        int   blend_mode;
+        int   param_count;
+        struct { char name[64]; float value; } params[VJLINK_RESTORE_BAND_PARAMS];
+    } restore_bands[VJLINK_NUM_BANDS];
+    volatile bool    restore_bands_pending;
+
+    /* Effects to compile ahead of use (pads, bands, Auto-VJ), one per
+     * rendered frame, so a live switch doesn't hitch on the shader
+     * compile. Guarded by `mutex`. */
+#define VJLINK_PREWARM_MAX 96
+    char             prewarm_ids[VJLINK_PREWARM_MAX][64];
+    volatile int     prewarm_count;
+
+    /* WebSocket -> debug overlay override (like transparent_bg) */
+    volatile bool    pending_debug_overlay;
+    volatile bool    debug_overlay_pending;
+
     /* LFO values (updated on render thread) */
     float            lfo_values[VJLINK_NUM_LFOS];
 
-    /* Elapsed time for shaders (tick-based accumulation, no wrapping) */
+    /* Elapsed time for shaders (tick-based accumulation, no wrapping).
+     * Accumulated in double: summing ~16 ms steps into a float lost
+     * precision after a few hours (time ran several % too slow and
+     * jittered). elapsed_time is the float copy handed to shaders. */
+    double           elapsed_time_d;
     float            elapsed_time;
+    /* Effect clock scaled by the SPEED macro (0.25x .. 4x). Used as
+     * `time` for shaders that do not read macro_speed themselves. */
+    double           fx_time_d;
+    float            fx_time;
+    uint64_t         last_tick_frame_ts; /* dedupe ticks of multiple sources */
 
     /* GPU capability info */
     int              gpu_quality;      /* 0=low, 1=medium, 2=high */
@@ -140,6 +194,8 @@ struct vjlink_context {
     /* Beat counter snapshot when the request arrived; used to wait
      * until (snapshot + quantize) boundary. */
     volatile uint32_t pending_effect_beat_anchor;
+    /* os_gettime_ns() when the pending effect was requested (timeout) */
+    volatile uint64_t pending_effect_since_ns;
 
     /* Shader compile error log (last 8 entries, ring buffer) */
     char             shader_errors[8][256];
@@ -181,10 +237,12 @@ struct vjlink_context {
     float            pad_velocity;          /* 0..1 pad pressure/velocity */
     int              pad_index;             /* active performance pad index, -1 when idle */
 
-    /* WebSocket -> Compositor param override (applied on render thread) */
+    /* WebSocket/preset -> Compositor param override (applied on render
+     * thread). Guarded by `mutex` together with pending_chain*, use
+     * vjlink_queue_param() to add entries. */
 #define VJLINK_MAX_PENDING_PARAMS 128
     struct vjlink_pending_param pending_params[VJLINK_MAX_PENDING_PARAMS];
-    int              pending_param_count; /* protected by mutex */
+    volatile int     pending_param_count; /* written under mutex */
 
     /* Last shader compile error (for UI display) */
     char             last_error[512];
@@ -220,8 +278,22 @@ void vjlink_audio_buffer_swap(void);
 /* Get the read-side audio buffer (for GPU upload) */
 float *vjlink_audio_buffer_read(void);
 
+/* No analysis hop for a while (filter disabled, source paused/removed):
+ * decay the shared audio values instead of freezing them. Called once
+ * per frame from vjlink_tick_time(). */
+void vjlink_audio_watchdog(float seconds);
+
 /* Accumulate elapsed time (call from video_tick with delta seconds) */
 void vjlink_tick_time(float seconds);
+
+/* Queue a parameter change for chain slot `chain_index`; applied on the
+ * render thread. A pending entry for the same slot/param is overwritten
+ * so fast slider drags cannot overflow the queue. Thread-safe. */
+bool vjlink_queue_param(int chain_index, const char *name, float value);
+
+/* Queue an effect id for background compilation (see prewarm_ids).
+ * Thread-safe; duplicates are ignored. */
+void vjlink_queue_prewarm(const char *effect_id);
 
 /* Strobe safety helper: clamps known rate params (flash_rate,
  * strobe_rate) to strobe_rate_limit_hz when a limit is active.

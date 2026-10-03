@@ -1,6 +1,7 @@
 #include "tools_menu.h"
 #include "http_server.h"
 #include <obs-module.h>
+#include <util/platform.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,7 +52,7 @@ static void save_config(void)
 		bfree(dir);
 	}
 
-	FILE *f = fopen(g_config_path, "w");
+	FILE *f = os_fopen(g_config_path, "w");
 	if (!f) {
 		blog(LOG_WARNING, "[VJLink] Could not save config to %s",
 		     g_config_path);
@@ -73,7 +74,7 @@ static void load_config(void)
 	if (!g_config_path[0])
 		return;
 
-	FILE *f = fopen(g_config_path, "r");
+	FILE *f = os_fopen(g_config_path, "r");
 	if (!f) {
 		blog(LOG_INFO,
 		     "[VJLink] No config file, using defaults "
@@ -116,7 +117,7 @@ static void load_config(void)
 
 /* About text */
 static const char *g_about_text =
-	"OBS-VJLink v1.4.0\r\n"
+	"OBS-VJLink v1.5.0\r\n"
 	"Audio-reactive VJ system for OBS Studio\r\n"
 	"\r\n"
 	"Built for live VJ sets, hardtechno/industrial LED walls,\r\n"

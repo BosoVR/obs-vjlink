@@ -134,7 +134,8 @@ static gs_vertbuffer_t *create_vb(struct build_vertex *verts, uint32_t count)
 		vec2_set(t, verts[i].uv[0], verts[i].uv[1]);
 	}
 
-	return gs_vertexbuffer_create(vbd, GS_DYNAMIC);
+	/* Static meshes: never updated after creation */
+	return gs_vertexbuffer_create(vbd, 0);
 }
 
 static void generate_cube(struct vjlink_mesh *mesh)
@@ -279,9 +280,6 @@ static void generate_torus(struct vjlink_mesh *mesh)
 		for (int i = 0; i <= major_seg; i++) {
 			float u = (float)i / major_seg;
 			float theta = u * 2.0f * (float)M_PI;
-
-			float cx = major_r * cosf(theta);
-			float cz = major_r * sinf(theta);
 
 			float x = (major_r + minor_r * cosf(phi)) * cosf(theta);
 			float y = minor_r * sinf(phi);

@@ -44,6 +44,9 @@ struct vjlink_param_def {
 	float                  min_val;
 	float                  max_val;
 	float                  step;
+	/* Internal param (metadata "hidden", per-character text indices):
+	 * driven by the Web UI, not shown as an OBS property slider */
+	bool                   hidden;
 };
 
 /* Loaded effect entry */
@@ -54,6 +57,15 @@ struct vjlink_effect_entry {
 	char             effect_path[512];
 	gs_effect_t     *effect;          /* compiled OBS effect */
 	bool             loaded;
+	/* Last compile failed: not retried every frame (a failing shader
+	 * used to be recompiled 60x per second), only once the file
+	 * changes - see vjlink_effect_check_hot_reload(). */
+	bool             compile_failed;
+	/* Texture params, reset to the fallback each frame (a texture from
+	 * a destroyed render target must never stay bound) */
+#define VJLINK_MAX_TEX_PARAMS 16
+	gs_eparam_t     *tex_params[VJLINK_MAX_TEX_PARAMS];
+	uint32_t         tex_param_count;
 	bool             load_attempted;  /* suppress per-frame retries after failure */
 	bool             hidden;          /* true = not shown in UI dropdowns */
 	time_t           file_mtime;      /* last modification time for hot-reload */

@@ -137,6 +137,24 @@ static enum vjlink_param_type parse_param_type(const char *type_str)
 	return VJLINK_PARAM_FLOAT;
 }
 
+static bool is_internal_param_name(const char *n)
+{
+	static const char *const internal[] = {
+		"input_tex", "image", "prev_tex", "audio_tex", "has_input_source",
+		"rms", "chronotensity", "band_activation", "pad_trigger",
+		"pad_velocity", "media_tex", NULL
+	};
+	for (int i = 0; internal[i]; i++)
+		if (strcmp(n, internal[i]) == 0)
+			return true;
+	/* text_char_N, ringN_char_M */
+	if (strncmp(n, "text_char_", 10) == 0)
+		return true;
+	if (strncmp(n, "ring", 4) == 0 && strstr(n, "_char_"))
+		return true;
+	return false;
+}
+
 static void load_effect_metadata(struct vjlink_effect_entry *entry)
 {
 	/* Build path: <module_data>/effects_meta/<id>.json
@@ -240,6 +258,11 @@ static void load_effect_metadata(struct vjlink_effect_entry *entry)
 				def->max_val = (float)pmax->valuedouble;
 			if (pstep)
 				def->step = (float)pstep->valuedouble;
+
+			/* Same rules as the Web UI: metadata "hidden" and the
+			 * per-character text uniforms are not user sliders */
+			cJSON *phidden = cJSON_GetObjectItem(p, "hidden");
+			def->hidden = cJSON_IsTrue(phidden) || is_internal_param_name(def->name);
 		}
 		entry->param_count = (uint32_t)count;
 	}
@@ -307,10 +330,11 @@ static void scan_effects_directory(void)
 			    strcmp(id, "particle_render") == 0 ||
 			    strcmp(id, "videowall_blit") == 0 ||
 			    strcmp(id, "luma_alpha") == 0 ||
+			    strcmp(id, "vjlink_blend") == 0 ||
+			    strcmp(id, "vjlink_master") == 0 ||
 			    strcmp(id, "debug_overlay") == 0 ||
 			    strcmp(id, "debug_solid") == 0 ||
-			    strcmp(id, "vjlink_test") == 0 ||
-			    strcmp(id, "dna_helix") == 0) {
+			    strcmp(id, "vjlink_test") == 0) {
 				g_effects[g_effect_count - 1].hidden = true;
 			}
 
@@ -408,6 +432,70 @@ struct vjlink_effect_entry *vjlink_effect_system_find(const char *effect_id)
 	return NULL;
 }
 
+/*
+ * D3D11 skips the entire draw call if any param was never set ("Not all
+ * shader parameters were set"). Give every param a type-appropriate
+ * default once after compiling and remember the texture params.
+ */
+static void set_all_param_defaults(struct vjlink_effect_entry *entry)
+{
+	if (!g_fallback_tex)
+		create_fallback_texture();
+
+	entry->tex_param_count = 0;
+	size_t num_params = gs_effect_get_num_params(entry->effect);
+	for (size_t i = 0; i < num_params; i++) {
+		gs_eparam_t *param = gs_effect_get_param_by_idx(entry->effect, i);
+		struct gs_effect_param_info info;
+		gs_effect_get_param_info(param, &info);
+
+		switch (info.type) {
+		case GS_SHADER_PARAM_TEXTURE:
+			if (entry->tex_param_count < VJLINK_MAX_TEX_PARAMS)
+				entry->tex_params[entry->tex_param_count++] = param;
+			if (g_fallback_tex)
+				gs_effect_set_texture(param, g_fallback_tex);
+			break;
+		case GS_SHADER_PARAM_FLOAT:
+			gs_effect_set_float(param, 0.0f);
+			break;
+		case GS_SHADER_PARAM_INT:
+			gs_effect_set_int(param, 0);
+			break;
+		case GS_SHADER_PARAM_BOOL:
+			gs_effect_set_bool(param, false);
+			break;
+		case GS_SHADER_PARAM_VEC2: {
+			struct vec2 z;
+			vec2_zero(&z);
+			gs_effect_set_vec2(param, &z);
+			break;
+		}
+		case GS_SHADER_PARAM_VEC3: {
+			struct vec4 z;
+			vec4_zero(&z);
+			gs_effect_set_val(param, &z, sizeof(float) * 3);
+			break;
+		}
+		case GS_SHADER_PARAM_VEC4: {
+			struct vec4 z;
+			vec4_zero(&z);
+			gs_effect_set_vec4(param, &z);
+			break;
+		}
+		case GS_SHADER_PARAM_MATRIX4X4: {
+			/* ViewProj is overwritten by the device at draw time */
+			struct matrix4 m;
+			matrix4_identity(&m);
+			gs_effect_set_matrix4(param, &m);
+			break;
+		}
+		default:
+			break;
+		}
+	}
+}
+
 static void cache_standard_params(struct vjlink_effect_entry *entry)
 {
 	gs_effect_t *e = entry->effect;
@@ -466,17 +554,11 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 	if (entry->loaded && entry->effect)
 		return true;
 
-	os_stat_t st;
-	bool mtime_valid = os_stat(entry->effect_path, &st) == 0;
-	if (!vjlink_effect_load_should_attempt(entry->load_attempted,
-					       entry->file_mtime,
-					       mtime_valid,
-					       mtime_valid ? st.st_mtime : 0))
+	/* A failed compile is not retried every frame; hot-reload clears
+	 * compile_failed once the shader file changes. */
+	if (entry->compile_failed)
 		return false;
-
 	entry->load_attempted = true;
-	if (mtime_valid)
-		entry->file_mtime = st.st_mtime;
 
 	/* Compile the effect from file */
 	blog(LOG_INFO, "[VJLink] Compiling effect '%s' from: %s",
@@ -503,6 +585,15 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 		vjlink_context_log_shader_error(err_short);
 
 		bfree(errors);
+
+		/* Remember the failure and the file time so hot-reload can
+		 * retry once the shader is edited. */
+		entry->compile_failed = true;
+		{
+			os_stat_t st;
+			if (os_stat(entry->effect_path, &st) == 0)
+				entry->file_mtime = st.st_mtime;
+		}
 		return false;
 	}
 
@@ -513,11 +604,16 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 	}
 
 	cache_standard_params(entry);
+	set_all_param_defaults(entry);
 	entry->loaded = true;
+	entry->compile_failed = false;
 
 	/* Store file modification time for hot-reload */
-	if (os_stat(entry->effect_path, &st) == 0)
-		entry->file_mtime = st.st_mtime;
+	{
+		os_stat_t st;
+		if (os_stat(entry->effect_path, &st) == 0)
+			entry->file_mtime = st.st_mtime;
+	}
 
 	blog(LOG_INFO, "[VJLink] Effect '%s' compiled successfully", entry->id);
 	return true;
@@ -537,69 +633,14 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 	if (!g_fallback_tex)
 		create_fallback_texture();
 
-	/*
-	 * CRITICAL: Set defaults for ALL shader params before draw.
-	 * D3D11 skips the entire draw call if any param is unbound
-	 * ("Not all shader parameters were set").
-	 * Pattern from obs-shaderfilter: enumerate all params, set
-	 * type-appropriate defaults so hot-reload and partial metadata
-	 * changes never leave a new uniform uninitialized.
-	 */
-	{
-		size_t num_params = gs_effect_get_num_params(entry->effect);
-		for (size_t i = 0; i < num_params; i++) {
-			gs_eparam_t *param = gs_effect_get_param_by_idx(
-				entry->effect, i);
-
-			struct gs_effect_param_info info;
-			gs_effect_get_param_info(param, &info);
-
-			switch (info.type) {
-			case GS_SHADER_PARAM_TEXTURE:
-				if (g_fallback_tex)
-					gs_effect_set_texture(param,
-						g_fallback_tex);
-				break;
-			case GS_SHADER_PARAM_FLOAT:
-				gs_effect_set_float(param, 0.0f);
-				break;
-			case GS_SHADER_PARAM_INT:
-				gs_effect_set_int(param, 0);
-				break;
-			case GS_SHADER_PARAM_BOOL:
-				gs_effect_set_bool(param, false);
-				break;
-			case GS_SHADER_PARAM_VEC2: {
-				struct vec2 z;
-				vec2_zero(&z);
-				gs_effect_set_vec2(param, &z);
-				break;
-			}
-			case GS_SHADER_PARAM_VEC3: {
-				struct vec4 z;
-				vec4_zero(&z);
-				gs_effect_set_val(param, &z, sizeof(float) * 3);
-				break;
-			}
-			case GS_SHADER_PARAM_VEC4: {
-				struct vec4 z;
-				vec4_zero(&z);
-				gs_effect_set_vec4(param, &z);
-				break;
-			}
-			case GS_SHADER_PARAM_MATRIX4X4: {
-				struct matrix4 m;
-				if (info.name && strcmp(info.name, "ViewProj") == 0)
-					gs_matrix_get(&m);
-				else
-					matrix4_identity(&m);
-				gs_effect_set_matrix4(param, &m);
-				break;
-			}
-			default:
-				break;
-			}
-		}
+	/* Textures: reset to the fallback every frame, then bind the real
+	 * ones below. Numeric params keep their values between draws
+	 * (libobs stores them) and got their defaults once at load - see
+	 * set_all_param_defaults(). The old code reset every one of up to
+	 * ~150 params per effect per frame. */
+	for (uint32_t i = 0; i < entry->tex_param_count; i++) {
+		if (g_fallback_tex)
+			gs_effect_set_texture(entry->tex_params[i], g_fallback_tex);
 	}
 
 	/* Now bind actual textures (overriding fallbacks) */
@@ -632,9 +673,12 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 		gs_effect_set_vec2(entry->p_resolution, &res);
 	}
 
-	/* Time */
+	/* Time. Shaders that read macro_speed scale their own motion; all
+	 * others get the SPEED-macro scaled clock so the macro works
+	 * everywhere. */
 	if (entry->p_time)
-		gs_effect_set_float(entry->p_time, ctx->elapsed_time);
+		gs_effect_set_float(entry->p_time, entry->p_macro_speed
+			? ctx->elapsed_time : ctx->fx_time);
 
 	/* Bands */
 	if (entry->p_bands) {
@@ -807,7 +851,8 @@ void vjlink_effect_set_param_vec4(struct vjlink_effect_entry *entry,
 
 bool vjlink_effect_check_hot_reload(struct vjlink_effect_entry *entry)
 {
-	if (!entry || !entry->loaded || !entry->effect_path[0])
+	if (!entry || !entry->effect_path[0] ||
+	    (!entry->loaded && !entry->compile_failed))
 		return false;
 
 	os_stat_t st;
@@ -826,6 +871,7 @@ bool vjlink_effect_check_hot_reload(struct vjlink_effect_entry *entry)
 		entry->effect = NULL;
 	}
 	entry->loaded = false;
+	entry->compile_failed = false;
 
 	/* Clear cached param handles */
 	entry->p_view_proj = NULL;

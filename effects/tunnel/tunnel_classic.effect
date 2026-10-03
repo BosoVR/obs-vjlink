@@ -8,6 +8,7 @@ uniform float4x4 ViewProj;
 uniform texture2d audio_tex;
 uniform float2    resolution;
 uniform float     time;
+uniform float quality; /* 0=low 1=medium 2=high (GPU quality) */
 uniform float4    bands;
 uniform float4    bands_raw;
 uniform float     beat_phase;
@@ -123,7 +124,10 @@ float4 PSTunnel(VertInOut vert_in) : TARGET
     float t_ray = 0.0;
     float total_glow = 0.0;
 
+    /* GPU quality: fewer max march steps on LOW/MEDIUM */
+    int q_steps = quality < 0.5 ? 32 : (quality < 1.5 ? 48 : 64);
     for (int i = 0; i < 64; i++) {
+        if (i >= q_steps) break;
         float3 pos = ro + rd * t_ray;
 
         /* Distance to tunnel wall (inverted SDF) */

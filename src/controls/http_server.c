@@ -16,15 +16,18 @@ typedef SOCKET socket_t;
 #include <netinet/in.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/time.h>
 typedef int socket_t;
 #define INVALID_SOCK -1
 #define closesocket_fn close
 #endif
 
+#include <util/platform.h>
 #include <pthread.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <stdint.h>
 #include <math.h>
 #include <errno.h>
@@ -221,7 +224,8 @@ static void send_404(socket_t client)
 /* Read file and send as response */
 static void serve_file(socket_t client, const char *filepath)
 {
-	FILE *f = fopen(filepath, "rb");
+	/* os_fopen: UTF-8 paths (non-ASCII install/user dirs on Windows) */
+	FILE *f = os_fopen(filepath, "rb");
 	if (!f) {
 		send_404(client);
 		return;
@@ -443,6 +447,30 @@ static void handle_client(socket_t client)
 	char *query = strchr(clean_path, '?');
 	if (query) *query = '\0';
 
+	/* Percent-decode (%20 etc.) in place; files with spaces or non-ASCII
+	 * names were never found. ".." is re-checked after decoding. */
+	{
+		char *r = clean_path, *w = clean_path;
+		while (*r) {
+			if (r[0] == '%' && isxdigit((unsigned char)r[1]) &&
+			    isxdigit((unsigned char)r[2])) {
+				char hex[3] = {r[1], r[2], 0};
+				*w++ = (char)strtol(hex, NULL, 16);
+				r += 3;
+			} else {
+				*w++ = *r++;
+			}
+		}
+		*w = '\0';
+	}
+	if (strstr(clean_path, "..") || strchr(clean_path, '\\') ||
+	    strchr(clean_path, ':')) {
+		const char *body = "<h1>403 Forbidden</h1>";
+		send_response(client, 403, "Forbidden", "text/html",
+		              body, strlen(body));
+		return;
+	}
+
 	/* Build full filesystem path.
 	 * The HTTP root is the web-ui directory, but the Web UI also needs
 	 * read-only access to sibling plugin-data folders for metadata-driven
@@ -504,11 +532,33 @@ static void *server_thread_func(void *arg)
 
 		if (FD_ISSET(g_listen_sock, &readfds)) {
 			struct sockaddr_in client_addr;
+#ifdef _WIN32
 			int addr_len = sizeof(client_addr);
+#else
+			socklen_t addr_len = sizeof(client_addr);
+#endif
 			socket_t client = accept(g_listen_sock,
 				(struct sockaddr *)&client_addr, &addr_len);
 
 			if (client != INVALID_SOCK) {
+				/* Single-threaded server: a client that connects
+				 * but never sends (browser preconnect sockets do
+				 * exactly that) blocked recv() forever, hanging
+				 * the Web UI and vjlink_http_server_stop() on OBS
+				 * exit. Bound every client to 2 s. */
+#ifdef _WIN32
+				DWORD timeout_ms = 2000;
+				setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+				           (const char *)&timeout_ms, sizeof(timeout_ms));
+				setsockopt(client, SOL_SOCKET, SO_SNDTIMEO,
+				           (const char *)&timeout_ms, sizeof(timeout_ms));
+#else
+				struct timeval timeout = {2, 0};
+				setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+				           &timeout, sizeof(timeout));
+				setsockopt(client, SOL_SOCKET, SO_SNDTIMEO,
+				           &timeout, sizeof(timeout));
+#endif
 				handle_client(client);
 				closesocket_fn(client);
 			}

@@ -8,6 +8,7 @@ uniform float4x4 ViewProj;
 uniform texture2d audio_tex;
 uniform float2    resolution;
 uniform float     time;
+uniform float quality; /* 0=low 1=medium 2=high (GPU quality) */
 uniform float4    bands;
 uniform float     beat_phase;
 uniform float4    bands_raw;
@@ -132,7 +133,10 @@ float4 PSTorusKnot(VertInOut vert_in) : TARGET
     float3 color = float3(0.02, 0.01, 0.04); /* dark background */
     float glow = 0.0;
 
+    /* GPU quality: fewer max march steps on LOW/MEDIUM */
+    int q_steps = quality < 0.5 ? 24 : (quality < 1.5 ? 36 : 48);
     for (int i = 0; i < 48; i++) {
+        if (i >= q_steps) break;
         float3 pos = ro + rd * t;
         float d = sceneSDF(pos);
 

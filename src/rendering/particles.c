@@ -258,8 +258,6 @@ gs_texture_t *vjlink_particles_render(struct vjlink_particles *ps)
 	if (!ps || !ps->render_effect)
 		return NULL;
 
-	struct vjlink_context *ctx = vjlink_get_context();
-
 	gs_texrender_t *state_curr = ps->current_is_a ? ps->state_a : ps->state_b;
 	gs_texture_t *state_tex = gs_texrender_get_texture(state_curr);
 	if (!state_tex)

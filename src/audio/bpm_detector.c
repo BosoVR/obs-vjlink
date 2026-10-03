@@ -36,7 +36,14 @@
  * floor (120 BPM) and the octave-up lag shows comparable correlation,
  * prefer the faster interpretation (95 -> 190 for hardtechno etc.). */
 #define TEMPO_TECHNO_FLOOR  120.0f
+#define TEMPO_PREFER_MAX    195.0f
 #define TEMPO_UPGRADE_RATIO 0.72f
+
+/* Tempo change (track change in a DJ mix): a new tempo outside the +-20%
+ * smoothing window is accepted once it has been measured consistently
+ * for this many autocorrelation runs (~2 s at one run per 25 hops). */
+#define TEMPO_JUMP_CONFIRM_RUNS 8
+#define TEMPO_JUMP_TOLERANCE    0.04f
 
 struct vjlink_bpm_detector {
 	/* Previous FFT magnitudes (for spectral flux) */
@@ -83,6 +90,10 @@ struct vjlink_bpm_detector {
 
 	/* Manual tap override */
 	uint32_t  tap_hold_hops;    /* hops remaining where auto-corr is suppressed */
+
+	/* Pending tempo jump candidate (see TEMPO_JUMP_CONFIRM_RUNS) */
+	float     jump_candidate_bpm;
+	uint32_t  jump_candidate_runs;
 };
 
 static int float_compare(const void *a, const void *b)
@@ -232,11 +243,27 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 	if (n < AUTOCORR_SIZE)
 		return;
 
-	/* Compute mean */
-	float mean = 0.0f;
+	/* Linearize the ring buffer once (oldest -> newest) and smooth it
+	 * with a [1 2 1]/4 kernel. The raw onset signal is a train of
+	 * single-hop spikes: when the true beat period falls between two
+	 * integer lags its peak splits in half, and a multi-beat lag that
+	 * happens to be integer (e.g. 1.5 beats kick->offbeat hat) wins. */
+	float raw[ONSET_HISTORY_SIZE];
+	float sig[ONSET_HISTORY_SIZE];
+	uint32_t start = (det->onset_write_pos + ONSET_HISTORY_SIZE - n) % ONSET_HISTORY_SIZE;
 	for (uint32_t i = 0; i < n; i++)
-		mean += det->onset_history[i];
+		raw[i] = det->onset_history[(start + i) % ONSET_HISTORY_SIZE];
+
+	float mean = 0.0f;
+	for (uint32_t i = 0; i < n; i++) {
+		float prev = raw[i > 0 ? i - 1 : 0];
+		float next = raw[i + 1 < n ? i + 1 : n - 1];
+		sig[i] = 0.25f * prev + 0.5f * raw[i] + 0.25f * next;
+		mean += sig[i];
+	}
 	mean /= (float)n;
+	for (uint32_t i = 0; i < n; i++)
+		sig[i] -= mean;
 
 	/* Compute autocorrelation for each lag */
 	float max_corr = 0.0f;
@@ -249,25 +276,27 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 	float max_lag = 60000.0f / MIN_BPM / det->hop_duration_ms;
 	int min_lag_i = (int)(min_lag + 0.5f);
 	int max_lag_i = (int)(max_lag * 2.0f + 0.5f);
+	/* The peak search itself must stay inside MIN_BPM..MAX_BPM; the
+	 * extended lags only serve the octave check below. Otherwise a
+	 * multi-beat lag (40-80 BPM) can win and be reported as tempo. */
+	int search_max_lag_i = (int)(max_lag + 0.5f);
 	if (min_lag_i < 2)
 		min_lag_i = 2;
 	if (max_lag_i >= AUTOCORR_SIZE) max_lag_i = AUTOCORR_SIZE - 1;
+	if (max_lag_i >= (int)n) max_lag_i = (int)n - 1;
+	if (search_max_lag_i > max_lag_i) search_max_lag_i = max_lag_i;
 
 	for (int lag = min_lag_i; lag <= max_lag_i; lag++) {
 		float corr = 0.0f;
 		float norm_a = 0.0f;
 		float norm_b = 0.0f;
-		int count = 0;
 
 		for (uint32_t i = 0; i < n - lag; i++) {
-			uint32_t idx_a = (det->onset_write_pos + ONSET_HISTORY_SIZE - n + i) % ONSET_HISTORY_SIZE;
-			uint32_t idx_b = (idx_a + lag) % ONSET_HISTORY_SIZE;
-			float a = det->onset_history[idx_a] - mean;
-			float b = det->onset_history[idx_b] - mean;
+			float a = sig[i];
+			float b = sig[i + lag];
 			corr += a * b;
 			norm_a += a * a;
 			norm_b += b * b;
-			count++;
 		}
 
 		if (norm_a > 0.0f && norm_b > 0.0f) {
@@ -277,14 +306,45 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 		}
 
 		det->autocorr[lag] = corr;
-		if (corr > max_corr) {
+		if (lag <= search_max_lag_i && corr > max_corr) {
 			max_corr = corr;
 			best_lag = lag;
 		}
 	}
 
+	/* Offbeat-heavy material (kick + open hat on every 8th) produces
+	 * near-identical peaks at 1, 1.5 and 2 beats; whichever is highest
+	 * by a hair used to win (132 BPM read as 88). Take the shortest lag
+	 * among the peaks within 10% of the maximum - the fundamental - and
+	 * leave octave preference to the disambiguation below. */
+	if (best_lag > 0) {
+		for (int lag = min_lag_i + 1; lag < best_lag; lag++) {
+			float c = det->autocorr[lag];
+			if (c >= max_corr * 0.9f &&
+			    c >= det->autocorr[lag - 1] && c >= det->autocorr[lag + 1]) {
+				best_lag = lag;
+				max_corr = c;
+				break;
+			}
+		}
+	}
+
 	if (best_lag > 0 && max_corr > 0.1f) {
-		float bpm_from_autocorr = 60000.0f / (best_lag * det->hop_duration_ms);
+		/* Parabolic interpolation around the peak: integer lags are
+		 * ~10.7 ms apart, which alone gives +-2 BPM steps at 170 BPM. */
+		float lag_f = (float)best_lag;
+		if (best_lag > min_lag_i && best_lag < max_lag_i) {
+			float y0 = det->autocorr[best_lag - 1];
+			float y1 = det->autocorr[best_lag];
+			float y2 = det->autocorr[best_lag + 1];
+			float denom = y0 - 2.0f * y1 + y2;
+			if (denom < -1e-6f) {
+				float delta = 0.5f * (y0 - y2) / denom;
+				if (delta > -0.5f && delta < 0.5f)
+					lag_f += delta;
+			}
+		}
+		float bpm_from_autocorr = 60000.0f / (lag_f * det->hop_duration_ms);
 
 		/* Tempo octave disambiguation.
 		 * Club music (120-230 BPM) often locks onto its HALF tempo
@@ -297,7 +357,7 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 			int double_lag = best_lag / 2; /* lag of double tempo */
 			float half_corr = 0.0f, double_corr = 0.0f;
 
-			if (half_lag >= min_lag_i && half_lag < AUTOCORR_SIZE)
+			if (half_lag >= min_lag_i && half_lag <= max_lag_i)
 				half_corr = det->autocorr[half_lag];
 			if (double_lag >= min_lag_i)
 				double_corr = det->autocorr[double_lag];
@@ -306,7 +366,7 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 			float double_bpm = bpm_from_autocorr * 2.0f;
 
 			const float prefer_min = TEMPO_TECHNO_FLOOR;
-			const float prefer_max = 195.0f;
+			const float prefer_max = TEMPO_PREFER_MAX;
 			bool curr_in_range = bpm_from_autocorr >= prefer_min &&
 			                     bpm_from_autocorr <= prefer_max;
 			bool half_in_range = half_bpm >= prefer_min &&
@@ -359,12 +419,22 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 			bpm_from_hist = 60000.0f / (best_hist_bin * IOI_BIN_MS);
 		}
 
-		/* Weighted average (60% autocorr, 40% histogram) */
-		float new_bpm;
+		/* Weighted average (60% autocorr, 40% histogram) - but only when
+		 * both agree. The histogram often peaks on a different octave
+		 * (2-beat or offbeat interval); averaging two octaves yields a
+		 * tempo that is neither (e.g. 132 -> 107 BPM). Fold the
+		 * histogram estimate onto the autocorr octave first and ignore
+		 * it if it still disagrees. */
+		float new_bpm = bpm_from_autocorr;
 		if (bpm_from_hist > 0.0f) {
-			new_bpm = bpm_from_autocorr * 0.6f + bpm_from_hist * 0.4f;
-		} else {
-			new_bpm = bpm_from_autocorr;
+			while (bpm_from_hist < bpm_from_autocorr * 0.75f)
+				bpm_from_hist *= 2.0f;
+			while (bpm_from_hist > bpm_from_autocorr * 1.5f)
+				bpm_from_hist *= 0.5f;
+			if (fabsf(bpm_from_hist - bpm_from_autocorr) <
+			    bpm_from_autocorr * 0.06f)
+				new_bpm = bpm_from_autocorr * 0.6f +
+				          bpm_from_hist * 0.4f;
 		}
 
 		/* Smooth BPM changes */
@@ -373,9 +443,37 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 			float ratio = new_bpm / det->bpm;
 			if (ratio > 0.8f && ratio < 1.2f) {
 				det->bpm += 0.1f * (new_bpm - det->bpm);
-			} else if (max_corr > det->confidence * 1.5f) {
-				/* Large jump but high confidence: accept */
-				det->bpm = new_bpm;
+				det->jump_candidate_runs = 0;
+			} else {
+				/* Large jump: accept on clearly higher confidence,
+				 * or once the new tempo has been stable for a few
+				 * runs. Without the second path a tempo change of
+				 * more than 20% (next track) never locked in.
+				 * While the analysis window still mixes both tracks
+				 * the new tempo often reads as its half; fold such
+				 * candidates up like the half-tempo rescue does. */
+				if (new_bpm < TEMPO_TECHNO_FLOOR &&
+				    new_bpm * 2.0f <= MAX_BPM)
+					new_bpm *= 2.0f;
+				if (det->jump_candidate_runs > 0 &&
+				    fabsf(new_bpm - det->jump_candidate_bpm) <
+				    det->jump_candidate_bpm * TEMPO_JUMP_TOLERANCE) {
+					det->jump_candidate_runs++;
+				} else {
+					det->jump_candidate_bpm = new_bpm;
+					det->jump_candidate_runs = 1;
+				}
+
+				/* Even a high-confidence jump must repeat a few
+				 * times: during a mix-over single runs produce
+				 * transient octave/mixture values (e.g. 86 BPM
+				 * on a 128 -> 174 transition). */
+				if ((max_corr > det->confidence * 1.5f &&
+				     det->jump_candidate_runs >= 3) ||
+				    det->jump_candidate_runs >= TEMPO_JUMP_CONFIRM_RUNS) {
+					det->bpm = new_bpm;
+					det->jump_candidate_runs = 0;
+				}
 			}
 		} else {
 			det->bpm = new_bpm;

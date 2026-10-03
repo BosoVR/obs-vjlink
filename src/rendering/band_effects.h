@@ -44,6 +44,7 @@ struct vjlink_band_effects {
 	uint32_t width;
 	uint32_t height;
 	int      log_counter;
+	uint64_t last_update_ns; /* envelope timing (frame-rate independent) */
 	bool     initialized;
 };
 

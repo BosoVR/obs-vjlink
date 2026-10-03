@@ -2,6 +2,7 @@
 #include "effect_system.h"
 #include "band_effects.h"
 #include "rendering/engine3d.h"
+#include "rendering/strobe_limiter.h"
 #include "audio/audio_texture.h"
 #include <obs-module.h>
 #include <graphics/matrix4.h>
@@ -162,6 +163,20 @@ void vjlink_compositor_destroy_renderer(struct vjlink_compositor *comp)
 	if (comp->blend_effect) {
 		gs_effect_destroy(comp->blend_effect);
 		comp->blend_effect = NULL;
+	}
+	if (comp->master_effect) {
+		gs_effect_destroy(comp->master_effect);
+		comp->master_effect = NULL;
+	}
+	if (comp->master_target) {
+		gs_texrender_destroy(comp->master_target);
+		comp->master_target = NULL;
+	}
+	for (int i = 0; i < 2; i++) {
+		if (comp->blend_targets[i]) {
+			gs_texrender_destroy(comp->blend_targets[i]);
+			comp->blend_targets[i] = NULL;
+		}
 	}
 	if (comp->seed_tex) {
 		gs_texture_destroy(comp->seed_tex);
@@ -539,6 +554,12 @@ static void draw_mesh_object(struct vjlink_effect_node *node,
 	gs_matrix_pop();
 }
 
+/* Constant spin in degrees (speed * 60 deg/s), wrapped in double precision */
+static float spin_deg(double t, float speed)
+{
+	return (float)fmod(t * (double)speed * 60.0, 360.0);
+}
+
 static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
                                         struct vjlink_effect_node *node,
                                         gs_texture_t *input_tex,
@@ -631,6 +652,11 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 	struct vjlink_mesh *logo_mesh = baked_logo
 		? &comp->engine3d->custom_logo : cube;
 	float logo_mesh_kind = baked_logo ? 4.0f : 1.0f;
+
+	/* Mesh motion follows the effect clock (SPEED macro) like the shader,
+	 * and stays precise after hours of runtime */
+	float t = (float)ctx->fx_time_d;
+	double td = ctx->fx_time_d;
 
 	if (is_screen_ring) {
 		/* Each line of type is attached to a separate dark 3D ring. Draw
@@ -788,13 +814,13 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 		float spin = node_param_value(node, "spin_speed", 0.0f);
 		float auto_rotate = node_param_value(node, "auto_rotate", 0.2f);
 		float rx = (node_param_value(node, "rotation_x", -18.0f) +
-		            sinf(ctx->elapsed_time * 0.31f) * auto_rotate * 10.0f) *
+		            sinf(t * 0.31f) * auto_rotate * 10.0f) *
 		           VJLINK_DEG_TO_RAD;
 		float ry = (node_param_value(node, "rotation_y", 28.0f) +
-		            cosf(ctx->elapsed_time * 0.27f) * auto_rotate * 12.0f) *
+		            cosf(t * 0.27f) * auto_rotate * 12.0f) *
 		           VJLINK_DEG_TO_RAD;
 		float rz = (node_param_value(node, "rotation_z", 0.0f) +
-		            ctx->elapsed_time * spin * 60.0f) * VJLINK_DEG_TO_RAD;
+		            spin_deg(td, spin)) * VJLINK_DEG_TO_RAD;
 		float s = size * 3.2f * (1.0f + bounce * 0.16f);
 		float d = 0.18f + depth * 0.42f * (1.0f + hit * react * 0.22f);
 
@@ -890,31 +916,192 @@ static void render_effect_node(struct vjlink_compositor *comp,
 	gs_texrender_end(node->output);
 }
 
-static void apply_blend_mode(enum vjlink_blend_mode mode)
+static bool ensure_blend_effect(struct vjlink_compositor *comp)
 {
-	switch (mode) {
-	case VJLINK_BLEND_ADD:
-		gs_blend_state_push();
-		gs_enable_blending(true);
-		gs_blend_function(GS_BLEND_ONE, GS_BLEND_ONE);
-		break;
-	case VJLINK_BLEND_MULTIPLY:
-		gs_blend_state_push();
-		gs_enable_blending(true);
-		gs_blend_function(GS_BLEND_DSTCOLOR, GS_BLEND_ZERO);
-		break;
-	case VJLINK_BLEND_SCREEN:
-		gs_blend_state_push();
-		gs_enable_blending(true);
-		gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCCOLOR);
-		break;
-	case VJLINK_BLEND_NORMAL:
-	default:
-		gs_blend_state_push();
-		gs_enable_blending(true);
-		gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
-		break;
+	if (comp->blend_effect)
+		return true;
+	if (comp->blend_load_failed)
+		return false;
+
+	char *path = obs_module_file("effects/common/vjlink_blend.effect");
+	if (path) {
+		char *errors = NULL;
+		comp->blend_effect = gs_effect_create_from_file(path, &errors);
+		if (!comp->blend_effect)
+			blog(LOG_ERROR, "[VJLink] Failed to load vjlink_blend: %s",
+			     errors ? errors : "unknown");
+		bfree(errors);
+		bfree(path);
 	}
+
+	if (!comp->blend_effect) {
+		comp->blend_load_failed = true;
+		return false;
+	}
+
+	comp->blend_image = gs_effect_get_param_by_name(comp->blend_effect, "image");
+	comp->blend_base = gs_effect_get_param_by_name(comp->blend_effect, "base_tex");
+	comp->blend_opacity = gs_effect_get_param_by_name(comp->blend_effect, "opacity");
+	comp->blend_mode_param = gs_effect_get_param_by_name(comp->blend_effect, "blend_mode");
+	return true;
+}
+
+/*
+ * Composite a stacked chain layer over the chain result so far using the
+ * node's blend mode and opacity. Returns the composite texture, or the
+ * layer texture unchanged if blending is unavailable.
+ */
+static gs_texture_t *blend_chain_layer(struct vjlink_compositor *comp,
+                                       gs_texture_t *base,
+                                       gs_texture_t *layer,
+                                       enum vjlink_blend_mode mode,
+                                       float alpha, int target_idx)
+{
+	if (!base || !layer || !ensure_blend_effect(comp))
+		return layer;
+
+	gs_texrender_t **target = &comp->blend_targets[target_idx & 1];
+	if (!*target)
+		*target = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	if (!*target)
+		return layer;
+
+	gs_texrender_reset(*target);
+	if (!gs_texrender_begin(*target, comp->width, comp->height))
+		return layer;
+
+	struct vec4 clear;
+	vec4_zero(&clear);
+	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+	gs_ortho(0.0f, (float)comp->width, 0.0f, (float)comp->height,
+	         -1.0f, 1.0f);
+	gs_matrix_identity();
+
+	gs_blend_state_push();
+	gs_enable_blending(false);
+
+	gs_effect_set_texture(comp->blend_image, layer);
+	gs_effect_set_texture(comp->blend_base, base);
+	gs_effect_set_float(comp->blend_opacity, clampf_local(alpha, 0.0f, 1.0f));
+	gs_effect_set_float(comp->blend_mode_param, (float)mode);
+	while (gs_effect_loop(comp->blend_effect, "Blend")) {
+		gs_draw_sprite(layer, 0, comp->width, comp->height);
+	}
+
+	gs_blend_state_pop();
+	gs_texrender_end(*target);
+
+	gs_texture_t *out = gs_texrender_get_texture(*target);
+	return out ? out : layer;
+}
+
+static void set_master_float(gs_effect_t *e, const char *name, float v)
+{
+	gs_eparam_t *p = gs_effect_get_param_by_name(e, name);
+	if (p)
+		gs_effect_set_float(p, v);
+}
+
+/*
+ * Pro macros (energy/chaos/color) and the genre palette as a global post
+ * pass. Most shaders don't read macro_* / palette_id, so these controls
+ * used to change nothing for them. A part is skipped when any active
+ * chain shader already applies it itself (no double effect), and the
+ * whole pass is skipped while everything is neutral.
+ */
+static gs_texture_t *apply_master_pass(struct vjlink_compositor *comp,
+                                       gs_texture_t *input)
+{
+	struct vjlink_context *ctx = vjlink_get_context();
+	if (!input)
+		return input;
+
+	bool own_energy = false, own_chaos = false, own_color = false;
+	bool own_palette = false;
+	for (uint32_t i = 0; i < comp->chain_length; i++) {
+		const struct vjlink_effect_entry *e = comp->chain[i].entry;
+		if (!e || !comp->chain[i].enabled)
+			continue;
+		own_energy |= e->p_macro_energy != NULL;
+		own_chaos |= e->p_macro_chaos != NULL;
+		own_color |= e->p_macro_color != NULL;
+		own_palette |= e->p_palette_id != NULL;
+	}
+
+	bool do_energy = !own_energy && fabsf(ctx->macro_energy - 0.5f) > 0.005f;
+	bool do_chaos = !own_chaos && ctx->macro_chaos > 0.001f;
+	bool do_color = !own_color && fabsf(ctx->macro_color - 0.5f) > 0.005f;
+	bool do_palette = !own_palette && ctx->palette_id > 0;
+	if (!do_energy && !do_chaos && !do_color && !do_palette)
+		return input;
+
+	if (!comp->master_effect && !comp->master_load_failed) {
+		char *path = obs_module_file("effects/common/vjlink_master.effect");
+		if (path) {
+			char *errors = NULL;
+			comp->master_effect = gs_effect_create_from_file(path, &errors);
+			if (!comp->master_effect)
+				blog(LOG_ERROR, "[VJLink] Failed to load vjlink_master: %s",
+				     errors ? errors : "unknown");
+			bfree(errors);
+			bfree(path);
+		}
+		if (!comp->master_effect)
+			comp->master_load_failed = true;
+	}
+	if (!comp->master_effect)
+		return input;
+	if (!comp->master_target)
+		comp->master_target = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	if (!comp->master_target)
+		return input;
+
+	gs_texrender_reset(comp->master_target);
+	if (!gs_texrender_begin(comp->master_target, comp->width, comp->height))
+		return input;
+
+	struct vec4 clear;
+	vec4_zero(&clear);
+	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+	gs_ortho(0.0f, (float)comp->width, 0.0f, (float)comp->height, -1.0f, 1.0f);
+	gs_matrix_identity();
+
+	gs_blend_state_push();
+	gs_enable_blending(false);
+
+	gs_effect_t *e = comp->master_effect;
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "image"), input);
+	{
+		struct vec2 res;
+		vec2_set(&res, (float)comp->width, (float)comp->height);
+		gs_eparam_t *p = gs_effect_get_param_by_name(e, "resolution");
+		if (p)
+			gs_effect_set_vec2(p, &res);
+		struct vec4 b;
+		vec4_set(&b, ctx->bands[0], ctx->bands[1], ctx->bands[2], ctx->bands[3]);
+		p = gs_effect_get_param_by_name(e, "bands");
+		if (p)
+			gs_effect_set_vec4(p, &b);
+	}
+	set_master_float(e, "time", ctx->elapsed_time);
+	set_master_float(e, "macro_energy", ctx->macro_energy);
+	set_master_float(e, "macro_chaos", ctx->macro_chaos);
+	set_master_float(e, "macro_color", ctx->macro_color);
+	set_master_float(e, "palette_id", (float)ctx->palette_id);
+	set_master_float(e, "apply_energy", do_energy ? 1.0f : 0.0f);
+	set_master_float(e, "apply_chaos", do_chaos ? 1.0f : 0.0f);
+	set_master_float(e, "apply_color", do_color ? 1.0f : 0.0f);
+	set_master_float(e, "apply_palette", do_palette ? 1.0f : 0.0f);
+
+	while (gs_effect_loop(e, "Draw")) {
+		gs_draw_sprite(input, 0, comp->width, comp->height);
+	}
+
+	gs_blend_state_pop();
+	gs_texrender_end(comp->master_target);
+
+	gs_texture_t *out = gs_texrender_get_texture(comp->master_target);
+	return out ? out : input;
 }
 
 gs_texture_t *vjlink_compositor_get_feedback_tex(struct vjlink_compositor *comp)
@@ -971,8 +1158,10 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 
 	/* Nothing to render: return media base if present, otherwise NULL
 	 * (compositor stays transparent). */
-	if (!has_chain && !has_band_fx)
+	if (!has_chain && !has_band_fx) {
+		comp->wall_output = base_tex;
 		return base_tex;
+	}
 
 	/* When transparent_bg is on and only band effects are active (no chain),
 	 * use NULL as prev_output so band effects render over transparency
@@ -993,10 +1182,14 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 	}
 
 	/* Render each effect in the chain */
+	int blend_target_idx = 0;
+	uint32_t rendered_layers = 0;
 	for (uint32_t i = 0; i < comp->chain_length; i++) {
 		struct vjlink_effect_node *node = &comp->chain[i];
 		if (!node->enabled)
 			continue;
+
+		gs_texture_t *chain_so_far = prev_output;
 
 		bool node_has_input = has_base || (i > 0);
 		if (node_uses_true3d_mesh(node)) {
@@ -1009,14 +1202,49 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 			                   node_has_input);
 		}
 
-		prev_output = gs_texrender_get_texture(node->output);
+		gs_texture_t *layer_tex = gs_texrender_get_texture(node->output);
+
+		/* Stacked layers (2nd and later) honour their blend mode and
+		 * opacity. Before, every layer simply replaced the previous
+		 * one, so blend/alpha from the UI, SetChain and presets had
+		 * no effect and only the last generator was visible. The
+		 * first layer keeps replace semantics (it would otherwise
+		 * blend over last frame's feedback and accumulate). */
+		if (rendered_layers > 0 && chain_so_far && layer_tex &&
+		    !(node->blend_mode == VJLINK_BLEND_NORMAL &&
+		      node->blend_alpha >= 0.999f)) {
+			layer_tex = blend_chain_layer(comp, chain_so_far, layer_tex,
+			                              node->blend_mode,
+			                              node->blend_alpha,
+			                              blend_target_idx++);
+		}
+
+		prev_output = layer_tex;
+		rendered_layers++;
 	}
 
 	/* Copy chain output to feedback buffer BEFORE band effects.
 	 * Band effects are ephemeral overlays (flash/strobe) that should
 	 * NOT persist in the feedback loop, otherwise they accumulate.
-	 * Only copy if chain rendered something (prev_output != NULL). */
-	if (prev_output && has_chain) {
+	 * Only copy if chain rendered something (prev_output != NULL) and
+	 * the feedback is actually read next frame: by a prev_tex shader,
+	 * or as the input of a filter-style first layer without media. */
+	bool need_feedback = false;
+	{
+		bool first = true;
+		for (uint32_t i = 0; i < comp->chain_length; i++) {
+			const struct vjlink_effect_node *n = &comp->chain[i];
+			if (!n->enabled || !n->entry)
+				continue;
+			if (n->entry->p_prev_tex)
+				need_feedback = true;
+			if (first && !has_base &&
+			    (n->entry->p_image || n->entry->p_input_tex))
+				need_feedback = true;
+			first = false;
+		}
+	}
+	if (prev_output && has_chain && need_feedback) {
 		gs_texrender_t *current_fb = comp->feedback_current
 			? comp->feedback_b : comp->feedback_a;
 
@@ -1036,10 +1264,16 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 					gs_effect_get_param_by_name(default_effect, "image");
 			gs_effect_set_texture(comp->cached_default_image, prev_output);
 
+			/* Plain copy: with OBS' default SRCALPHA blend the
+			 * feedback frame was stored as RGB * alpha, so trails
+			 * and prev_tex effects read a darkened previous frame */
+			gs_blend_state_push();
+			gs_enable_blending(false);
 			while (gs_effect_loop(default_effect, "Draw")) {
 				gs_draw_sprite(prev_output, 0,
 				               comp->width, comp->height);
 			}
+			gs_blend_state_pop();
 
 			gs_texrender_end(current_fb);
 		}
@@ -1047,6 +1281,11 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 		/* Swap feedback buffers */
 		comp->feedback_current = !comp->feedback_current;
 	}
+
+	/* Pro macros + palette (after the feedback copy so they don't
+	 * accumulate frame over frame, before the band overlays) */
+	if (has_chain)
+		prev_output = apply_master_pass(comp, prev_output);
 
 	/* Render per-band effects (flash/strobe overlays) AFTER feedback copy.
 	 * These are ephemeral: visible only while audio exceeds threshold,
@@ -1108,6 +1347,8 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 		}
 	}
 
+	comp->wall_output = prev_output;
+
 	/* Debug overlay: band bars, beat indicator, BPM, FPS */
 	if (comp->debug_overlay && prev_output) {
 		/* Lazy-load debug effect */
@@ -1140,13 +1381,17 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 		if (comp->debug_effect && comp->debug_target) {
 			struct vjlink_context *ctx = vjlink_get_context();
 
-			/* FPS counter */
+			/* FPS counter (real wall-clock time; the old fixed
+			 * 1/60 s increment always reported exactly 60) */
+			uint64_t now = os_gettime_ns();
+			if (!comp->fps_window_start_ns)
+				comp->fps_window_start_ns = now;
 			comp->frame_count += 1.0f;
-			comp->fps_timer += 0.016667f; /* ~60fps estimate */
-			if (comp->fps_timer >= 1.0f) {
-				comp->current_fps = comp->frame_count / comp->fps_timer;
+			double window_s = (double)(now - comp->fps_window_start_ns) / 1e9;
+			if (window_s >= 1.0) {
+				comp->current_fps = (float)(comp->frame_count / window_s);
 				comp->frame_count = 0.0f;
-				comp->fps_timer = 0.0f;
+				comp->fps_window_start_ns = now;
 			}
 
 			gs_texrender_reset(comp->debug_target);

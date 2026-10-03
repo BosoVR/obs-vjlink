@@ -2893,14 +2893,9 @@ const effectProGroups = {
 
 // Standard effect parameters (every effect supports these via SetParam)
 const effectParams = {
-  _default: [
-    { name: 'speed', label: 'Speed', min: 0, max: 5, step: 0.01, default: 1.0 },
-    { name: 'intensity', label: 'Intensity', min: 0, max: 3, step: 0.01, default: 1.0 },
-    { name: 'scale', label: 'Scale', min: 0.1, max: 5, step: 0.01, default: 1.0 },
-    { name: 'audio_reactivity', label: 'Audio React', min: 0, max: 2, step: 0.01, default: 1.0 },
-    { name: 'color_shift', label: 'Color Shift', min: 0, max: 1, step: 0.01, default: 0.0 },
-    { name: 'brightness', label: 'Brightness', min: 0, max: 2, step: 0.01, default: 1.0 },
-  ],
+  /* No generic fallback: sliders for params an effect doesn't have did
+   * nothing. Every effect's real params come from the metadata. */
+  _default: [],
   strobe_hard: [
     { name: 'intensity', label: 'Intensity', min: 0, max: 2, step: 0.01, default: 1.0 },
     { name: 'trigger_threshold', label: 'Trigger Threshold', min: 0, max: 1, step: 0.01, default: 0.2 },
@@ -3475,6 +3470,47 @@ function unwrapResponseData(resp) {
   return resp?.responseData?.responseData || resp?.responseData || resp || {};
 }
 
+/* Many params in one request (SetParams / SetBandParams). Falls back to
+ * one request per value for older plugin builds without the batch API. */
+async function sendParamBatch(entries) {
+  const list = (entries || []).filter(e => e && e.param && Number.isFinite(Number(e.value)))
+    .map(e => ({ param: e.param, value: Number(e.value), chain_index: e.chain_index || 0 }));
+  if (!list.length) return;
+  const resp = await sendRequest('SetParams', { params: list });
+  if (typeof unwrapResponseData(resp).success === 'boolean') return;
+  for (const e of list) await sendRequest('SetParam', e);
+}
+/* Ask the plugin to compile effects that are likely to be triggered
+ * (pads of all banks, band slots, Pro chain, Auto-VJ pool), so the first
+ * live use doesn't stall a frame on the shader compile. */
+function prewarmLikelyEffects() {
+  if (!ws || !connected) return;
+  const ids = new Set();
+  try {
+    if (typeof padBanks === 'object' && padBanks) {
+      Object.values(padBanks).forEach(bank => (bank || []).forEach(pad => {
+        if (!pad) return;
+        if (pad.effect) ids.add(pad.effect);
+        (pad.chain || []).forEach(c => c && c.effect && ids.add(c.effect));
+      }));
+    }
+    (bandSlots || []).forEach(sl => sl && sl.effect && ids.add(sl.effect));
+    if (typeof effectChain !== 'undefined') effectChain.forEach(c => c.effect && ids.add(c.effect));
+    if (typeof autoVjOn !== 'undefined' && autoVjOn) autoVjPool.forEach(id => ids.add(id));
+  } catch (e) { /* best effort */ }
+  if (!ids.size) return;
+  sendRequest('PrewarmEffects', { effects: [...ids].map(id => ({ effect_id: id })) });
+}
+
+async function sendBandParamBatch(band, entries) {
+  const list = (entries || []).filter(e => e && e.param && Number.isFinite(Number(e.value)))
+    .map(e => ({ param: e.param, value: Number(e.value) }));
+  if (!list.length) return;
+  const resp = await sendRequest('SetBandParams', { band, params: list });
+  if (typeof unwrapResponseData(resp).success === 'boolean') return;
+  for (const e of list) await sendRequest('SetBandParam', { band, param: e.param, value: e.value });
+}
+
 function setAutosaveStatus(status, detail) {
   const labels = {
     saved: 'Saved',
@@ -3632,18 +3668,11 @@ function applyCanonicalStateToUI(data) {
 	  if (meshInput) meshInput.value = state.logo_mesh_path;
 	}
 
-    if (typeof state.transparent_bg === 'boolean') {
-      const el = document.getElementById('toggleTransparentBg');
-      const settingsEl = document.getElementById('settingsTransparentBg');
-      if (el) el.checked = state.transparent_bg;
-      if (settingsEl) settingsEl.checked = state.transparent_bg;
-    }
-    if (typeof state.debug_overlay === 'boolean') {
-      const el = document.getElementById('toggleDebugOverlay');
-      const settingsEl = document.getElementById('settingsDebugOverlay');
-      if (el) el.checked = state.debug_overlay;
-      if (settingsEl) settingsEl.checked = state.debug_overlay;
-    }
+    /* Checkboxes and switch knobs together */
+    if (typeof state.transparent_bg === 'boolean')
+      setToggleUi('TransparentBg', state.transparent_bg, 'var(--green)', 'rgba(16,185,129,0.2)');
+    if (typeof state.debug_overlay === 'boolean')
+      setToggleUi('DebugOverlay', state.debug_overlay, 'var(--cyan)', 'rgba(6,182,212,0.2)');
 
     if (typeof state.audio_master_gain === 'number' || typeof state.audio_fall_rate === 'number') {
       const gain = typeof state.audio_master_gain === 'number' ? state.audio_master_gain : 1.0;
@@ -3732,6 +3761,27 @@ function applyCanonicalStateToUI(data) {
       renderPerfPads();
     }
     if (state.ai_mode && typeof setAiMode === 'function') setAiMode(state.ai_mode);
+
+    /* Show-state the plugin restores itself at startup: mirror it */
+    if (Array.isArray(state.band_sensitivity)) {
+      const ids = ['sensBass', 'sensLowmid', 'sensHighmid', 'sensTreble'];
+      const labels = ['sensBassVal', 'sensLowmidVal', 'sensHighmidVal', 'sensTrebleVal'];
+      state.band_sensitivity.slice(0, 4).forEach((v, i) => {
+        if (typeof v !== 'number') return;
+        const el = document.getElementById(ids[i]);
+        const lbl = document.getElementById(labels[i]);
+        if (el) el.value = Math.round(v * 100);
+        if (lbl) lbl.textContent = v.toFixed(1) + 'x';
+      });
+    }
+    if (typeof state.gpu_quality === 'number' && typeof setQualityButtons === 'function')
+      setQualityButtons(state.gpu_quality);
+    if (Array.isArray(state.effect_chain) && typeof effectChain !== 'undefined') {
+      const chain = state.effect_chain.filter(c => c && c.effect)
+        .map(c => ({ effect: c.effect, blend: c.blend || 0, alpha: (typeof c.alpha === 'number') ? c.alpha : 1.0 }));
+      effectChain = chain.length ? chain : [{ effect: '', blend: 0, alpha: 1.0 }];
+      if (typeof renderEffectChain === 'function') renderEffectChain();
+    }
 
     updateDebugFields(data);
     syncSettingsPanel();
@@ -4006,6 +4056,16 @@ function connect(isReconnect = false) {
     setConnected(false);
     btn.disabled = false;
     if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
+    /* Wrong/missing password (obs-websocket 4009) won't fix itself:
+     * don't hammer OBS with reconnects until the user retries */
+    /* typeof guard: connect() is also exercised in isolation by
+     * tests/web_ui_regressions.test.js */
+    if (evt.code === 4009 || (typeof authProblem !== 'undefined' && authProblem)) {
+      userDisconnectRequested = true;
+      btn.textContent = evt.code === 4009 ? 'Auth Failed' : btn.textContent;
+      updateConnStatus('error', 'Check password');
+      authProblem = false;
+    }
 
     // Auto-reconnect with capped exponential backoff (unless user disconnected)
     if (!userDisconnectRequested && reconnectAttempts < 6) {
@@ -4028,6 +4088,7 @@ function connect(isReconnect = false) {
 
 let reconnectTimer = null;
 let reconnectAttempts = 0;
+let authProblem = false;
 let userDisconnectRequested = false;
 
 function updateConnStatus(kind, text) {
@@ -4093,6 +4154,7 @@ async function handleMessage(msg) {
         console.error('[VJLink] Auth computation failed:', e);
         document.getElementById('connectBtn').textContent = 'Auth Error';
         document.getElementById('connectBtn').disabled = false;
+        authProblem = true;
         ws.close();
         return;
       }
@@ -4100,6 +4162,7 @@ async function handleMessage(msg) {
       console.warn('[VJLink] Server requires password but none provided!');
       document.getElementById('connectBtn').textContent = 'Need Password';
       document.getElementById('connectBtn').disabled = false;
+      authProblem = true;
       ws.close();
       return;
     } else {
@@ -4120,6 +4183,8 @@ async function handleMessage(msg) {
 	if (savedMeshPath) await sendRequest('SetLogoMesh', { path: savedMeshPath });
     startPolling();
     fetchSceneSources();
+    syncTriggersAndLayersFromServer();
+    setTimeout(prewarmLikelyEffects, 1500);
     syncSensitivityFromServer();
     syncAudioControlsFromServer();
     syncProControlsFromServer();
@@ -4139,6 +4204,9 @@ async function handleMessage(msg) {
 
 function setConnected(state) {
   connected = state;
+  /* Disconnected: animate the demo again instead of freezing the last
+   * live values (which looked like a hung connection) */
+  if (!state && !demoRunning) requestAnimationFrame(runDemo);
   document.getElementById('statusDot').classList.toggle('connected', state);
   const btn = document.getElementById('connectBtn');
   btn.textContent = state ? 'Disconnect' : 'Connect';
@@ -4204,11 +4272,23 @@ function sendOBSRequest(requestType, requestData) {
 // === State Polling ===
 function startPolling() {
   if (pollInterval) clearInterval(pollInterval);
+  let pollInFlight = false;
   pollInterval = setInterval(async () => {
-    const resp = await sendRequest('GetState');
-    if (resp && resp.responseData) {
-      const data = resp.responseData.responseData || resp.responseData;
-      updateState(data);
+    /* Never stack GetState requests: if OBS answers slower than 50 ms
+     * (busy render thread, lost reply -> 5 s timeout) the old code kept
+     * firing and piled up dozens of in-flight requests. */
+    if (pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const t0 = performance.now();
+      const resp = await sendRequest('GetState');
+      if (resp && resp.responseData) {
+        const data = resp.responseData.responseData || resp.responseData;
+        data._latency_ms = performance.now() - t0;
+        updateState(data);
+      }
+    } finally {
+      pollInFlight = false;
     }
   }, 50); // 20fps polling
 }
@@ -4292,7 +4372,9 @@ function updateState(state) {
   }
 
   // Effect ID - sync from server if no recent user click
-  if (state.effect_id !== undefined && !effectClickLock) {
+  /* Not while a beat-quantized switch is still waiting (2 bars can take
+   * longer than the click lock and the UI flipped back meanwhile) */
+  if (state.effect_id !== undefined && !effectClickLock && !state.effect_pending) {
     const serverId = state.effect_id || '';
     if (activeEffect !== serverId) {
       activeEffect = serverId;
@@ -4325,8 +4407,13 @@ function updateState(state) {
   // Send band-modulated param values
   updateBandModulatedParams(state);
 
-  // Simulate spectrum from bands
-  for (let i = 0; i < 64; i++) {
+  // Real FFT spectrum from the plugin (64 bins, hex 00-ff)
+  if (typeof state.spectrum === 'string' && state.spectrum.length >= 128) {
+    for (let i = 0; i < 64; i++) {
+      const v = parseInt(state.spectrum.substr(i * 2, 2), 16) / 255;
+      spectrumData[i] = spectrumData[i] * 0.5 + (Number.isFinite(v) ? v : 0) * 0.5;
+    }
+  } else for (let i = 0; i < 64; i++) {
     const t = i / 64;
     let val = 0;
     if (t < 0.15) val = bass * (0.8 + Math.random() * 0.4);
@@ -4338,8 +4425,10 @@ function updateState(state) {
 }
 
 // === Demo Mode (no connection) ===
+let demoRunning = false;
 function runDemo() {
-  if (connected) return;
+  if (connected) { demoRunning = false; return; }
+  demoRunning = true;
   const t = Date.now() / 1000;
   const fakeBass = (Math.sin(t * 2.1) * 0.5 + 0.5) * 0.8;
   const fakeLowmid = (Math.sin(t * 1.4 + 1) * 0.5 + 0.5) * 0.6;
@@ -4358,7 +4447,8 @@ function runDemo() {
 
   const fakePhase = (t * 2.13) % 1;
   document.getElementById('beatRing').classList.toggle('active', fakePhase < 0.3);
-  document.getElementById('bpmValue').textContent = '128.0';
+  /* Clearly not real data */
+  document.getElementById('bpmValue').textContent = 'DEMO';
 
   const fakeRms = (fakeBass + fakeLowmid + fakeHighmid + fakeTreble) / 4;
   document.getElementById('rmsBar').style.width = (fakeRms * 100) + '%';
@@ -4533,7 +4623,7 @@ async function syncSensitivityFromServer() {
     const keys = ['sens_bass', 'sens_lowmid', 'sens_highmid', 'sens_treble'];
     for (let i = 0; i < 4; i++) {
       const v = d[keys[i]];
-      if (v !== undefined && v > 0) {
+      if (typeof v === 'number' && v >= 0) {
         document.getElementById(ids[i]).value = Math.round(v * 100);
         document.getElementById(valIds[i]).textContent = v.toFixed(1) + 'x';
       }
@@ -4565,33 +4655,32 @@ async function sendBlackout() {
 }
 
 // === Settings Controls ===
-async function toggleTransparentBg(enabled) {
-  await sendRequest('SetTransparentBg', { enabled: enabled });
-  const dot = document.getElementById('toggleTransparentBgDot');
+/* Keep both checkboxes (Controls panel + Settings drawer) and the
+ * switch knob in sync. The Settings toggle used to read the stale hidden
+ * checkbox right after the click and jumped back. */
+function setToggleUi(name, enabled, onColor, onBg) {
+  const main = document.getElementById('toggle' + name);
+  const settings = document.getElementById('settings' + name);
+  if (main) main.checked = !!enabled;
+  if (settings) settings.checked = !!enabled;
+  const dot = document.getElementById('toggle' + name + 'Dot');
   if (dot) {
     dot.style.left = enabled ? '21px' : '3px';
-    dot.style.background = enabled ? 'var(--green)' : 'var(--text-dim)';
-    dot.parentElement.querySelector('span:first-of-type').style.background = enabled ? 'rgba(16,185,129,0.2)' : 'var(--surface)';
+    dot.style.background = enabled ? onColor : 'var(--text-dim)';
+    dot.parentElement.querySelector('span:first-of-type').style.background = enabled ? onBg : 'var(--surface)';
   }
 }
 
+async function toggleTransparentBg(enabled) {
+  setToggleUi('TransparentBg', enabled, 'var(--green)', 'rgba(16,185,129,0.2)');
+  await sendRequest('SetTransparentBg', { enabled: enabled });
+}
+
 async function toggleDebugOverlay(enabled) {
-  // Debug overlay is set via OBS source settings
-  // Try multiple common source names
-  const names = ['VJLink Compositor', 'VJLink', 'vjlink'];
-  for (const name of names) {
-    await sendOBSRequest('SetInputSettings', {
-      inputName: name,
-      inputSettings: { debug_overlay: enabled },
-      overlay: true
-    }).catch(() => {});
-  }
-  const dot = document.getElementById('toggleDebugOverlayDot');
-  if (dot) {
-    dot.style.left = enabled ? '21px' : '3px';
-    dot.style.background = enabled ? 'var(--cyan)' : 'var(--text-dim)';
-    dot.parentElement.querySelector('span:first-of-type').style.background = enabled ? 'rgba(6,182,212,0.2)' : 'var(--surface)';
-  }
+  setToggleUi('DebugOverlay', enabled, 'var(--cyan)', 'rgba(6,182,212,0.2)');
+  /* Vendor request works for any compositor source name (the old code
+   * guessed three fixed names) */
+  await sendRequest('SetDebugOverlay', { enabled: enabled });
 }
 
 function stripQuotes(s) {
@@ -4874,6 +4963,7 @@ async function applyProfile(settings) {
 
   /* Main effect params */
   if (settings.main_params && newActive) {
+    const mainBatch = [];
     for (const [pname, pval] of Object.entries(settings.main_params)) {
       setMainParamValue(pname, pval, newActive);
       const slider = document.getElementById('paramSlider_' + pname);
@@ -4886,8 +4976,10 @@ async function applyProfile(settings) {
         const pdef = params.find(p => p.name === pname);
         valEl.textContent = formatParamValue(pdef, pval);
       }
-      await sendRequest('SetParam', { param: pname, value: pval, chain_index: 0 });
+      if (!pname.startsWith('_') && typeof pval === 'number')
+        mainBatch.push({ param: pname, value: pval });
     }
+    await sendParamBatch(mainBatch);
   }
 
   if (settings.halo_ring_text) {
@@ -4927,12 +5019,12 @@ async function applyProfile(settings) {
 
   for (let i = 0; i < 4; i++) {
     if (!bandSlots[i].effect) continue;
+    const batch = [];
     for (const [pname, pval] of Object.entries(bandSlots[i].paramCache)) {
       if (pname.startsWith('_')) continue; /* skip meta keys */
-      if (typeof pval === 'number') {
-        await sendRequest('SetBandParam', { band: i, param: pname, value: pval });
-      }
+      if (typeof pval === 'number') batch.push({ param: pname, value: pval });
     }
+    await sendBandParamBatch(i, batch);
   }
   renderBandEffects();
 
@@ -4982,7 +5074,10 @@ async function loadProfile() {
   if (!backendProfileNames.includes(name)) backendProfileNames.push(name);
   applyCanonicalStateToUI(settings);
   if (data.applied === false) await applyProfile(settings);
-  await bootstrapCanonicalState();
+  /* Persist the loaded profile as the current state. Re-reading the
+   * backend state here returned the previous autosave and reverted the
+   * UI to the old setup. */
+  await saveCanonicalStateNow();
 }
 
 async function deleteProfile() {
@@ -5147,6 +5242,9 @@ function setParamBandMapping(paramName, band) {
       const slider = document.getElementById('paramSlider_' + paramName);
       const baseValue = slider ? parseFloat(slider.value) : (p ? getMainParamValue(p) : 0);
       paramBandMappings[paramName] = {
+        /* Mappings belong to one effect: another effect's param with the
+         * same name has a different range */
+        effect: activeEffect,
         band: band,
         min: p ? p.min : 0,
         max: p ? p.max : 1,
@@ -5211,6 +5309,7 @@ function updateBandModulatedParams(state) {
   /* Main effect param modulation */
   for (const [paramName, mapping] of Object.entries(paramBandMappings)) {
     if (activeEffect && activeParams.size && !activeParams.has(paramName)) continue;
+    if (mapping.effect && mapping.effect !== activeEffect) continue;
     let bandVal = bands[mapping.band] || 0;
     /* Apply threshold: ignore audio below this level */
     const thr = mapping.threshold || 0;
@@ -5224,6 +5323,10 @@ function updateBandModulatedParams(state) {
     const range = mapping.max - mapping.min;
     const modulated = mapping.baseValue + bandVal * range * mapping.amount;
     const clamped = Math.max(mapping.min, Math.min(mapping.max, modulated));
+    /* Only send real changes (was one request per mapping per poll) */
+    const eps = Math.abs(mapping.max - mapping.min) * 0.002;
+    if (typeof mapping.lastSent === 'number' && Math.abs(clamped - mapping.lastSent) <= eps) continue;
+    mapping.lastSent = clamped;
     sendRequest('SetParam', {
       param: paramName,
       value: clamped,
@@ -5305,12 +5408,12 @@ function getParamDropdownOptions(p) {
   if (!named || p.step < 1) return null;
 
   const count = Math.floor((p.max || 0) - (p.min || 0)) + 1;
-  if (count > 0 && named.length < count) {
-    return Array.from({ length: count }, (_, idx) =>
-      named[idx] || `${p.label || 'Mode'} ${idx}`
-    );
-  }
-  return named;
+  if (count <= 0) return named;
+  /* Exactly one entry per valid value: a shorter name list is padded, a
+   * longer one cut (Voronoi color_mode has 2 values, not 3) */
+  return Array.from({ length: count }, (_, idx) =>
+    named[idx] || `${p.label || 'Mode'} ${idx}`
+  );
 }
 
 function rndKey(paramName) {
@@ -5321,6 +5424,7 @@ function startRandomParam(paramName, min, max, step, bandIdx) {
   if (bandIdx === undefined) bandIdx = activeBandIndex;
   const key = (bandIdx >= 0 ? bandIdx : 'main') + ':' + paramName;
   if (randomIntervals[key]) return; /* already running */
+  if (!(step > 0)) step = (max - min) / 100 || 0.01; /* step 0 gave NaN */
   randomIntervals[key] = setInterval(() => {
     const range = max - min;
     const isInt = step >= 1;
@@ -5560,8 +5664,15 @@ function charToIndex(ch) {
 }
 
 /* Sanitize input: uppercase A-Z + space + 0-9 only, max 12 chars per word */
+/* The shader font has A-Z/0-9 only: spell German umlauts out instead of
+ * silently dropping them (BÜHNE -> BUEHNE, not BHNE) */
+function transliterateUmlauts(w) {
+  return (w || '').replace(/[ÄäÖöÜüß]/g, c => ({
+    'Ä': 'AE', 'ä': 'AE', 'Ö': 'OE', 'ö': 'OE', 'Ü': 'UE', 'ü': 'UE', 'ß': 'SS'
+  }[c]));
+}
 function sanitizeWord(w) {
-  return (w || '').toUpperCase()
+  return transliterateUmlauts(w).toUpperCase()
     .replace(/[^A-Z0-9 ]/g, '')
     .slice(0, 12);
 }
@@ -5571,12 +5682,12 @@ async function pushCustomWordToShader(word) {
   if (!connected) return;
   const w = sanitizeWord(word);
   const chainIndex = getActiveChainBackendIndex();
-  sendRequest('SetParam', { param: 'text_choice', value: 6, chain_index: chainIndex });
+  const batch = [{ param: 'text_choice', value: 6, chain_index: chainIndex }];
   for (let i = 0; i < 12; i++) {
     const ch = i < w.length ? w[i] : '';
-    const idx = ch ? charToIndex(ch) : 0;
-    sendRequest('SetParam', { param: 'text_char_' + i, value: idx, chain_index: chainIndex });
+    batch.push({ param: 'text_char_' + i, value: ch ? charToIndex(ch) : 0, chain_index: chainIndex });
   }
+  sendParamBatch(batch);
 }
 
 function renderCustomWordsPanel() {
@@ -5729,6 +5840,7 @@ function saveHaloRingTextState() {
 }
 
 function sanitizeHaloText(w) {
+  /* Self-contained (unit-tested in isolation); toUpperCase turns ß into SS */
   return (w || '').toUpperCase()
     .replace(/Ä/g, 'AE').replace(/Ö/g, 'OE').replace(/Ü/g, 'UE')
     .replace(/[^A-Z0-9 ?]/g, '')
@@ -5775,17 +5887,20 @@ loadHaloRingTextState();
 
 async function pushHaloRingTextToShader() {
   if (!connected || activeEffect !== 'screen_ring') return;
+  /* One batch instead of 50 sequential round trips */
   const chainIndex = getActiveChainBackendIndex();
-  await sendRequest('SetParam', { param: 'ring_text_active', value: haloRingTextState.enabled ? 1 : 0, chain_index: chainIndex });
-  await sendRequest('SetParam', { param: 'ring_text_mode', value: haloRingTextState.mode, chain_index: chainIndex });
+  const batch = [
+    { param: 'ring_text_active', value: haloRingTextState.enabled ? 1 : 0, chain_index: chainIndex },
+    { param: 'ring_text_mode', value: haloRingTextState.mode, chain_index: chainIndex },
+  ];
   for (let ring = 1; ring <= 4; ring++) {
     const w = sanitizeHaloText(haloRingTextState.rings[ring - 1] || '');
     for (let i = 0; i < 12; i++) {
       const ch = i < w.length ? w[i] : '';
-      const idx = ch ? haloCharToIndex(ch) : 0;
-      await sendRequest('SetParam', { param: 'ring' + ring + '_char_' + i, value: idx, chain_index: chainIndex });
+      batch.push({ param: 'ring' + ring + '_char_' + i, value: ch ? haloCharToIndex(ch) : 0, chain_index: chainIndex });
     }
   }
+  await sendParamBatch(batch);
 }
 
 function renderHaloRingTextPanel() {
@@ -6215,8 +6330,8 @@ function renderBandEffects() {
           </select>
         </div>
         <div>
-          <div class="band-slider-label"><span>Alpha</span><span id="bandAlphaVal_${i}">${((slot.blendAlpha || 1) * 100).toFixed(0)}%</span></div>
-          <input type="range" min="0" max="100" value="${(slot.blendAlpha || 1) * 100}" step="1"
+          <div class="band-slider-label"><span>Alpha</span><span id="bandAlphaVal_${i}">${((slot.blendAlpha ?? 1) * 100).toFixed(0)}%</span></div>
+          <input type="range" min="0" max="100" value="${(slot.blendAlpha ?? 1) * 100}" step="1"
             oninput="bandSlots[${i}].blendAlpha=this.value/100;document.getElementById('bandAlphaVal_${i}').textContent=this.value+'%';updateBandSlot(${i})">
         </div>
       </details>
@@ -6359,9 +6474,8 @@ function renderBandParams(bandIndex) {
   }
 
   activeBandIndex = bandIndex;
-  /* Don't stop random intervals — they keep running in the background */
-  /* Stop random intervals from main params */
-  Object.keys(randomIntervals).forEach(k => stopRandomParam(k));
+  /* Random intervals (main and other bands) keep running in the
+   * background; the old stop loop here built wrong keys and did nothing */
 
   const params = getParamsForMode(slot.effect, true);
   const name = effectNames[slot.effect] || slot.effect;
@@ -6535,7 +6649,12 @@ function updateBandParamMappings(bandLevels) {
     const range = m.max - m.min;
     const modulated = m.baseValue + range * level;
     const val = Math.min(m.max, Math.max(m.min, modulated));
-    setBandParam(m.bandIndex, m.paramName, val);
+    const eps = Math.abs(m.max - m.min) * 0.002;
+    const changed = !(typeof m.lastSent === 'number' && Math.abs(val - m.lastSent) <= eps);
+    if (changed) {
+      m.lastSent = val;
+      setBandParam(m.bandIndex, m.paramName, val);
+    }
     const liveEl = document.getElementById('bandParamLive_' + m.paramName);
     if (liveEl) liveEl.textContent = val.toFixed(2);
   });
@@ -6764,8 +6883,20 @@ function renderMediaContent() {
 
 let selectedSourceName = '';
 
+/* HTML/attribute escaping for user-controlled names (OBS source names
+ * may contain quotes, backslashes or <>). jsArg() makes a JS string
+ * literal that is safe inside an onclick="..." attribute. */
+function escapeHtml(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+function jsArg(v) {
+  return escapeHtml(JSON.stringify(String(v ?? '')));
+}
+
 function renderSourceRow(src, indent) {
-  const esc = src.name.replace(/'/g, "\\'");
+  const esc = null; /* see jsArg() */
   const trigIdx = sourceTriggers.findIndex(t => t.source_name === src.name);
   const trig = trigIdx >= 0 ? sourceTriggers[trigIdx] : null;
   const isActive = trig && trig.trigger_mode_ui > 0;
@@ -6775,12 +6906,12 @@ function renderSourceRow(src, indent) {
   const toggleClass = isActive ? 'on' : 'off';
   const toggleIcon = isActive ? '\u2713' : '\u2715';
 
-  return `<div class="source-row${isSelected ? ' selected' : ''}" style="margin-left:${ml}px" onclick="selectSource('${esc}')">
-    <button class="source-toggle ${toggleClass}" onclick="event.stopPropagation();toggleSource('${esc}')" title="${isActive ? 'Disable' : 'Enable'}">
+  return `<div class="source-row${isSelected ? ' selected' : ''}" style="margin-left:${ml}px" onclick="selectSource(${jsArg(src.name)})">
+    <button class="source-toggle ${toggleClass}" onclick="event.stopPropagation();toggleSource(${jsArg(src.name)})" title="${isActive ? 'Disable' : 'Enable'}">
       ${toggleIcon}
     </button>
     <div class="source-name">
-      <span style="font-weight:600;color:${isActive ? 'var(--green)' : 'var(--text)'}">${src.isGroup ? '[G] ' : ''}${src.name}</span>
+      <span style="font-weight:600;color:${isActive ? 'var(--green)' : 'var(--text)'}">${src.isGroup ? '[G] ' : ''}${escapeHtml(src.name)}</span>
     </div>
     <span class="source-type-badge">${src.type ? src.type.replace(/^.*_/, '') : 'src'}</span>
   </div>`;
@@ -6821,7 +6952,7 @@ function renderSourceTriggerDetail() {
   const currentMode = trig ? trig.trigger_mode_ui : 0;
   const currentBand = trig ? trig.trigger_band : 0;
   const currentThresh = trig ? trig.threshold : 0.3;
-  const esc = selectedSourceName.replace(/'/g, "\\'");
+  const esc = jsArg(selectedSourceName);
 
   const bandNames = ['Bass', 'Low-Mid', 'High-Mid', 'Treble'];
   const trigModes = ['Off', 'Band Trigger', 'Beat Trigger', 'Gate', 'Always On'];
@@ -6829,17 +6960,17 @@ function renderSourceTriggerDetail() {
   container.innerHTML = `<div class="trigger-detail">
     <div style="font-size:13px;font-weight:700;color:${isActive ? 'var(--green)' : 'var(--text)'};margin-bottom:10px;display:flex;align-items:center;gap:8px">
       <span style="width:8px;height:8px;border-radius:50%;background:${isActive ? 'var(--green)' : 'var(--red)'};flex-shrink:0"></span>
-      ${selectedSourceName}
+      ${escapeHtml(selectedSourceName)}
     </div>
     <div class="control-row">
       <div class="control-label"><span>Trigger Mode</span></div>
-      <select onchange="setSourceMode('${esc}', this.value);renderSourceTriggerDetail()">
+      <select onchange="setSourceMode(${esc}, this.value);renderSourceTriggerDetail()">
         ${trigModes.map((m, mi) => `<option value="${mi}" ${mi === currentMode ? 'selected' : ''}>${m}</option>`).join('')}
       </select>
     </div>
     <div class="control-row" style="margin-top:10px;${currentMode === 0 ? 'opacity:0.4;pointer-events:none' : ''}">
       <div class="control-label"><span>Band</span></div>
-      <select onchange="setSourceBand('${esc}', this.value)">
+      <select onchange="setSourceBand(${esc}, this.value)">
         ${bandNames.map((b, bi) => `<option value="${bi}" ${bi === currentBand ? 'selected' : ''}>${b}</option>`).join('')}
       </select>
     </div>
@@ -6850,7 +6981,7 @@ function renderSourceTriggerDetail() {
       </div>
       <input type="range" min="0" max="100" value="${(currentThresh*100).toFixed(0)}" step="5"
         oninput="this.parentElement.querySelector('.control-value').textContent=this.value+'%'"
-        onchange="setSourceThreshold('${esc}', this.value/100)">
+        onchange="setSourceThreshold(${esc}, this.value/100)">
     </div>
   </div>`;
 }
@@ -6861,7 +6992,7 @@ function renderSourceTriggers(container) {
   // Header with refresh
   html += `<div class="source-toolbar">`;
   html += `<select onchange="setActiveSourceScene(this.value)" ${availableScenes.length === 0 ? 'disabled' : ''}>
-    ${availableScenes.map(scene => `<option value="${scene}" ${scene === activeSourceScene ? 'selected' : ''}>${scene}</option>`).join('')}
+    ${availableScenes.map(scene => `<option value="${escapeHtml(scene)}" ${scene === activeSourceScene ? 'selected' : ''}>${escapeHtml(scene)}</option>`).join('')}
     ${availableScenes.length > 1 ? `<option value="__all__" ${activeSourceScene === '__all__' ? 'selected' : ''}>All Scenes</option>` : ''}
   </select>`;
   html += `<button class="add-row-btn" onclick="fetchSceneSources()" style="width:auto;padding:3px 10px;font-size:12px">&#x21bb; Refresh</button>`;
@@ -6906,9 +7037,9 @@ function renderSourceTriggers(container) {
         return n + c;
       }, 0);
 
-      html += `<div onclick="toggleSceneCollapse('${sceneKey}')" style="font-size:11px;font-weight:700;color:var(--accent);padding:6px 8px 2px;margin-top:4px;cursor:pointer;user-select:none;display:flex;align-items:center;gap:6px">
+      html += `<div onclick="toggleSceneCollapse(${jsArg(sceneKey)})" style="font-size:11px;font-weight:700;color:var(--accent);padding:6px 8px 2px;margin-top:4px;cursor:pointer;user-select:none;display:flex;align-items:center;gap:6px">
         <span style="font-size:9px">${arrow}</span>
-        <span>${sceneName}</span>
+        <span>${escapeHtml(sceneName)}</span>
         <span style="font-size:10px;color:var(--text-dim);font-weight:400">(${sources.length})</span>
         ${activeCount > 0 ? `<span style="font-size:9px;background:var(--accent);color:white;padding:1px 5px;border-radius:8px">${activeCount} active</span>` : ''}
       </div>`;
@@ -6923,7 +7054,7 @@ function renderSourceTriggers(container) {
             const groupCollapsed = collapsedScenes[groupKey] !== false;
             const gArrow = groupCollapsed ? '\u25B6' : '\u25BC';
 
-            html += `<div onclick="event.stopPropagation();toggleSceneCollapse('${groupKey}')" style="font-size:10px;color:var(--cyan);padding:3px 8px 1px;margin-left:16px;cursor:pointer;user-select:none;display:flex;align-items:center;gap:4px">
+            html += `<div onclick="event.stopPropagation();toggleSceneCollapse(${jsArg(groupKey)})" style="font-size:10px;color:var(--cyan);padding:3px 8px 1px;margin-left:16px;cursor:pointer;user-select:none;display:flex;align-items:center;gap:4px">
               <span style="font-size:8px">${gArrow}</span>
               <span>${src.children.length} items in group</span>
             </div>`;
@@ -6975,7 +7106,8 @@ function buildVJLinkFilterSettings(effectId) {
       if (slider) value = parseFloat(slider.value);
       if (select) value = parseFloat(select.value);
     }
-    settings['ep_' + p.name] = value;
+    /* Per-effect key, matches vjlink_props_param_key() in the plugin */
+    settings['ep_' + effectId + '.' + p.name] = value;
   });
 
   return settings;
@@ -7087,9 +7219,23 @@ const VJLINK_MAX_MEDIA_LAYERS = 4;
 const uiModeToApi = [-1, 1, 2, 3, 0];
 const apiModeToUi = { '-1': 0, '0': 4, '1': 1, '2': 2, '3': 3 };
 
+const MAX_SOURCE_TRIGGERS = 8; /* VJLINK_MAX_SOURCE_TRIGGERS in the plugin */
 function findOrCreateTrigger(sourceName) {
   let idx = sourceTriggers.findIndex(t => t.source_name === sourceName);
   if (idx < 0) {
+    /* Reuse a slot that was switched off before taking a new one */
+    const free = sourceTriggers.findIndex(t => !t.trigger_mode_ui);
+    if (free >= 0) {
+      sourceTriggers[free] = {
+        source_name: sourceName, effect_id: '', trigger_mode: 0,
+        trigger_mode_ui: 0, trigger_band: 0, threshold: 0.3, intensity: 1.0
+      };
+      return free;
+    }
+    if (sourceTriggers.length >= MAX_SOURCE_TRIGGERS) {
+      alert('Maximum of ' + MAX_SOURCE_TRIGGERS + ' source triggers reached. Turn one off first.');
+      return -1;
+    }
     idx = sourceTriggers.length;
     sourceTriggers.push({
       source_name: sourceName, effect_id: '', trigger_mode: 0,
@@ -7099,9 +7245,50 @@ function findOrCreateTrigger(sourceName) {
   return idx;
 }
 
+/* After a page reload the plugin still runs its source triggers and
+ * media layers; read them back so they can be seen and switched off. */
+async function syncTriggersAndLayersFromServer() {
+  const tResp = await sendRequest('GetSourceTriggers');
+  const t = unwrapResponseData(tResp);
+  if (t && Array.isArray(t.triggers)) {
+    const list = [];
+    t.triggers.forEach(tr => {
+      if (typeof tr.slot !== 'number' || tr.slot < 0 || tr.slot >= MAX_SOURCE_TRIGGERS) return;
+      while (list.length < tr.slot) {
+        list.push({ source_name: '', effect_id: '', trigger_mode: 0, trigger_mode_ui: 0,
+                    trigger_band: 0, threshold: 0.3, intensity: 1.0 });
+      }
+      list[tr.slot] = {
+        source_name: tr.source_name || '', effect_id: tr.effect_id || '',
+        trigger_mode: tr.trigger_mode, trigger_mode_ui: apiModeToUi[String(tr.trigger_mode)] ?? 1,
+        trigger_band: tr.trigger_band || 0, threshold: tr.threshold ?? 0.3,
+        intensity: tr.intensity ?? 1.0
+      };
+    });
+    sourceTriggers = list;
+  }
+  const mResp = await sendRequest('GetMediaLayers');
+  const m = unwrapResponseData(mResp);
+  if (m && Array.isArray(m.layers)) {
+    const list = [];
+    m.layers.forEach(l => {
+      if (typeof l.layer !== 'number' || l.layer < 0 || l.layer >= VJLINK_MAX_MEDIA_LAYERS) return;
+      while (list.length < l.layer) {
+        list.push({ path: '', trigger_mode: 1, trigger_band: 0, threshold: 0.3, intensity: 1.0 });
+      }
+      list[l.layer] = { path: l.path || '', trigger_mode: l.trigger_mode ?? 1,
+                        trigger_band: l.trigger_band || 0, threshold: l.threshold ?? 0.3,
+                        intensity: l.intensity ?? 1.0 };
+    });
+    mediaLayers = list;
+  }
+  renderMediaContent();
+}
+
 async function setSourceMode(sourceName, uiMode) {
   uiMode = parseInt(uiMode);
   const idx = findOrCreateTrigger(sourceName);
+  if (idx < 0) { renderMediaContent(); return; }
   sourceTriggers[idx].trigger_mode_ui = uiMode;
 
   if (uiMode === 0) {
@@ -7121,12 +7308,14 @@ async function setSourceMode(sourceName, uiMode) {
 
 async function setSourceBand(sourceName, band) {
   const idx = findOrCreateTrigger(sourceName);
+  if (idx < 0) return;
   sourceTriggers[idx].trigger_band = parseInt(band);
   await syncSourceTrigger(idx);
 }
 
 async function setSourceThreshold(sourceName, threshold) {
   const idx = findOrCreateTrigger(sourceName);
+  if (idx < 0) return;
   sourceTriggers[idx].threshold = parseFloat(threshold);
   await syncSourceTrigger(idx);
   renderMediaContent();
@@ -7143,6 +7332,10 @@ async function syncSourceTrigger(idx) {
 }
 
 function addMediaLayer() {
+  if (mediaLayers.length >= VJLINK_MAX_MEDIA_LAYERS) {
+    alert('Maximum of ' + VJLINK_MAX_MEDIA_LAYERS + ' media layers.');
+    return;
+  }
   mediaLayers.push({ path: '', trigger_mode: 1, trigger_band: 0, threshold: 0.3, intensity: 1.0 });
   renderMediaContent();
 }
@@ -7512,11 +7705,14 @@ function savePadFromCurrent(idx) {
     params,
     palette: activePaletteId,
     logos,
-    chain: chainSnapshot.length > 0 ? chainSnapshot : null,
+    /* Only a real stack: a single chain slot can be stale (the grid
+     * selects effects without updating it) */
+    chain: chainSnapshot.length > 1 ? chainSnapshot : null,
     label: '',  /* user can rename in edit modal */
     color: null,
   };
   savePerfPads();
+  prewarmLikelyEffects();
   renderPerfPads();
 }
 
@@ -7564,10 +7760,13 @@ async function triggerPad(idx) {
   }
   await new Promise(r => setTimeout(r, 80));
   if (pad.params) {
+    const batch = [];
     for (const [pname, pval] of Object.entries(pad.params)) {
+      if (pname.startsWith('_') || typeof pval !== 'number') continue;
       setMainParamValue(pname, pval, pad.effect);
-      await sendRequest('SetParam', { param: pname, value: pval, chain_index: 0 });
+      batch.push({ param: pname, value: pval });
     }
+    await sendParamBatch(batch);
   }
   renderEffects();
   renderParams();
@@ -7676,7 +7875,11 @@ function padEditClear() {
 
 /* Hotkey wiring for pads (only the first padCount hotkeys are active) */
 document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  const tag = e.target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target.isContentEditable) return;
+  /* Browser shortcuts (Ctrl+R, Ctrl+W ...) must not fire pads, and a
+   * held key must not retrigger a pad every few milliseconds */
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
   /* Bank switching with Shift+A/B/C */
   if (e.shiftKey && !e.ctrlKey && !e.altKey) {
     const k = e.key.toUpperCase();
@@ -7737,9 +7940,26 @@ function updateBeatPulse(state) {
 async function syncProControlsFromServer() {
   const resp = await sendRequest('GetState');
   if (resp && resp.responseData) {
-    const d = resp.responseData;
+    /* Vendor responses are nested one level deeper; reading
+     * resp.responseData directly found no fields and never synced. */
+    const d = unwrapResponseData(resp);
+    if (typeof d.quality === 'number' && typeof setQualityButtons === 'function') {
+      setQualityButtons(d.quality);
+    }
+    if (typeof d.osc_enabled === 'boolean') {
+      const on = document.getElementById('oscOn');
+      const host = document.getElementById('oscHost');
+      const port = document.getElementById('oscPort');
+      const rate = document.getElementById('oscRate');
+      if (on) on.checked = d.osc_enabled;
+      if (host && d.osc_host) host.value = d.osc_host;
+      if (port && d.osc_port) port.value = d.osc_port;
+      if (rate && d.osc_rate) rate.value = d.osc_rate;
+    }
+    if (typeof d.transparent_bg === 'boolean') setToggleUi('TransparentBg', d.transparent_bg, 'var(--green)', 'rgba(16,185,129,0.2)');
+    if (typeof d.debug_overlay === 'boolean') setToggleUi('DebugOverlay', d.debug_overlay, 'var(--cyan)', 'rgba(6,182,212,0.2)');
     if (typeof d.palette_id === 'number') {
-      setPalette(d.palette_id);
+      applyPaletteToUI(d.palette_id);
     }
     if (typeof d.macro_energy === 'number') {
       document.getElementById('macroEnergy').value = Math.round(d.macro_energy * 100);
@@ -7797,6 +8017,19 @@ if (_origCaptureSettings) {
         ? (parseFloat(hzEl?.value) || 12) : 0;
     }
     s.perf_pads = perfPads;
+    /* Also part of the show: sensitivity, Pro chain, GPU quality, OSC */
+    s.band_sensitivity = ['sensBass', 'sensLowmid', 'sensHighmid', 'sensTreble']
+      .map(id => parseFloat(document.getElementById(id)?.value || '100') / 100);
+    s.effect_chain = (typeof effectChain !== 'undefined')
+      ? effectChain.filter(c => c.effect).map(c => ({ effect: c.effect, blend: c.blend, alpha: c.alpha }))
+      : [];
+    s.gpu_quality = (typeof activeQuality === 'number') ? activeQuality : 2;
+    s.osc = {
+      enabled: !!document.getElementById('oscOn')?.checked,
+      host: document.getElementById('oscHost')?.value || '127.0.0.1',
+      port: parseInt(document.getElementById('oscPort')?.value || '7000'),
+      rate: parseInt(document.getElementById('oscRate')?.value || '30'),
+    };
     return s;
   };
 }
@@ -7827,6 +8060,36 @@ if (_origApplyProfile) {
       const lbl = document.getElementById('strobeSafetyVal');
       if (el) el.value = Math.round(settings.strobe_safety * 100);
       if (lbl) lbl.textContent = Math.round(settings.strobe_safety * 100) + '%';
+      /* Was only shown in the UI, never applied */
+      await sendRequest('SetMacros', { strobe_safety: settings.strobe_safety });
+    }
+    if (Array.isArray(settings.band_sensitivity)) {
+      const ids = ['sensBass', 'sensLowmid', 'sensHighmid', 'sensTreble'];
+      const labels = ['sensBassVal', 'sensLowmidVal', 'sensHighmidVal', 'sensTrebleVal'];
+      for (let i = 0; i < 4; i++) {
+        const v = settings.band_sensitivity[i];
+        if (typeof v !== 'number') continue;
+        const el = document.getElementById(ids[i]);
+        if (el) el.value = Math.round(v * 100);
+        const lbl = document.getElementById(labels[i]);
+        if (lbl) lbl.textContent = v.toFixed(1) + 'x';
+        await sendRequest('SetSensitivity', { band: i, value: v });
+      }
+    }
+    if (typeof settings.gpu_quality === 'number') await setQualityLevel(settings.gpu_quality);
+    if (settings.osc && typeof settings.osc === 'object') {
+      const o = settings.osc;
+      const on = document.getElementById('oscOn');
+      if (on) on.checked = !!o.enabled;
+      if (o.host) document.getElementById('oscHost').value = o.host;
+      if (o.port) document.getElementById('oscPort').value = o.port;
+      if (o.rate) document.getElementById('oscRate').value = o.rate;
+      await sendRequest('SetOscConfig', { enabled: !!o.enabled, host: o.host || '127.0.0.1', port: o.port || 7000, rate_hz: o.rate || 30 });
+    }
+    if (Array.isArray(settings.effect_chain) && settings.effect_chain.length > 1) {
+      effectChain = settings.effect_chain.map(c => ({ effect: c.effect || '', blend: c.blend || 0, alpha: (typeof c.alpha === 'number') ? c.alpha : 1.0 }));
+      renderEffectChain();
+      await chainSync();
     }
     if (typeof settings.strobe_rate_limit === 'number') {
       syncStrobeRateLimitFromState(settings.strobe_rate_limit);
@@ -7843,7 +8106,7 @@ if (_origApplyProfile) {
 
 /* Sync on connect */
 const _origConnect = (typeof onWsOpen === 'function') ? onWsOpen : null;
-setTimeout(() => { syncProControlsFromServer(); }, 1500);
+/* (Pro controls are synced in the Identified handler after connecting) */
 
 /* Add new effects to UI registry so they show up in browser */
 (function registerNewEffects() {
@@ -8265,7 +8528,10 @@ function mergeParamList(existing, incoming) {
     if (!p || !p.name) return;
     if (index.has(p.name)) {
       const pos = index.get(p.name);
-      out[pos] = { ...out[pos], ...p };
+      /* Only defined values override: metadata without "options" must
+       * not wipe the UI's option labels (Beat Cuts pattern etc.) */
+      const defined = Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined));
+      out[pos] = { ...out[pos], ...defined };
     } else {
       index.set(p.name, out.length);
       out.push(p);
@@ -8342,6 +8608,25 @@ function shouldShowParamGroups() {
 
 const effectMetadataStatus = new Map();
 
+/* BEGIN EMBEDDED EFFECT META (tools/gen_ui_effect_meta.py) */
+const EMBEDDED_EFFECT_META = {"acid_mandala":{"name":"Acid Mandala","params":[{"default":3.0,"id":"complexity","max":8.0,"min":1.0,"name":"Complexity","step":0.05,"type":"float"},{"default":1.0,"id":"breathe_speed","max":5.0,"min":0.1,"name":"Breathe Speed","step":0.1,"type":"float"},{"default":1.0,"id":"color_speed","max":5.0,"min":0.1,"name":"Color Speed","step":0.1,"type":"float"},{"default":1.0,"id":"spiral_warp","max":2.0,"min":0.0,"name":"Spiral Warp","step":0.05,"type":"float"},{"default":8.0,"id":"kaleido_count","max":24.0,"min":3.0,"name":"Kaleido Count","step":1.0,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"analog_name_field":{"controls":[{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Main","label":"Main Text","max":5,"min":0,"options":["BOSO","VJLINK","RAVE","HARDTECHNO","VOID?","GATE?"],"param":"main_text","save":true,"step":1,"type":"select"},{"advanced":false,"audio_target":null,"basic":true,"default":3,"group":"Main","label":"Alt Text","max":5,"min":0,"options":["BOSO","VJLINK","RAVE","HARDTECHNO","VOID?","GATE?"],"param":"alt_text","save":true,"step":1,"type":"select"},{"advanced":false,"audio_target":null,"basic":true,"default":7,"group":"Main","label":"Name Layers","max":8,"min":1,"param":"name_layers","save":true,"step":1,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.78,"group":"Main","label":"Text Size","max":2.0,"min":0.25,"param":"text_scale","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"mid","basic":true,"default":0.72,"group":"Main","label":"Depth Spread","max":1.6,"min":0.05,"param":"text_spread","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"low_mid","basic":true,"default":1.0,"group":"Transform","label":"Drift Speed","max":3,"min":-3,"param":"drift_speed","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"mid","basic":true,"default":0.62,"group":"Transform","label":"Rotation Speed","max":3,"min":-3,"param":"rotation_speed","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"treble","basic":true,"default":72,"group":"Transform","label":"Line Density","max":180,"min":8,"param":"line_density","save":true,"step":1,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.16,"group":"Transform","label":"Line Width","max":0.45,"min":0.02,"param":"line_width","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.1,"group":"Transform","label":"Line Rotation","max":3.14,"min":-3.14,"param":"line_rotation","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"onset","basic":true,"default":0.34,"group":"Glitch","label":"Glitch","max":1,"min":0,"param":"glitch_amount","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"kick","basic":true,"default":0.42,"group":"Glitch","label":"Horizontal Tear","max":1,"min":0,"param":"tear_amount","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.72,"group":"Glitch","label":"Scanlines","max":1,"min":0,"param":"scanlines","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.68,"group":"Main","label":"Depth Blur","max":1.5,"min":0,"param":"depth_blur","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"kick","basic":false,"default":0.62,"group":"Color","label":"Bloom","max":2,"min":0,"param":"bloom_amount","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"energy","basic":true,"default":2.3,"group":"Color","label":"Mono Contrast","max":5,"min":0.2,"param":"mono_contrast","save":true,"step":0.05,"type":"float"},{"advanced":true,"audio_target":"onset","basic":false,"default":0.45,"group":"Glitch","label":"Signal Flicker","max":1.5,"min":0,"param":"flicker","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"rms","basic":false,"default":0.42,"group":"Texture/Input","label":"Smoke Haze","max":1,"min":0,"param":"smoke","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Color","label":"Invert","max":1,"min":0,"options":["Off","On"],"param":"invert","save":true,"step":1,"type":"bool"},{"advanced":false,"audio_target":"energy","basic":true,"default":1.0,"group":"AudioLink","label":"Audio React","max":3,"min":0,"param":"audio_react","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":29,"group":"Performance","label":"Noise Seed","max":999,"min":0,"param":"noise_seed","save":true,"step":1,"type":"float"}],"name":"Analog Name Field","params":[{"default":0,"id":"main_text","max":5,"min":0,"name":"Main Text","step":1,"type":"float"},{"default":3,"id":"alt_text","max":5,"min":0,"name":"Alt Text","step":1,"type":"float"},{"default":7,"id":"name_layers","max":8,"min":1,"name":"Name Layers","step":1,"type":"float"},{"default":0.78,"id":"text_scale","max":2.0,"min":0.25,"name":"Text Size","step":0.01,"type":"float"},{"default":0.72,"id":"text_spread","max":1.6,"min":0.05,"name":"Depth Spread","step":0.01,"type":"float"},{"default":1.0,"id":"drift_speed","max":3,"min":-3,"name":"Drift Speed","step":0.01,"type":"float"},{"default":0.62,"id":"rotation_speed","max":3,"min":-3,"name":"Rotation Speed","step":0.01,"type":"float"},{"default":72,"id":"line_density","max":180,"min":8,"name":"Line Density","step":1,"type":"float"},{"default":0.16,"id":"line_width","max":0.45,"min":0.02,"name":"Line Width","step":0.01,"type":"float"},{"default":0.1,"id":"line_rotation","max":3.14,"min":-3.14,"name":"Line Rotation","step":0.01,"type":"float"},{"default":0.34,"id":"glitch_amount","max":1,"min":0,"name":"Glitch","step":0.01,"type":"float"},{"default":0.42,"id":"tear_amount","max":1,"min":0,"name":"Horizontal Tear","step":0.01,"type":"float"},{"default":0.72,"id":"scanlines","max":1,"min":0,"name":"Scanlines","step":0.01,"type":"float"},{"default":0.68,"id":"depth_blur","max":1.5,"min":0,"name":"Depth Blur","step":0.01,"type":"float"},{"default":0.62,"id":"bloom_amount","max":2,"min":0,"name":"Bloom","step":0.01,"type":"float"},{"default":2.3,"id":"mono_contrast","max":5,"min":0.2,"name":"Mono Contrast","step":0.05,"type":"float"},{"default":0.45,"id":"flicker","max":1.5,"min":0,"name":"Signal Flicker","step":0.01,"type":"float"},{"default":0.42,"id":"smoke","max":1,"min":0,"name":"Smoke Haze","step":0.01,"type":"float"},{"default":0,"id":"invert","max":1,"min":0,"name":"Invert","step":1,"type":"float"},{"default":1.0,"id":"audio_react","max":3,"min":0,"name":"Audio React","step":0.01,"type":"float"},{"default":29,"id":"noise_seed","max":999,"min":0,"name":"Noise Seed","step":1,"type":"float"}]},"ascii_art":{"name":"ASCII Art","params":[{"default":8.0,"id":"char_size","max":24.0,"min":4.0,"name":"Char Size","step":1.0,"type":"float"},{"default":0.5,"id":"color_preserve","max":1.0,"min":0.0,"name":"Color Preserve","step":0.05,"type":"float"},{"default":1.5,"id":"contrast","max":3.0,"min":0.5,"name":"Contrast","step":0.1,"type":"float"},{"default":0.05,"id":"bg_brightness","max":0.3,"min":0.0,"name":"BG Brightness","step":0.01,"type":"float"},{"default":0.8,"id":"audio_drive","max":2.5,"min":0.0,"name":"Audio Drive","step":0.05,"type":"float"},{"default":0.7,"id":"glyph_sharpness","max":1.0,"min":0.0,"name":"Glyph Sharpness","step":0.05,"type":"float"}]},"beat_blocks":{"name":"Beat Blocks","params":[{"default":0.08,"label":"Block Size","max":0.3,"min":0.02,"name":"block_size","step":0.01,"type":"float"},{"default":0.5,"label":"Density","max":1.0,"min":0.0,"name":"density","step":0.01,"type":"float"},{"default":0.0,"label":"Pattern (0=Rand 1=Grid 2=Check 3=Diag 4=Spiral)","max":4.0,"min":0.0,"name":"pattern_mode","step":1.0,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"flash_color_r","step":0.01,"type":"float"},{"default":1.0,"label":"Color G","max":1.0,"min":0.0,"name":"flash_color_g","step":0.01,"type":"float"},{"default":1.0,"label":"Color B","max":1.0,"min":0.0,"name":"flash_color_b","step":0.01,"type":"float"},{"default":0.12,"label":"Logo Scale","max":0.5,"min":0.01,"name":"logo_scale","step":0.01,"type":"float"},{"default":0.3,"label":"Color Variation","max":1.0,"min":0.0,"name":"color_variation","step":0.01,"type":"float"},{"default":0.0,"label":"Logo Switch Speed","max":5.0,"min":0.0,"name":"logo_switch_speed","step":0.1,"type":"float"}]},"beat_cuts":{"name":"Beat Cuts","params":[{"default":1.0,"label":"Division (0=1/4 1=1/8 2=1/16 3=2/1 4=4/1)","max":4.0,"min":0.0,"name":"cut_division","step":1.0,"type":"float"},{"default":0.0,"label":"Pattern (0=Alt 1=Tri 2=4on4 3=Off)","max":3.0,"min":0.0,"name":"pattern","step":1.0,"type":"float"},{"default":1.0,"label":"Intensity","max":2.0,"min":0.0,"name":"intensity","step":0.05,"type":"float"},{"default":0.0,"label":"Color Invert","max":1.0,"min":0.0,"name":"color_invert","step":1.0,"type":"float"}]},"beat_flash":{"name":"Beat Flash","params":[{"default":3.0,"id":"flash_decay","max":10.0,"min":0.5,"name":"Decay","step":0.5,"type":"float"},{"default":1.0,"id":"flash_color_r","max":1.0,"min":0.0,"name":"Flash Red","step":0.05,"type":"float"},{"default":1.0,"id":"flash_color_g","max":1.0,"min":0.0,"name":"Flash Green","step":0.05,"type":"float"},{"default":1.0,"id":"flash_color_b","max":1.0,"min":0.0,"name":"Flash Blue","step":0.05,"type":"float"},{"default":0.8,"id":"flash_intensity","max":2.0,"min":0.0,"name":"Intensity","step":0.05,"type":"float"},{"default":0.0,"id":"invert_on_beat","max":1.0,"min":0.0,"name":"Invert on Beat","step":1.0,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"beat_rings":{"name":"Beat Rings","params":[{"default":0.02,"label":"Ring Width","max":0.1,"min":0.005,"name":"ring_width","step":0.005,"type":"float"},{"default":4.0,"label":"Ring Count","max":8.0,"min":1.0,"name":"ring_count","step":1.0,"type":"float"},{"default":2.0,"label":"Expand Speed","max":5.0,"min":0.5,"name":"expand_speed","step":0.1,"type":"float"},{"default":0.0,"label":"Color (0=Single 1=Rainbow 2=Band)","max":2.0,"min":0.0,"name":"color_mode","step":1.0,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"flash_color_r","step":0.01,"type":"float"},{"default":1.0,"label":"Color G","max":1.0,"min":0.0,"name":"flash_color_g","step":0.01,"type":"float"},{"default":1.0,"label":"Color B","max":1.0,"min":0.0,"name":"flash_color_b","step":0.01,"type":"float"},{"default":0.5,"label":"Glow","max":2.0,"min":0.0,"name":"glow_amount","step":0.1,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"bloom_pro":{"name":"Bloom Pro","params":[{"default":0.55,"label":"Threshold","max":1.0,"min":0.0,"name":"threshold","step":0.01,"type":"float"},{"default":1.4,"label":"Intensity","max":4.0,"min":0.0,"name":"intensity","step":0.05,"type":"float"},{"default":1.5,"label":"Radius","max":5.0,"min":0.5,"name":"radius","step":0.05,"type":"float"},{"default":1.0,"label":"Mix","max":1.0,"min":0.0,"name":"mix_amount","step":0.01,"type":"float"},{"default":1.0,"label":"Source Gain","max":2.0,"min":0.0,"name":"source_gain","step":0.05,"type":"float"},{"default":1.0,"label":"Soft Clip","max":1.0,"min":0.0,"name":"soft_clip","step":0.01,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0.0,"label":"Palette Tint","max":1.0,"min":0.0,"name":"palette_tint","step":0.01,"type":"float"},{"default":1.0,"label":"Quality","max":1.0,"min":0.0,"name":"quality","options":["Fast (17 taps)","Full (49 taps)"],"step":1.0,"type":"float"}]},"brutalist_scan_glitch":{"controls":[{"advanced":false,"audio_target":"energy","basic":true,"default":0.72,"group":"Main","label":"Mix","max":1,"min":0,"param":"mix","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"onset","basic":true,"default":0.52,"group":"Glitch","label":"Horizontal Tear","max":1,"min":0,"param":"horizontal_tear","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"treble","basic":true,"default":0.58,"group":"Glitch","label":"Vertical Scan Columns","max":1,"min":0,"param":"vertical_scan_columns","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"low_mid","basic":true,"default":0.22,"group":"Glitch","label":"Frame Smear","max":1,"min":0,"param":"frame_smear","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.34,"group":"Color","label":"Black Crush","max":1,"min":0,"param":"black_crush","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.22,"group":"Color","label":"White Clip","max":1,"min":0,"param":"white_clip","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"rms","basic":true,"default":0.42,"group":"Texture/Input","label":"Noise Smoke","max":1,"min":0,"param":"noise_smoke","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"beat","basic":true,"default":0.8,"group":"AudioLink","label":"Beat Hit","max":2,"min":0,"param":"beat_hit","save":true,"step":0.05,"type":"float"},{"advanced":false,"audio_target":"snare","basic":true,"default":0.65,"group":"AudioLink","label":"Snare Hit","max":2,"min":0,"param":"snare_hit","save":true,"step":0.05,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Main","label":"Text-Safe Mode","max":1,"min":0,"param":"text_safe_mode","save":true,"step":1,"type":"bool"},{"advanced":true,"audio_target":null,"basic":false,"default":0.35,"group":"Glitch","label":"Scanline Density","max":1,"min":0,"param":"scanline_density","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Color","label":"Invert","max":1,"min":0,"param":"invert","save":true,"step":1,"type":"bool"},{"advanced":true,"audio_target":null,"basic":false,"default":1,"group":"Texture/Input","label":"Fallback Alpha","max":1,"min":0,"param":"fallback_alpha","save":true,"step":0.01,"type":"float"}],"name":"Brutalist Scan Glitch","params":[{"default":0.72,"id":"mix","max":1,"min":0,"name":"Mix","step":0.01,"type":"float"},{"default":0.52,"id":"horizontal_tear","max":1,"min":0,"name":"Horizontal Tear","step":0.01,"type":"float"},{"default":0.58,"id":"vertical_scan_columns","max":1,"min":0,"name":"Vertical Scan Columns","step":0.01,"type":"float"},{"default":0.22,"id":"frame_smear","max":1,"min":0,"name":"Frame Smear","step":0.01,"type":"float"},{"default":0.34,"id":"black_crush","max":1,"min":0,"name":"Black Crush","step":0.01,"type":"float"},{"default":0.22,"id":"white_clip","max":1,"min":0,"name":"White Clip","step":0.01,"type":"float"},{"default":0.42,"id":"noise_smoke","max":1,"min":0,"name":"Noise Smoke","step":0.01,"type":"float"},{"default":0.8,"id":"beat_hit","max":2,"min":0,"name":"Beat Hit","step":0.05,"type":"float"},{"default":0.65,"id":"snare_hit","max":2,"min":0,"name":"Snare Hit","step":0.05,"type":"float"},{"default":0,"id":"text_safe_mode","max":1,"min":0,"name":"Text-Safe Mode","step":1,"type":"float"},{"default":0.35,"id":"scanline_density","max":1,"min":0,"name":"Scanline Density","step":0.01,"type":"float"},{"default":0,"id":"invert","max":1,"min":0,"name":"Invert","step":1,"type":"float"},{"default":1,"id":"fallback_alpha","max":1,"min":0,"name":"Fallback Alpha","step":0.01,"type":"float"}]},"color_grade":{"name":"Color Grade","params":[{"default":0.0,"label":"Brightness","max":1.0,"min":-1.0,"name":"pp_brightness","step":0.01,"type":"float"},{"default":1.0,"label":"Contrast","max":2.0,"min":0.5,"name":"pp_contrast","step":0.05,"type":"float"},{"default":1.0,"label":"Saturation","max":3.0,"min":0.0,"name":"pp_saturation","step":0.05,"type":"float"},{"default":0.0,"label":"Hue Shift","max":1.0,"min":0.0,"name":"pp_hue_shift","step":0.01,"type":"float"},{"default":0.3,"label":"Vignette","max":1.0,"min":0.0,"name":"pp_vignette","step":0.05,"type":"float"},{"default":1.0,"label":"Gamma","max":2.0,"min":0.5,"name":"pp_gamma","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Palette Tint","max":1,"min":0,"name":"palette_tint","step":0.05,"type":"float"},{"default":1,"label":"Gain","max":2,"min":0.5,"name":"pp_gain","step":0.01,"type":"float"},{"default":0,"label":"Lift","max":0.3,"min":-0.3,"name":"pp_lift","step":0.01,"type":"float"}]},"concrete_pulse":{"name":"Concrete Pulse","params":[{"default":5.0,"label":"Crack Density","max":12.0,"min":1.0,"name":"crack_density","step":1.0,"type":"float"},{"default":1.0,"label":"Pulse Strength","max":2.0,"min":0.0,"name":"pulse_strength","step":0.05,"type":"float"},{"default":0.6,"label":"Grain","max":1.0,"min":0.0,"name":"concrete_grain","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":1.0,"label":"Beat Sync (0=Cont 1=1/4 2=1/8 3=1/16)","max":3.0,"min":0.0,"name":"beat_sync","step":1.0,"type":"float"},{"default":0,"label":"Hide Background","max":1,"min":0,"name":"bg_disable","step":1,"type":"float"}]},"crt_pro":{"name":"CRT Pro","params":[{"default":0.45,"label":"Scanlines","max":1.0,"min":0.0,"name":"scanline_intensity","step":0.01,"type":"float"},{"default":0.04,"label":"Curvature","max":0.2,"min":0.0,"name":"curvature","step":0.005,"type":"float"},{"default":0.8,"label":"Halation","max":2.0,"min":0.0,"name":"halation","step":0.05,"type":"float"},{"default":0.6,"label":"Phosphor Mask","max":1.0,"min":0.0,"name":"phosphor_strength","step":0.05,"type":"float"},{"default":0.5,"label":"Warmth","max":1.0,"min":0.0,"name":"warmth","step":0.05,"type":"float"},{"default":0.3,"label":"Interlace","max":1.0,"min":0.0,"name":"interlace","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"}]},"crt_scanlines":{"name":"CRT Scanlines","params":[{"default":0.3,"id":"scanline_intensity","max":0.8,"min":0.0,"name":"Scanline Intensity","step":0.05,"type":"float"},{"default":0.03,"id":"curvature","max":0.1,"min":0.0,"name":"Curvature","step":0.005,"type":"float"},{"default":0.5,"id":"vignette_amount","max":2.0,"min":0.0,"name":"Vignette","step":0.1,"type":"float"},{"default":0.05,"id":"flicker","max":0.3,"min":0.0,"name":"Flicker","step":0.01,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"crt_slit_field":{"controls":[{"advanced":false,"audio_target":"treble","basic":true,"default":82,"group":"Transform","label":"Line Density","max":220,"min":6,"param":"line_density","save":true,"step":1,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.14,"group":"Transform","label":"Line Width","max":0.55,"min":0.02,"param":"line_width","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.08,"group":"Transform","label":"Rotation","max":3.14,"min":-3.14,"param":"rotation","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"mid","basic":true,"default":0.72,"group":"Transform","label":"Rotation Speed","max":4,"min":-4,"param":"rotation_speed","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"low_mid","basic":true,"default":1.0,"group":"Transform","label":"Drift Speed","max":4,"min":-4,"param":"drift_speed","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"kick","basic":true,"default":0.46,"group":"Glitch","label":"Horizontal Tear","max":1,"min":0,"param":"tear_amount","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"onset","basic":true,"default":0.38,"group":"Glitch","label":"Glitch Breakup","max":1,"min":0,"param":"glitch_amount","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"energy","basic":true,"default":0.92,"group":"Color","label":"Brightness","max":3,"min":0,"param":"brightness","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":2.25,"group":"Color","label":"Contrast","max":5,"min":0.2,"param":"contrast","save":true,"step":0.05,"type":"float"},{"advanced":true,"audio_target":"kick","basic":false,"default":0.52,"group":"Color","label":"Bloom","max":2,"min":0,"param":"bloom_amount","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"onset","basic":false,"default":0.5,"group":"Glitch","label":"Signal Flicker","max":1.5,"min":0,"param":"flicker","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"rms","basic":false,"default":0.34,"group":"Texture/Input","label":"Smoke Haze","max":1,"min":0,"param":"smoke","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Color","label":"Invert","max":1,"min":0,"options":["Off","On"],"param":"invert","save":true,"step":1,"type":"bool"},{"advanced":false,"audio_target":"energy","basic":true,"default":1.0,"group":"AudioLink","label":"Audio React","max":3,"min":0,"param":"audio_react","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":41,"group":"Performance","label":"Noise Seed","max":999,"min":0,"param":"noise_seed","save":true,"step":1,"type":"float"}],"name":"CRT Slit Field","params":[{"default":82,"id":"line_density","max":220,"min":6,"name":"Line Density","step":1,"type":"float"},{"default":0.14,"id":"line_width","max":0.55,"min":0.02,"name":"Line Width","step":0.01,"type":"float"},{"default":0.08,"id":"rotation","max":3.14,"min":-3.14,"name":"Rotation","step":0.01,"type":"float"},{"default":0.72,"id":"rotation_speed","max":4,"min":-4,"name":"Rotation Speed","step":0.01,"type":"float"},{"default":1.0,"id":"drift_speed","max":4,"min":-4,"name":"Drift Speed","step":0.01,"type":"float"},{"default":0.46,"id":"tear_amount","max":1,"min":0,"name":"Horizontal Tear","step":0.01,"type":"float"},{"default":0.38,"id":"glitch_amount","max":1,"min":0,"name":"Glitch Breakup","step":0.01,"type":"float"},{"default":0.92,"id":"brightness","max":3,"min":0,"name":"Brightness","step":0.01,"type":"float"},{"default":2.25,"id":"contrast","max":5,"min":0.2,"name":"Contrast","step":0.05,"type":"float"},{"default":0.52,"id":"bloom_amount","max":2,"min":0,"name":"Bloom","step":0.01,"type":"float"},{"default":0.5,"id":"flicker","max":1.5,"min":0,"name":"Signal Flicker","step":0.01,"type":"float"},{"default":0.34,"id":"smoke","max":1,"min":0,"name":"Smoke Haze","step":0.01,"type":"float"},{"default":0,"id":"invert","max":1,"min":0,"name":"Invert","step":1,"type":"float"},{"default":1.0,"id":"audio_react","max":3,"min":0,"name":"Audio React","step":0.01,"type":"float"},{"default":41,"id":"noise_seed","max":999,"min":0,"name":"Noise Seed","step":1,"type":"float"}]},"cyber_grid":{"name":"Cyber Grid","params":[{"default":1.4,"label":"Scroll Speed","max":5.0,"min":0.0,"name":"scroll_speed","step":0.05,"type":"float"},{"default":18.0,"label":"Grid Density","max":40.0,"min":6.0,"name":"grid_density","step":1.0,"type":"float"},{"default":0.45,"label":"Horizon Y","max":0.7,"min":0.3,"name":"horizon_y","step":0.01,"type":"float"},{"default":1.0,"label":"Horizon Glow","max":2.0,"min":0.0,"name":"horizon_glow","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":1.0,"label":"Beat Sync","max":2.0,"min":0.0,"name":"beat_sync","step":1.0,"type":"float"},{"default":0,"label":"Hide Stars/Glow","max":1,"min":0,"name":"bg_disable","options":["Show","Hide"],"type":"int"},{"default":1,"label":"Wall Mode","max":2,"min":0,"name":"wall_mode","options":["Tube Grid","Industrial Slices","Laser Cage"],"type":"int"},{"default":18.0,"label":"Panel Slices","max":48.0,"min":2.0,"name":"panel_slices","step":1.0,"type":"float"},{"default":0.35,"label":"Impact Flash","max":1.0,"min":0.0,"name":"impact_flash","step":0.05,"type":"float"}]},"datamosh":{"name":"Datamosh","params":[{"default":16.0,"id":"block_size","max":64.0,"min":4.0,"name":"Block Size","step":4.0,"type":"float"},{"default":0.5,"id":"intensity","max":1.0,"min":0.0,"name":"Intensity","step":0.05,"type":"float"},{"default":0.05,"id":"displacement","max":0.2,"min":0.0,"name":"Displacement","step":0.005,"type":"float"},{"default":0.3,"id":"noise_amount","max":1.0,"min":0.0,"name":"Noise","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Beat Sync","max":2,"min":0,"name":"beat_sync","step":1,"type":"float"}]},"demoscene_plasma":{"name":"Demoscene Plasma","params":[{"default":1.0,"label":"Speed","max":3.0,"min":0.0,"name":"plasma_speed","step":0.05,"type":"float"},{"default":5.0,"label":"Layers","max":8.0,"min":2.0,"name":"layer_count","step":1.0,"type":"float"},{"default":0.4,"label":"XOR Pattern","max":1.0,"min":0.0,"name":"xor_pattern","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"}]},"displacement":{"name":"Displacement","params":[{"default":0.05,"id":"disp_amount","max":0.2,"min":0.0,"name":"Amount","step":0.005,"type":"float"},{"default":3.0,"id":"disp_scale","max":10.0,"min":0.5,"name":"Scale","step":0.5,"type":"float"},{"default":0.5,"id":"disp_speed","max":3.0,"min":0.0,"name":"Speed","step":0.1,"type":"float"},{"default":3.0,"id":"disp_detail","max":6.0,"min":1.0,"name":"Detail","step":1.0,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"dna_helix":{"name":"DNA Helix","params":[{"default":1.0,"id":"helix_speed","max":4.0,"min":0.1,"name":"Rotation Speed","step":0.1,"type":"float"},{"default":0.6,"id":"helix_radius","max":2.0,"min":0.1,"name":"Helix Radius","step":0.05,"type":"float"},{"default":0.08,"id":"strand_thickness","max":0.3,"min":0.02,"name":"Strand Thickness","step":0.01,"type":"float"},{"default":1.5,"id":"fly_speed","max":5.0,"min":0.1,"name":"Fly Speed","step":0.1,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"feedback":{"name":"Feedback Loop","params":[{"default":0.05,"label":"Decay Rate","max":0.5,"min":0.01,"name":"fb_decay","step":0.01,"type":"float"},{"default":0.99,"label":"Zoom","max":1.05,"min":0.95,"name":"fb_zoom","step":0.001,"type":"float"},{"default":0.01,"label":"Rotation","max":0.1,"min":-0.1,"name":"fb_rotation","step":0.005,"type":"float"},{"default":0.01,"label":"Hue Shift","max":0.1,"min":0.0,"name":"fb_hue_shift","step":0.005,"type":"float"},{"default":0.85,"label":"Feedback Mix","max":1.0,"min":0.0,"name":"fb_mix","step":0.01,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Beat Sync","max":2,"min":0,"name":"beat_sync","step":1,"type":"float"}]},"fire_emitter":{"name":"Fire Emitter","params":[{"default":1.5,"id":"flame_height","max":4.0,"min":0.5,"name":"Flame Height","step":0.1,"type":"float"},{"default":3.0,"id":"flame_detail","max":8.0,"min":1.0,"name":"Detail","step":0.5,"type":"float"},{"default":1.2,"id":"heat_intensity","max":3.0,"min":0.5,"name":"Heat Intensity","step":0.1,"type":"float"},{"default":0.3,"id":"wind_strength","max":2.0,"min":0.0,"name":"Wind","step":0.1,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"flash_kick":{"name":"Kick Flash","params":[{"default":1.0,"label":"Intensity","max":2.0,"min":0.0,"name":"intensity","step":0.01,"type":"float"},{"default":2.0,"label":"Decay Speed","max":8.0,"min":1.0,"name":"decay_speed","step":0.1,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"flash_color_r","step":0.01,"type":"float"},{"default":1.0,"label":"Color G","max":1.0,"min":0.0,"name":"flash_color_g","step":0.01,"type":"float"},{"default":1.0,"label":"Color B","max":1.0,"min":0.0,"name":"flash_color_b","step":0.01,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"flash_radial":{"name":"Radial Flash","params":[{"default":1.0,"label":"Intensity","max":2.0,"min":0.0,"name":"intensity","step":0.01,"type":"float"},{"default":1.5,"label":"Wave Speed","max":4.0,"min":0.5,"name":"wave_speed","step":0.1,"type":"float"},{"default":0.15,"label":"Wave Width","max":0.5,"min":0.02,"name":"wave_width","step":0.01,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"flash_color_r","step":0.01,"type":"float"},{"default":1.0,"label":"Color G","max":1.0,"min":0.0,"name":"flash_color_g","step":0.01,"type":"float"},{"default":1.0,"label":"Color B","max":1.0,"min":0.0,"name":"flash_color_b","step":0.01,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"flash_shake":{"name":"Flash Shake","params":[{"default":0.8,"label":"Flash Intensity","max":2.0,"min":0.0,"name":"intensity","step":0.01,"type":"float"},{"default":1.0,"label":"Shake Amount","max":3.0,"min":0.0,"name":"shake_amount","step":0.1,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"flash_color_r","step":0.01,"type":"float"},{"default":1.0,"label":"Color G","max":1.0,"min":0.0,"name":"flash_color_g","step":0.01,"type":"float"},{"default":1.0,"label":"Color B","max":1.0,"min":0.0,"name":"flash_color_b","step":0.01,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"flash_snare":{"name":"Snare Flash","params":[{"default":1.0,"label":"Intensity","max":2.0,"min":0.0,"name":"intensity","step":0.01,"type":"float"},{"default":0.34,"label":"Trigger Threshold","max":0.95,"min":0.0,"name":"trigger_threshold","step":0.01,"type":"float"},{"default":3.0,"label":"Sharpness","max":8.0,"min":1.0,"name":"sharpness","step":0.1,"type":"float"},{"default":1.65,"label":"Decay Speed","max":5.0,"min":0.25,"name":"decay_speed","step":0.05,"type":"float"},{"default":0.45,"label":"Ring Amount","max":1.0,"min":0.0,"name":"ring_amount","step":0.05,"type":"float"},{"default":0.25,"label":"Beam Amount","max":1.0,"min":0.0,"name":"beam_amount","step":0.05,"type":"float"},{"default":0.0,"label":"Invert Flash","max":1.0,"min":0.0,"name":"invert_flash","options":["Off","On"],"step":1.0,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"flash_color_r","step":0.01,"type":"float"},{"default":1.0,"label":"Color G","max":1.0,"min":0.0,"name":"flash_color_g","step":0.01,"type":"float"},{"default":1.0,"label":"Color B","max":1.0,"min":0.0,"name":"flash_color_b","step":0.01,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"}]},"galaxy_spiral":{"name":"Galaxy Spiral","params":[{"default":3.0,"id":"arm_count","max":6.0,"min":1.0,"name":"Spiral Arms","step":1.0,"type":"float"},{"default":2.5,"id":"arm_tightness","max":5.0,"min":0.5,"name":"Tightness","step":0.1,"type":"float"},{"default":0.3,"id":"rotation_speed","max":2.0,"min":0.0,"name":"Rotation Speed","step":0.05,"type":"float"},{"default":1.5,"id":"star_density","max":5.0,"min":0.5,"name":"Star Density","step":0.1,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"galaxy_tunnel":{"name":"Galaxy Tunnel","params":[{"default":1.5,"id":"fly_speed","max":5.0,"min":0.1,"name":"Fly Speed","step":0.1,"type":"float"},{"default":1.0,"id":"star_density","max":3.0,"min":0.1,"name":"Star Density","step":0.1,"type":"float"},{"default":0.8,"id":"nebula_density","max":3.0,"min":0.0,"name":"Nebula Density","step":0.1,"type":"float"},{"default":0.2,"id":"color_speed","max":1.0,"min":0.0,"name":"Color Speed","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"glitch_basic":{"name":"Glitch Basic","params":[{"default":0.25,"id":"glitch_amount","max":1.0,"min":0.0,"name":"Glitch Amount","step":0.01,"type":"float"},{"default":0.35,"id":"tear_size","max":1.0,"min":0.05,"name":"Tear Size","step":0.01,"type":"float"},{"default":0.45,"id":"block_amount","max":1.0,"min":0.0,"name":"Blocks","step":0.01,"type":"float"},{"default":0.55,"id":"rgb_amount","max":1.0,"min":0.0,"name":"RGB Split","step":0.01,"type":"float"},{"default":0.25,"id":"noise_amount","max":1.0,"min":0.0,"name":"Noise","step":0.01,"type":"float"},{"default":1.0,"id":"mix_amount","max":1.0,"min":0.0,"name":"Mix","step":0.01,"type":"float"}]},"hardtechno_strobe":{"name":"Hardtechno Strobe Reactor","params":[{"default":4.0,"label":"Source Band","max":5.0,"min":0.0,"name":"source_band","step":1.0,"type":"float"},{"default":0.55,"label":"Trigger Threshold","max":1.0,"min":0.0,"name":"threshold","step":0.01,"type":"float"},{"default":1.25,"label":"Sensitivity","max":5.0,"min":0.1,"name":"sensitivity","step":0.01,"type":"float"},{"default":1.25,"label":"Brightness","max":3.0,"min":0.0,"name":"brightness","step":0.01,"type":"float"},{"default":18.0,"label":"Flash Rate","max":40.0,"min":0.25,"name":"flash_rate","step":0.05,"type":"float"},{"default":0.16,"label":"Pulse Width","max":0.95,"min":0.02,"name":"pulse_width","step":0.01,"type":"float"},{"default":1.0,"label":"Mode","max":3.0,"min":0.0,"name":"mode","step":1.0,"type":"float"},{"default":0.35,"label":"Color Burst","max":1.0,"min":0.0,"name":"color_burst","step":0.01,"type":"float"},{"default":0.28,"label":"Burst Chance","max":1.0,"min":0.0,"name":"color_burst_chance","step":0.01,"type":"float"},{"default":0.0,"label":"Invert Amount","max":1.0,"min":0.0,"name":"invert_amount","step":0.01,"type":"float"},{"default":0.0,"label":"Logo on Peak","max":1.0,"min":0.0,"name":"text_logo_peak","step":0.01,"type":"float"},{"default":12.0,"label":"Grid Slices","max":80.0,"min":1.0,"name":"grid_slices","step":1.0,"type":"float"},{"default":0.35,"label":"Shake","max":1.0,"min":0.0,"name":"shake_amount","step":0.01,"type":"float"},{"default":0.0,"label":"Source Mix","max":1.0,"min":0.0,"name":"source_mix","step":0.01,"type":"float"},{"default":1.0,"label":"Safety Limit","max":1.0,"min":0.0,"name":"safety_enable","step":1.0,"type":"float"},{"default":0.18,"label":"Black Ratio","max":0.9,"min":0.0,"name":"black_ratio","step":0.01,"type":"float"}]},"hex_cell_reactor_3d":{"name":"Hex Cell Reactor","params":[{"default":14.0,"id":"cell_scale","max":40.0,"min":3.0,"name":"Cell Scale","step":1.0,"type":"float"},{"default":1.2,"id":"pulse_speed","max":5.0,"min":0.05,"name":"Pulse Speed","step":0.05,"type":"float"},{"default":3.0,"id":"wave_density","max":10.0,"min":0.5,"name":"Wave Density","step":0.1,"type":"float"},{"default":0.55,"id":"edge_glow","max":2.0,"min":0.0,"name":"Edge Glow","step":0.05,"type":"float"},{"default":0.35,"id":"depth_zoom","max":1.0,"min":0.0,"name":"Depth Zoom","step":0.01,"type":"float"},{"default":0.15,"id":"cell_sparsity","max":0.8,"min":0.0,"name":"Dark Cells","step":0.01,"type":"float"},{"default":1.0,"id":"intensity","max":2.0,"min":0.0,"name":"Intensity","step":0.01,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"hex_tunnel":{"name":"Hex Tunnel","params":[{"default":8.0,"id":"hex_scale","max":20.0,"min":2.0,"name":"Hex Scale","step":0.5,"type":"float"},{"default":1.0,"id":"tunnel_speed","max":5.0,"min":0.1,"name":"Speed","step":0.1,"type":"float"},{"default":0.08,"id":"glow_width","max":0.3,"min":0.01,"name":"Glow Width","step":0.01,"type":"float"},{"default":0.3,"id":"color_cycle","max":2.0,"min":0.0,"name":"Color Cycle","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Beat Sync","max":2,"min":0,"name":"beat_sync","step":1,"type":"float"}]},"holographic_foil":{"name":"Holographic Foil","params":[{"default":0.75,"label":"Foil Intensity","max":1.0,"min":0.0,"name":"foil_intensity","step":0.05,"type":"float"},{"default":0.6,"label":"Shift Speed","max":3.0,"min":0.0,"name":"shift_speed","step":0.05,"type":"float"},{"default":0.55,"label":"Metallic","max":1.0,"min":0.0,"name":"metallic","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Hide Base (standalone)","max":1,"min":0,"name":"bg_disable","options":["Show","Hide"],"type":"int"},{"default":0.3,"label":"Prism Gate","max":1.0,"min":0.0,"name":"prism_gate","step":0.05,"type":"float"},{"default":0.35,"label":"Beam Amount","max":1.0,"min":0.0,"name":"beam_amount","step":0.05,"type":"float"},{"default":0.35,"label":"Mono Bias","max":1.0,"min":0.0,"name":"mono_bias","step":0.05,"type":"float"}]},"ifs_fractal":{"name":"IFS Fractal","params":[{"default":8.0,"id":"ifs_iterations","max":16.0,"min":3.0,"name":"Iterations","step":1.0,"type":"float"},{"default":1.5,"id":"ifs_scale","max":3.0,"min":1.01,"name":"Scale","step":0.05,"type":"float"},{"default":0.5,"id":"ifs_rotation","max":3.14,"min":0.0,"name":"Rotation","step":0.05,"type":"float"},{"default":1.0,"id":"ifs_fold","max":3.0,"min":0.0,"name":"Fold Amount","step":0.1,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"industrial_strobe_tunnel":{"name":"Industrial Strobe Tunnel","params":[{"default":1.5,"label":"Tunnel Speed","max":5.0,"min":0.1,"name":"tunnel_speed","step":0.1,"type":"float"},{"default":16.0,"label":"Ring Count","max":32.0,"min":4.0,"name":"ring_count","step":1.0,"type":"float"},{"default":1.0,"label":"Strobe Amount","max":2.0,"min":0.0,"name":"strobe_amount","step":0.05,"type":"float"},{"default":1.0,"label":"Beat Sync (0=Cont 1=1/4 2=1/8 3=1/16)","max":3.0,"min":0.0,"name":"beat_sync","step":1.0,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0.2,"label":"Distortion","max":1.0,"min":0.0,"name":"distortion","step":0.01,"type":"float"},{"default":0.4,"label":"Color Amount","max":1,"min":0,"name":"color_amount","step":0.05,"type":"float"},{"default":1,"label":"Kick Punch","max":2,"min":0,"name":"kick_punch","step":0.05,"type":"float"}]},"iridescent_mesh":{"name":"Iridescent Mesh","params":[{"default":1.5,"label":"Surface Scale","max":5.0,"min":0.5,"name":"surface_scale","step":0.05,"type":"float"},{"default":0.6,"label":"Ripple Speed","max":3.0,"min":0.0,"name":"ripple_speed","step":0.05,"type":"float"},{"default":1.0,"label":"Fresnel","max":2.0,"min":0.0,"name":"fresnel_strength","step":0.05,"type":"float"},{"default":0.7,"label":"Metallic","max":1.0,"min":0.0,"name":"metallic","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Hide Background","max":1,"min":0,"name":"bg_disable","options":["Show","Hide"],"type":"int"}]},"julia_set":{"name":"Julia Set","params":[{"default":1.5,"id":"julia_zoom","max":5.0,"min":0.1,"name":"Zoom","step":0.1,"type":"float"},{"default":128.0,"id":"max_iterations","max":256.0,"min":32.0,"name":"Iterations","step":8.0,"type":"float"},{"default":0.7885,"id":"orbit_radius","max":1.5,"min":0.0,"name":"Orbit Radius","step":0.01,"type":"float"},{"default":0.3,"id":"orbit_speed","max":2.0,"min":0.0,"name":"Orbit Speed","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"kaleidoscope":{"name":"Kaleidoscope","params":[{"default":6.0,"label":"Segments","max":16.0,"min":3.0,"name":"segments","step":1.0,"type":"float"},{"default":2.0,"label":"Zoom","max":5.0,"min":0.5,"name":"zoom","step":0.1,"type":"float"},{"default":0.5,"label":"Rotation Speed","max":2.0,"min":0.0,"name":"rotate_speed","step":0.05,"type":"float"},{"default":3.0,"label":"Complexity","max":5.0,"min":1.0,"name":"complexity","step":0.1,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Beat Sync","max":2,"min":0,"name":"beat_sync","step":1,"type":"float"}]},"laser_fan_rig_3d":{"name":"Laser Fan Rig","params":[{"default":9.0,"id":"beam_count","max":16.0,"min":1.0,"name":"Beam Count","step":1.0,"type":"float"},{"default":0.8,"id":"scan_speed","max":4.0,"min":0.0,"name":"Scan Speed","step":0.05,"type":"float"},{"default":2.2,"id":"fan_width","max":3.1,"min":0.2,"name":"Fan Width","step":0.05,"type":"float"},{"default":0.55,"id":"beam_sharpness","max":1.0,"min":0.05,"name":"Beam Sharpness","step":0.01,"type":"float"},{"default":0.7,"id":"fog_glow","max":2.0,"min":0.0,"name":"Fog Glow","step":0.05,"type":"float"},{"default":0.35,"id":"flicker_amount","max":1.0,"min":0.0,"name":"Scanner Dropout","step":0.01,"type":"float"},{"default":0.6,"id":"snap_on_beat","max":1.0,"min":0.0,"name":"Snap On Beat","step":0.01,"type":"float"},{"default":0.5,"id":"origin_x","max":1.0,"min":0.0,"name":"Rig Position X","step":0.01,"type":"float"},{"default":-0.25,"id":"origin_y","max":1.5,"min":-0.5,"name":"Rig Position Y","step":0.01,"type":"float"},{"default":1.0,"id":"intensity","max":2.0,"min":0.0,"name":"Intensity","step":0.01,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"laser_scan":{"name":"Laser Scan","params":[{"default":5.0,"label":"Line Count","max":16.0,"min":1.0,"name":"line_count","step":1.0,"type":"float"},{"default":0.003,"label":"Line Width","max":0.02,"min":0.0005,"name":"line_width","step":0.0005,"type":"float"},{"default":1.0,"label":"Scan Speed","max":5.0,"min":0.1,"name":"scan_speed","step":0.05,"type":"float"},{"default":1.0,"label":"Laser R","max":1.0,"min":0.0,"name":"laser_color_r","step":0.01,"type":"float"},{"default":0.1,"label":"Laser G","max":1.0,"min":0.0,"name":"laser_color_g","step":0.01,"type":"float"},{"default":0.4,"label":"Laser B","max":1.0,"min":0.0,"name":"laser_color_b","step":0.01,"type":"float"},{"default":0.0,"label":"Mode (0=H 1=V 2=Fan 3=Grid 4=Burst 5=Curve)","max":5.0,"min":0.0,"name":"scan_mode","step":1.0,"type":"float"},{"default":0.0,"label":"Color (0=Single 1=PerLine 2=Rainbow 3=BeatReact)","max":3.0,"min":0.0,"name":"color_mode","step":1.0,"type":"float"},{"default":1.0,"label":"Glow Size","max":2.0,"min":0.0,"name":"glow_size","step":0.05,"type":"float"},{"default":0.3,"label":"Haze","max":1.0,"min":0.0,"name":"haze_amount","step":0.01,"type":"float"},{"default":1.0,"label":"Audio Reactivity","max":2.0,"min":0.0,"name":"audio_reactivity","step":0.05,"type":"float"},{"default":1.0,"label":"Beat Burst","max":2.0,"min":0.0,"name":"beat_burst","step":0.05,"type":"float"}]},"lava_lamp":{"name":"Lava Lamp","params":[{"default":3.0,"id":"blob_scale","max":8.0,"min":1.0,"name":"Blob Scale","step":0.5,"type":"float"},{"default":0.5,"id":"flow_speed","max":2.0,"min":0.0,"name":"Flow Speed","step":0.05,"type":"float"},{"default":0.7,"id":"warmth","max":1.0,"min":0.0,"name":"Warmth","step":0.05,"type":"float"},{"default":1.0,"id":"glow_amount","max":3.0,"min":0.0,"name":"Glow","step":0.1,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"liquid_metal":{"name":"Liquid Metal","params":[{"default":5.0,"id":"cell_scale","max":15.0,"min":1.0,"name":"Cell Scale","step":0.5,"type":"float"},{"default":1.0,"id":"distortion","max":3.0,"min":0.0,"name":"Distortion","step":0.1,"type":"float"},{"default":0.8,"id":"reflectivity","max":1.0,"min":0.0,"name":"Reflectivity","step":0.05,"type":"float"},{"default":0.5,"id":"flow_speed","max":2.0,"min":0.0,"name":"Flow Speed","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"liquid_sim":{"name":"Liquid Sim","params":[{"default":1.4,"label":"Viscosity","max":3.0,"min":0.5,"name":"viscosity","step":0.05,"type":"float"},{"default":0.6,"label":"Surface Height","max":1.0,"min":0.2,"name":"surface_height","step":0.05,"type":"float"},{"default":1.0,"label":"Caustics","max":2.0,"min":0.0,"name":"caustic_strength","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0.0,"label":"Beat Sync","max":2.0,"min":0.0,"name":"beat_sync","step":1.0,"type":"float"},{"default":0,"label":"Hide Background","max":1,"min":0,"name":"bg_disable","step":1,"type":"float"}]},"logo_extrude_3d":{"controls":[{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Texture/Input","label":"Logo Slot","max":2,"min":0,"options":["Logo 1","Logo 2","Logo 3"],"param":"logo_slot","save":true,"step":1,"type":"select"},{"advanced":false,"audio_target":null,"basic":true,"default":0.38,"group":"Transform","label":"Size","max":1.4,"min":0.05,"param":"size","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"bass","basic":true,"default":0.62,"group":"Main","label":"Depth","max":2,"min":0,"param":"depth","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":-18,"group":"Transform","label":"Rotation X","max":75,"min":-75,"param":"rotation_x","save":true,"step":1,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":28,"group":"Transform","label":"Rotation Y","max":90,"min":-90,"param":"rotation_y","save":true,"step":1,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Transform","label":"Rotation Z","max":180,"min":-180,"param":"rotation_z","save":true,"step":1,"type":"float"},{"advanced":false,"audio_target":"beat","basic":true,"default":1,"group":"AudioLink","label":"Beat Bounce","max":1,"min":0,"param":"beat_bounce","save":true,"step":1,"type":"bool"},{"advanced":false,"audio_target":"energy","basic":true,"default":0.8,"group":"AudioLink","label":"Audio React","max":2,"min":0,"param":"audio_react","save":true,"step":0.05,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":1,"group":"Color","label":"Material","max":3,"min":0,"options":["Plastic","Chrome","Matte","Neon"],"param":"material","save":true,"step":1,"type":"select"},{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Transform","label":"Position X","max":1,"min":-1,"param":"position_x","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Transform","label":"Position Y","max":1,"min":-1,"param":"position_y","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.32,"group":"Main","label":"Bevel","max":1,"min":0,"param":"bevel","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"treble","basic":false,"default":0.55,"group":"Color","label":"Glow","max":3,"min":0,"param":"glow","save":true,"step":0.05,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.08,"group":"Texture/Input","label":"Alpha Threshold","max":0.9,"min":0,"param":"alpha_threshold","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.75,"group":"Color","label":"Side Light","max":2,"min":0,"param":"side_light","save":true,"step":0.05,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.35,"group":"Color","label":"Edge Darkness","max":1,"min":0,"param":"edge_darkness","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.25,"group":"Main","label":"Shadow","max":1,"min":0,"param":"shadow","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"mid","basic":false,"default":0,"group":"Transform","label":"Spin Speed","max":2,"min":-2,"param":"spin_speed","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"energy","basic":false,"default":0.2,"group":"Transform","label":"Auto Rotate","max":1,"min":0,"param":"auto_rotate","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.55,"group":"Transform","label":"Perspective","max":1,"min":0,"param":"perspective","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.7,"group":"Texture/Input","label":"Logo Fill","max":1,"min":0,"param":"fill_opacity","save":true,"step":0.01,"type":"float"}],"name":"Logo Extrude 3D","params":[{"default":0,"id":"logo_slot","max":2,"min":0,"name":"Logo Slot","step":1,"type":"float"},{"default":0.62,"id":"depth","max":2,"min":0,"name":"Depth","step":0.01,"type":"float"},{"default":0.32,"id":"bevel","max":1,"min":0,"name":"Bevel","step":0.01,"type":"float"},{"default":0.38,"id":"size","max":1.4,"min":0.05,"name":"Size","step":0.01,"type":"float"},{"default":0,"id":"position_x","max":1,"min":-1,"name":"Position X","step":0.01,"type":"float"},{"default":0,"id":"position_y","max":1,"min":-1,"name":"Position Y","step":0.01,"type":"float"},{"default":-18,"id":"rotation_x","max":75,"min":-75,"name":"Rotation X","step":1,"type":"float"},{"default":28,"id":"rotation_y","max":90,"min":-90,"name":"Rotation Y","step":1,"type":"float"},{"default":0,"id":"rotation_z","max":180,"min":-180,"name":"Rotation Z","step":1,"type":"float"},{"default":1,"id":"beat_bounce","max":1,"min":0,"name":"Beat Bounce","step":1,"type":"float"},{"default":0.8,"id":"audio_react","max":2,"min":0,"name":"Audio React","step":0.05,"type":"float"},{"default":1,"id":"material","max":3,"min":0,"name":"Material","step":1,"type":"float"},{"default":0.55,"id":"glow","max":3,"min":0,"name":"Glow","step":0.05,"type":"float"},{"default":0.08,"id":"alpha_threshold","max":0.9,"min":0,"name":"Alpha Threshold","step":0.01,"type":"float"},{"default":0.75,"id":"side_light","max":2,"min":0,"name":"Side Light","step":0.05,"type":"float"},{"default":0.35,"id":"edge_darkness","max":1,"min":0,"name":"Edge Darkness","step":0.01,"type":"float"},{"default":0.25,"id":"shadow","max":1,"min":0,"name":"Shadow","step":0.01,"type":"float"},{"default":0,"id":"spin_speed","max":2,"min":-2,"name":"Spin Speed","step":0.01,"type":"float"},{"default":0.2,"id":"auto_rotate","max":1,"min":0,"name":"Auto Rotate","step":0.01,"type":"float"},{"default":0.55,"id":"perspective","max":1,"min":0,"name":"Perspective","step":0.01,"type":"float"},{"default":0.7,"id":"fill_opacity","max":1,"min":0,"name":"Logo Fill","step":0.01,"type":"float"}]},"logo_pulse":{"name":"Logo Pulse","params":[{"default":0.25,"label":"Logo Scale","max":0.8,"min":0.05,"name":"logo_scale","step":0.01,"type":"float"},{"default":1.5,"label":"Pulse Strength","max":3.0,"min":0.0,"name":"pulse_strength","step":0.1,"type":"float"},{"default":2.0,"label":"Decay Rate","max":5.0,"min":0.5,"name":"decay_rate","step":0.1,"type":"float"},{"default":0.8,"label":"Glow","max":2.0,"min":0.0,"name":"glow_amount","step":0.1,"type":"float"},{"default":0.0,"label":"Rotation Speed","max":2.0,"min":0.0,"name":"rotation_speed","step":0.1,"type":"float"},{"default":0.0,"label":"Logo Switch Speed","max":5.0,"min":0.0,"name":"logo_switch_speed","step":0.1,"type":"float"}]},"logo_runner":{"name":"Logo Runner","params":[{"default":0.0,"label":"Direction (0=LR 1=RL 2=BL-TR 3=TR-BL 4=Rand)","max":4.0,"min":0.0,"name":"direction","step":1.0,"type":"float"},{"default":0.15,"label":"Logo Scale","max":0.5,"min":0.02,"name":"logo_scale","step":0.01,"type":"float"},{"default":1.0,"label":"Speed","max":5.0,"min":0.1,"name":"speed","step":0.1,"type":"float"},{"default":3.0,"label":"Logo Count","max":10.0,"min":1.0,"name":"count","step":1.0,"type":"float"},{"default":0.3,"label":"Trail","max":1.0,"min":0.0,"name":"trail","step":0.01,"type":"float"},{"default":0.0,"label":"Logo Switch Speed","max":5.0,"min":0.0,"name":"logo_switch_speed","step":0.1,"type":"float"}]},"mandelbrot_zoom":{"name":"Mandelbrot Zoom","params":[{"default":0.5,"id":"zoom_speed","max":2.0,"min":0.05,"name":"Zoom Speed","step":0.05,"type":"float"},{"default":128.0,"id":"max_iterations","max":256.0,"min":32.0,"name":"Iterations","step":8.0,"type":"float"},{"default":1.0,"id":"color_palette","max":3.0,"min":0.0,"name":"Palette","step":0.1,"type":"float"},{"default":-0.745,"id":"center_x","max":1.0,"min":-2.0,"name":"Target X","step":0.001,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Center Y","max":2,"min":-2,"name":"center_y","step":0.01,"type":"float"}]},"matrix_rain":{"name":"Matrix Rain","params":[{"default":44.0,"id":"column_count","max":120.0,"min":10.0,"name":"Columns","step":2.0,"type":"float"},{"default":1.8,"id":"fall_speed","max":8.0,"min":0.2,"name":"Fall Speed","step":0.1,"type":"float"},{"default":1.8,"id":"trail_length","max":5.0,"min":0.2,"name":"Trail Length","step":0.1,"type":"float"},{"default":1.0,"id":"brightness","max":3.0,"min":0.1,"name":"Brightness","step":0.1,"type":"float"},{"default":1.0,"id":"audio_drive","max":3.0,"min":0.0,"name":"Audio Drive","step":0.05,"type":"float"},{"default":0.65,"id":"density","max":1.0,"min":0.1,"name":"Density","step":0.05,"type":"float"},{"default":1.0,"id":"head_glow","max":2.0,"min":0.0,"name":"Head Glow","step":0.05,"type":"float"},{"default":0.0,"id":"color_mode","max":3.0,"min":0.0,"name":"Color Mode","step":1.0,"type":"float"}]},"metaballs":{"name":"Metaballs","params":[{"default":6.0,"id":"ball_count","max":8.0,"min":2.0,"name":"Ball Count","step":1.0,"type":"float"},{"default":0.8,"id":"ball_size","max":2.0,"min":0.2,"name":"Ball Size","step":0.1,"type":"float"},{"default":0.5,"id":"smoothness","max":2.0,"min":0.1,"name":"Blend Smoothness","step":0.1,"type":"float"},{"default":1.0,"id":"motion_speed","max":3.0,"min":0.1,"name":"Motion Speed","step":0.1,"type":"float"},{"default":0.15,"id":"rotation_speed","max":1.0,"min":0.0,"name":"Camera Rotation","step":0.01,"type":"float"},{"default":6.0,"id":"camera_distance","max":12.0,"min":2.5,"name":"Camera Distance","step":0.1,"type":"float"},{"default":2.4,"id":"camera_height","max":6.0,"min":-2.0,"name":"Camera Height","step":0.1,"type":"float"},{"default":0.5,"id":"beat_pulse","max":2.0,"min":0.0,"name":"Beat Pulse","step":0.05,"type":"float"},{"default":1.0,"id":"audio_motion","max":2.0,"min":0.0,"name":"Audio Motion","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"mono_outline":{"name":"Mono Outline","params":[{"default":0.0025,"label":"Edge Thickness","max":0.01,"min":0.0005,"name":"edge_thickness","step":0.0005,"type":"float"},{"default":0.12,"label":"Threshold","max":1.0,"min":0.0,"name":"threshold","step":0.01,"type":"float"},{"default":0.0,"label":"Invert on Beat","max":1.0,"min":0.0,"name":"invert_on_beat","step":1.0,"type":"float"},{"default":0,"label":"Style","max":3,"min":0,"name":"style_mode","options":["Outline","Cel-Shaded","Inverse","Color Bleed"],"type":"int"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0.0,"label":"Beat Sync (0=Cont 1=1/4)","max":1.0,"min":0.0,"name":"beat_sync","step":1.0,"type":"float"},{"default":0,"label":"Kernel","max":1,"min":0,"name":"kernel_size","options":["Fast 3x3","Clean 5x5"],"type":"int"},{"default":0.25,"label":"LED Wall Cut","max":1.0,"min":0.0,"name":"wall_cut","step":0.05,"type":"float"},{"default":4.0,"label":"Poster Steps","max":8.0,"min":2.0,"name":"poster_steps","step":1.0,"type":"float"}]},"particle_screen_3d":{"name":"Particle Screen","params":[{"default":96.0,"id":"cell_size","max":240.0,"min":16.0,"name":"Cell Count","step":4.0,"type":"float"},{"default":0.35,"id":"dot_softness","max":0.95,"min":0.02,"name":"Dot Softness","step":0.01,"type":"float"},{"default":0.6,"id":"size_pulse","max":2.0,"min":0.0,"name":"Bass Size Pulse","step":0.05,"type":"float"},{"default":1.3,"id":"brightness_boost","max":3.0,"min":0.2,"name":"Brightness","step":0.05,"type":"float"},{"default":0.25,"id":"kick_scatter","max":1.0,"min":0.0,"name":"Kick Scatter","step":0.01,"type":"float"},{"default":0.0,"id":"color_mode","max":2.0,"min":0.0,"name":"Color Mode","step":1.0,"type":"float"},{"default":0.06,"id":"gap_darkness","max":0.4,"min":0.0,"name":"Gap Darkness","step":0.01,"type":"float"},{"default":1.0,"id":"mix_amount","max":1.0,"min":0.0,"name":"Mix","step":0.01,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"particle_storm":{"name":"Particle Storm","params":[{"default":1.5,"id":"storm_intensity","max":4.0,"min":0.5,"name":"Intensity","step":0.1,"type":"float"},{"default":3.0,"id":"turbulence","max":8.0,"min":1.0,"name":"Turbulence","step":0.5,"type":"float"},{"default":1.0,"id":"particle_speed","max":3.0,"min":0.1,"name":"Flow Speed","step":0.1,"type":"float"},{"default":0.2,"id":"color_shift","max":1.0,"min":0.0,"name":"Color Shift","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"pixel_sort":{"name":"Pixel Sort","params":[{"default":0.5,"id":"sort_threshold","max":1.0,"min":0.0,"name":"Threshold","step":0.05,"type":"float"},{"default":0.0,"id":"sort_direction","max":1.0,"min":0.0,"name":"Direction (0=V 1=H)","step":1.0,"type":"float"},{"default":0.3,"id":"sort_length","max":1.0,"min":0.01,"name":"Sort Length","step":0.05,"type":"float"},{"default":0.8,"id":"sort_intensity","max":1.0,"min":0.0,"name":"Intensity","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Beat Sync","max":2,"min":0,"name":"beat_sync","step":1,"type":"float"}]},"plasma_classic":{"name":"Classic Plasma","params":[{"default":4.0,"label":"Scale","max":10.0,"min":1.0,"name":"plasma_scale","step":0.1,"type":"float"},{"default":1.0,"label":"Color Speed","max":5.0,"min":0.1,"name":"color_speed","step":0.1,"type":"float"},{"default":0.5,"label":"Distortion","max":2.0,"min":0.0,"name":"distortion","step":0.05,"type":"float"},{"default":1.2,"label":"Saturation","max":2.0,"min":0.0,"name":"saturation","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Beat Sync","max":2,"min":0,"name":"beat_sync","step":1,"type":"float"}]},"rgb_split":{"name":"RGB Split","params":[{"default":0.01,"id":"split_amount","max":0.1,"min":0.0,"name":"Split Amount","step":0.001,"type":"float"},{"default":0.0,"id":"split_angle","max":6.28,"min":0.0,"name":"Split Angle","step":0.1,"type":"float"},{"default":2.0,"id":"audio_drive","max":10.0,"min":0.0,"name":"Audio Drive","step":0.5,"type":"float"},{"default":0.0,"id":"aberration_type","max":1.0,"min":0.0,"name":"Type (0=Linear 1=Radial)","step":1.0,"type":"float"},{"default":0,"label":"Beat Sync","max":2,"min":0,"name":"beat_sync","step":1,"type":"float"}]},"sacred_geometry":{"name":"Sacred Geometry","params":[{"default":3.0,"id":"pattern_scale","max":8.0,"min":1.0,"name":"Scale","step":0.5,"type":"float"},{"default":0.02,"id":"line_width","max":0.1,"min":0.005,"name":"Line Width","step":0.005,"type":"float"},{"default":0.1,"id":"rotation_speed","max":1.0,"min":0.0,"name":"Rotation","step":0.05,"type":"float"},{"default":3.0,"id":"layers","max":6.0,"min":1.0,"name":"Layers","step":1.0,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"screen_ring":{"controls":[{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Texture/Input","label":"Center Logo Slot","max":2,"min":0,"options":["Logo 1","Logo 2","Logo 3"],"param":"center_logo_slot","save":true,"step":1,"type":"select"},{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Main","label":"Main Text","max":5,"min":0,"options":["BOSO","VJLINK","RAVE","HARDTECHNO","VOID?","GATE?"],"param":"main_text","save":true,"step":1,"type":"select"},{"advanced":true,"audio_target":"energy","basic":false,"default":3,"group":"Main","label":"Legacy Ring Density","max":10,"min":1,"param":"ring_count","save":true,"step":1,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":1,"group":"Main","label":"Custom Ring Text","max":1,"min":0,"options":["Preset","Custom"],"param":"ring_text_active","save":true,"step":1,"type":"bool"},{"advanced":true,"audio_target":null,"basic":false,"default":1,"group":"Main","label":"Ring Text Mode","max":2,"min":0,"options":["Presets","Custom Lanes","Beat Rotate Lanes"],"param":"ring_text_mode","save":true,"step":1,"type":"select"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Main","label":"Ring Text 1","max":5,"min":0,"options":["BOSO","VJLINK","RAVE","HARDTECHNO","VOID?","GATE?"],"param":"ring_text_1","save":true,"step":1,"type":"select"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Main","label":"Ring Text 2","max":5,"min":0,"options":["BOSO","VJLINK","RAVE","HARDTECHNO","VOID?","GATE?"],"param":"ring_text_2","save":true,"step":1,"type":"select"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Main","label":"Ring Text 3","max":5,"min":0,"options":["BOSO","VJLINK","RAVE","HARDTECHNO","VOID?","GATE?"],"param":"ring_text_3","save":true,"step":1,"type":"select"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Main","label":"Ring Text 4","max":5,"min":0,"options":["BOSO","VJLINK","RAVE","HARDTECHNO","VOID?","GATE?"],"param":"ring_text_4","save":true,"step":1,"type":"select"},{"advanced":false,"audio_target":"mid","basic":true,"default":1.15,"group":"Transform","label":"Ring Speed","max":4,"min":-4,"param":"ring_speed","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.62,"group":"Transform","label":"Ring Radius","max":1.4,"min":0.15,"param":"ring_radius","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.82,"group":"Transform","label":"Perspective","max":1,"min":0,"param":"perspective","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":3,"group":"Transform","label":"Screen Rings","max":5,"min":1,"param":"screen_count","save":true,"step":1,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":3.25,"group":"Main","label":"Ring Text Density","max":5.0,"min":0.5,"param":"screen_width","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.62,"group":"Main","label":"Black Ring Opacity","max":1.0,"min":0.1,"param":"ring_carrier_opacity","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.48,"group":"Transform","label":"Ring Band Height","max":1.35,"min":0.16,"param":"screen_height","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":1.18,"group":"Transform","label":"Ring Size","max":2.4,"min":0.25,"param":"screen_gap","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.34,"group":"Transform","label":"Overall Ring Spacing","max":1.1,"min":0.02,"param":"screen_spacing","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":1,"group":"Transform","label":"Ring 1–2 Spacing","max":2,"min":0.4,"param":"ring_gap_12","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":1,"group":"Transform","label":"Ring 2–3 Spacing","max":2,"min":0.4,"param":"ring_gap_23","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":1,"group":"Transform","label":"Ring 3–4 Spacing","max":2,"min":0.4,"param":"ring_gap_34","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":1,"group":"Transform","label":"Ring 4–5 Spacing","max":2,"min":0.4,"param":"ring_gap_45","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"low_mid","basic":false,"default":1.05,"group":"Transform","label":"Depth Spread","max":2.2,"min":0,"param":"screen_depth","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":25,"group":"Transform","label":"Screen Tilt","max":60,"min":-60,"param":"screen_tilt","save":true,"step":0.5,"type":"float"},{"advanced":true,"audio_target":"beat","basic":false,"default":0.42,"group":"Transform","label":"Up/Down Swing","max":1.2,"min":0,"param":"screen_y_motion","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"mid","basic":true,"default":0.28,"group":"Transform","label":"Tilt Swing","max":1.5,"min":0,"param":"screen_swing","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"mid","basic":false,"default":1.33,"group":"Transform","label":"3D Orbit Speed","max":2,"min":-2,"param":"screen_orbit_speed","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":5,"group":"AudioLink","label":"Ring Music Band","max":5,"min":0,"options":["Off","Bass","Low-Mid","High-Mid","Treble","Overall"],"param":"ring_audio_band","save":true,"step":1,"type":"select"},{"advanced":false,"audio_target":null,"basic":true,"default":0.65,"group":"AudioLink","label":"Ring Speed Music Response","max":2,"min":0,"param":"ring_audio_response","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Transform","label":"Independent Random Ring Tilt","max":1,"min":0,"param":"ring_tilt_random","save":true,"step":1,"type":"bool"},{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Transform","label":"Random Tilt Transition","max":1,"min":0,"options":["Smooth","Beat Jump"],"param":"ring_tilt_style","save":true,"step":1,"type":"select"},{"advanced":false,"audio_target":null,"basic":true,"default":1.0,"group":"Main","label":"Screen Text Size","max":2.25,"min":0.35,"param":"screen_text_scale","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":11,"group":"Transform","hidden":true,"label":"Legacy Segments","max":17,"min":3,"param":"screen_segments","save":true,"step":1,"type":"float"},{"advanced":true,"audio_target":"mid","basic":false,"default":260,"group":"Transform","label":"Visible Arc","max":360,"min":24,"param":"screen_arc","save":true,"step":1,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.08,"group":"Transform","label":"Logo Spin X","max":2,"min":-2,"param":"logo_spin_x","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.28,"group":"Transform","label":"Logo Left-Right Sway Speed","max":2,"min":0,"param":"logo_spin_y","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":40,"group":"Transform","label":"Logo Left-Right Angle","max":75,"min":0,"param":"logo_sway_angle","save":true,"step":1,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.6,"group":"AudioLink","label":"Logo Music Brightness","max":2,"min":0,"param":"logo_audio_brightness","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.03,"group":"Transform","label":"Logo Spin Z","max":2,"min":-2,"param":"logo_spin_z","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"energy","basic":true,"default":1.35,"group":"Color","label":"Mono Contrast","max":4,"min":0.1,"param":"mono_contrast","save":true,"step":0.05,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Color","label":"Invert","max":1,"min":0,"param":"invert","save":true,"step":1,"type":"bool"},{"advanced":false,"audio_target":"rms","basic":true,"default":0.48,"group":"Texture/Input","label":"Reference Damage Texture","max":1,"min":0,"param":"smoke","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.24,"group":"Glitch","label":"Scanlines","max":1,"min":0,"param":"scanlines","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"treble","basic":true,"default":0.12,"group":"Glitch","label":"Barcode Columns","max":1,"min":0,"param":"barcode_columns","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":1,"group":"Glitch","label":"Glitch Enable","max":1,"min":0,"param":"glitch_enable","save":true,"step":1,"type":"bool"},{"advanced":false,"audio_target":"onset","basic":true,"default":0.2,"group":"Glitch","label":"Glitch Amount","max":1,"min":0,"param":"glitch_amount","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"onset","basic":true,"default":1.1,"group":"Glitch","label":"Hard Data Corruption","max":2,"min":0,"param":"data_corruption_amount","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"treble","basic":true,"default":0.55,"group":"Glitch","label":"Fine Grain Glitch","max":2,"min":0,"param":"grain_glitch_amount","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0.62,"group":"Texture/Input","label":"Background White Flashes","max":1.5,"min":0,"param":"background_white","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"beat","basic":true,"default":0.68,"group":"AudioLink","label":"Beat Pulse","max":2,"min":0,"param":"beat_pulse","save":true,"step":0.05,"type":"float"},{"advanced":false,"audio_target":"onset","basic":true,"default":0.55,"group":"AudioLink","label":"Audio Glitch","max":2,"min":0,"param":"audio_glitch","save":true,"step":0.05,"type":"float"},{"advanced":true,"audio_target":"beat","basic":false,"default":0.42,"group":"Transform","label":"Logo Size","max":1.2,"min":0.05,"param":"logo_size","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"low_mid","basic":false,"default":0.42,"group":"Transform","label":"Tunnel Drift","max":1.5,"min":0,"param":"tunnel_drift","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"kick","basic":false,"default":0.18,"group":"AudioLink","label":"Strobe Hits","max":1,"min":0,"param":"strobe_hits","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.055,"group":"Main","label":"Text Thickness","max":0.24,"min":0.02,"param":"text_thickness","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"mid","basic":true,"default":0.3,"group":"Main","label":"Volumetric Text","max":2,"min":0,"param":"volumetric_text","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0.62,"group":"Main","label":"Depth Blur","max":1.5,"min":0,"param":"depth_blur","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"treble","basic":true,"default":0.18,"group":"Glitch","label":"Slit Scan","max":2,"min":0,"param":"slit_scan","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"high_mid","basic":false,"default":84,"group":"Glitch","label":"Slat Density","max":180,"min":8,"param":"slat_density","save":true,"step":1,"type":"float"},{"advanced":true,"audio_target":"onset","basic":false,"default":0.48,"group":"Glitch","label":"Signal Flicker","max":1.5,"min":0,"param":"signal_flicker","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"kick","basic":false,"default":0.22,"group":"Color","label":"Bloom Amount","max":2,"min":0,"param":"bloom_amount","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":17,"group":"Performance","label":"Noise Seed","max":999,"min":0,"param":"noise_seed","save":true,"step":1,"type":"float"}],"name":"Screen Ring","params":[{"default":0,"id":"center_logo_slot","max":2,"min":0,"name":"Center Logo Slot","step":1,"type":"float"},{"default":0,"id":"main_text","max":5,"min":0,"name":"Main Text","step":1,"type":"float"},{"default":3,"id":"ring_count","max":10,"min":1,"name":"Legacy Ring Density","step":1,"type":"float"},{"default":1,"id":"ring_text_active","max":1,"min":0,"name":"Custom Ring Text","step":1,"type":"float"},{"default":1,"id":"ring_text_mode","max":2,"min":0,"name":"Ring Text Mode","step":1,"type":"float"},{"default":0,"id":"ring_text_1","max":5,"min":0,"name":"Ring Text 1","step":1,"type":"float"},{"default":0,"id":"ring_text_2","max":5,"min":0,"name":"Ring Text 2","step":1,"type":"float"},{"default":0,"id":"ring_text_3","max":5,"min":0,"name":"Ring Text 3","step":1,"type":"float"},{"default":0,"id":"ring_text_4","max":5,"min":0,"name":"Ring Text 4","step":1,"type":"float"},{"default":1.15,"id":"ring_speed","max":4,"min":-4,"name":"Ring Speed","step":0.01,"type":"float"},{"default":0.62,"id":"ring_radius","max":1.4,"min":0.15,"name":"Ring Radius","step":0.01,"type":"float"},{"default":0.82,"id":"perspective","max":1,"min":0,"name":"Perspective","step":0.01,"type":"float"},{"default":3,"id":"screen_count","max":5,"min":1,"name":"Screen Rings","step":1,"type":"float"},{"default":3.25,"id":"screen_width","max":5.0,"min":0.5,"name":"Text Repeat Count","step":0.01,"type":"float"},{"default":0.48,"id":"screen_height","max":1.35,"min":0.16,"name":"Ring Band Height","step":0.01,"type":"float"},{"default":1.18,"id":"screen_gap","max":2.4,"min":0.25,"name":"Ring Size","step":0.01,"type":"float"},{"default":0.34,"id":"screen_spacing","max":1.1,"min":0.02,"name":"Overall Ring Spacing","step":0.01,"type":"float"},{"default":1,"id":"ring_gap_12","max":2,"min":0.4,"name":"Ring 1–2 Spacing","step":0.01,"type":"float"},{"default":1,"id":"ring_gap_23","max":2,"min":0.4,"name":"Ring 2–3 Spacing","step":0.01,"type":"float"},{"default":1,"id":"ring_gap_34","max":2,"min":0.4,"name":"Ring 3–4 Spacing","step":0.01,"type":"float"},{"default":1,"id":"ring_gap_45","max":2,"min":0.4,"name":"Ring 4–5 Spacing","step":0.01,"type":"float"},{"default":1.05,"id":"screen_depth","max":2.2,"min":0,"name":"Depth Spread","step":0.01,"type":"float"},{"default":25,"id":"screen_tilt","max":60,"min":-60,"name":"Screen Tilt","step":0.5,"type":"float"},{"default":0.42,"id":"screen_y_motion","max":1.2,"min":0,"name":"Up/Down Swing","step":0.01,"type":"float"},{"default":0.28,"id":"screen_swing","max":1.5,"min":0,"name":"Tilt Swing","step":0.01,"type":"float"},{"default":1.33,"id":"screen_orbit_speed","max":2,"min":-2,"name":"3D Orbit Speed","step":0.01,"type":"float"},{"default":1.0,"id":"screen_text_scale","max":2.25,"min":0.35,"name":"Screen Text Size","step":0.01,"type":"float"},{"default":11,"hidden":true,"id":"screen_segments","max":17,"min":3,"name":"Legacy Segments","step":1,"type":"float"},{"default":260,"id":"screen_arc","max":360,"min":24,"name":"Visible Arc","step":1,"type":"float"},{"default":0.08,"id":"logo_spin_x","max":2,"min":-2,"name":"Logo Spin X","step":0.01,"type":"float"},{"default":0.28,"id":"logo_spin_y","max":2,"min":-2,"name":"Logo Spin Y","step":0.01,"type":"float"},{"default":0.03,"id":"logo_spin_z","max":2,"min":-2,"name":"Logo Spin Z","step":0.01,"type":"float"},{"default":1.35,"id":"mono_contrast","max":4,"min":0.1,"name":"Mono Contrast","step":0.05,"type":"float"},{"default":0,"id":"invert","max":1,"min":0,"name":"Invert","step":1,"type":"float"},{"default":0.48,"id":"smoke","max":1,"min":0,"name":"Reference Damage Texture","step":0.01,"type":"float"},{"default":0.24,"id":"scanlines","max":1,"min":0,"name":"Scanlines","step":0.01,"type":"float"},{"default":0.12,"id":"barcode_columns","max":1,"min":0,"name":"Barcode Columns","step":0.01,"type":"float"},{"default":1,"id":"glitch_enable","max":1,"min":0,"name":"Glitch Enable","step":1,"type":"float"},{"default":0.2,"id":"glitch_amount","max":1,"min":0,"name":"Glitch Amount","step":0.01,"type":"float"},{"default":0.68,"id":"beat_pulse","max":2,"min":0,"name":"Beat Pulse","step":0.05,"type":"float"},{"default":0.55,"id":"audio_glitch","max":2,"min":0,"name":"Audio Glitch","step":0.05,"type":"float"},{"default":0.42,"id":"logo_size","max":1.2,"min":0.05,"name":"Logo Size","step":0.01,"type":"float"},{"default":0.42,"id":"tunnel_drift","max":1.5,"min":0,"name":"Tunnel Drift","step":0.01,"type":"float"},{"default":0.18,"id":"strobe_hits","max":1,"min":0,"name":"Strobe Hits","step":0.01,"type":"float"},{"default":0.055,"id":"text_thickness","max":0.24,"min":0.02,"name":"Text Thickness","step":0.01,"type":"float"},{"default":0.3,"id":"volumetric_text","max":2,"min":0,"name":"Volumetric Text","step":0.01,"type":"float"},{"default":0.62,"id":"depth_blur","max":1.5,"min":0,"name":"Depth Blur","step":0.01,"type":"float"},{"default":0.18,"id":"slit_scan","max":2,"min":0,"name":"Slit Scan","step":0.01,"type":"float"},{"default":84,"id":"slat_density","max":180,"min":8,"name":"Slat Density","step":1,"type":"float"},{"default":0.48,"id":"signal_flicker","max":1.5,"min":0,"name":"Signal Flicker","step":0.01,"type":"float"},{"default":0.22,"id":"bloom_amount","max":2,"min":0,"name":"Bloom Amount","step":0.01,"type":"float"},{"default":0,"id":"ring1_char_0","max":38,"min":0,"name":"Hidden Ring 1 Char 0","step":1,"type":"float"},{"default":0,"id":"ring1_char_1","max":38,"min":0,"name":"Hidden Ring 1 Char 1","step":1,"type":"float"},{"default":0,"id":"ring1_char_2","max":38,"min":0,"name":"Hidden Ring 1 Char 2","step":1,"type":"float"},{"default":0,"id":"ring1_char_3","max":38,"min":0,"name":"Hidden Ring 1 Char 3","step":1,"type":"float"},{"default":0,"id":"ring1_char_4","max":38,"min":0,"name":"Hidden Ring 1 Char 4","step":1,"type":"float"},{"default":0,"id":"ring1_char_5","max":38,"min":0,"name":"Hidden Ring 1 Char 5","step":1,"type":"float"},{"default":0,"id":"ring1_char_6","max":38,"min":0,"name":"Hidden Ring 1 Char 6","step":1,"type":"float"},{"default":0,"id":"ring1_char_7","max":38,"min":0,"name":"Hidden Ring 1 Char 7","step":1,"type":"float"},{"default":0,"id":"ring1_char_8","max":38,"min":0,"name":"Hidden Ring 1 Char 8","step":1,"type":"float"},{"default":0,"id":"ring1_char_9","max":38,"min":0,"name":"Hidden Ring 1 Char 9","step":1,"type":"float"},{"default":0,"id":"ring1_char_10","max":38,"min":0,"name":"Hidden Ring 1 Char 10","step":1,"type":"float"},{"default":0,"id":"ring1_char_11","max":38,"min":0,"name":"Hidden Ring 1 Char 11","step":1,"type":"float"},{"default":0,"id":"ring2_char_0","max":38,"min":0,"name":"Hidden Ring 2 Char 0","step":1,"type":"float"},{"default":0,"id":"ring2_char_1","max":38,"min":0,"name":"Hidden Ring 2 Char 1","step":1,"type":"float"},{"default":0,"id":"ring2_char_2","max":38,"min":0,"name":"Hidden Ring 2 Char 2","step":1,"type":"float"},{"default":0,"id":"ring2_char_3","max":38,"min":0,"name":"Hidden Ring 2 Char 3","step":1,"type":"float"},{"default":0,"id":"ring2_char_4","max":38,"min":0,"name":"Hidden Ring 2 Char 4","step":1,"type":"float"},{"default":0,"id":"ring2_char_5","max":38,"min":0,"name":"Hidden Ring 2 Char 5","step":1,"type":"float"},{"default":0,"id":"ring2_char_6","max":38,"min":0,"name":"Hidden Ring 2 Char 6","step":1,"type":"float"},{"default":0,"id":"ring2_char_7","max":38,"min":0,"name":"Hidden Ring 2 Char 7","step":1,"type":"float"},{"default":0,"id":"ring2_char_8","max":38,"min":0,"name":"Hidden Ring 2 Char 8","step":1,"type":"float"},{"default":0,"id":"ring2_char_9","max":38,"min":0,"name":"Hidden Ring 2 Char 9","step":1,"type":"float"},{"default":0,"id":"ring2_char_10","max":38,"min":0,"name":"Hidden Ring 2 Char 10","step":1,"type":"float"},{"default":0,"id":"ring2_char_11","max":38,"min":0,"name":"Hidden Ring 2 Char 11","step":1,"type":"float"},{"default":0,"id":"ring3_char_0","max":38,"min":0,"name":"Hidden Ring 3 Char 0","step":1,"type":"float"},{"default":0,"id":"ring3_char_1","max":38,"min":0,"name":"Hidden Ring 3 Char 1","step":1,"type":"float"},{"default":0,"id":"ring3_char_2","max":38,"min":0,"name":"Hidden Ring 3 Char 2","step":1,"type":"float"},{"default":0,"id":"ring3_char_3","max":38,"min":0,"name":"Hidden Ring 3 Char 3","step":1,"type":"float"},{"default":0,"id":"ring3_char_4","max":38,"min":0,"name":"Hidden Ring 3 Char 4","step":1,"type":"float"},{"default":0,"id":"ring3_char_5","max":38,"min":0,"name":"Hidden Ring 3 Char 5","step":1,"type":"float"},{"default":0,"id":"ring3_char_6","max":38,"min":0,"name":"Hidden Ring 3 Char 6","step":1,"type":"float"},{"default":0,"id":"ring3_char_7","max":38,"min":0,"name":"Hidden Ring 3 Char 7","step":1,"type":"float"},{"default":0,"id":"ring3_char_8","max":38,"min":0,"name":"Hidden Ring 3 Char 8","step":1,"type":"float"},{"default":0,"id":"ring3_char_9","max":38,"min":0,"name":"Hidden Ring 3 Char 9","step":1,"type":"float"},{"default":0,"id":"ring3_char_10","max":38,"min":0,"name":"Hidden Ring 3 Char 10","step":1,"type":"float"},{"default":0,"id":"ring3_char_11","max":38,"min":0,"name":"Hidden Ring 3 Char 11","step":1,"type":"float"},{"default":0,"id":"ring4_char_0","max":38,"min":0,"name":"Hidden Ring 4 Char 0","step":1,"type":"float"},{"default":0,"id":"ring4_char_1","max":38,"min":0,"name":"Hidden Ring 4 Char 1","step":1,"type":"float"},{"default":0,"id":"ring4_char_2","max":38,"min":0,"name":"Hidden Ring 4 Char 2","step":1,"type":"float"},{"default":0,"id":"ring4_char_3","max":38,"min":0,"name":"Hidden Ring 4 Char 3","step":1,"type":"float"},{"default":0,"id":"ring4_char_4","max":38,"min":0,"name":"Hidden Ring 4 Char 4","step":1,"type":"float"},{"default":0,"id":"ring4_char_5","max":38,"min":0,"name":"Hidden Ring 4 Char 5","step":1,"type":"float"},{"default":0,"id":"ring4_char_6","max":38,"min":0,"name":"Hidden Ring 4 Char 6","step":1,"type":"float"},{"default":0,"id":"ring4_char_7","max":38,"min":0,"name":"Hidden Ring 4 Char 7","step":1,"type":"float"},{"default":0,"id":"ring4_char_8","max":38,"min":0,"name":"Hidden Ring 4 Char 8","step":1,"type":"float"},{"default":0,"id":"ring4_char_9","max":38,"min":0,"name":"Hidden Ring 4 Char 9","step":1,"type":"float"},{"default":0,"id":"ring4_char_10","max":38,"min":0,"name":"Hidden Ring 4 Char 10","step":1,"type":"float"},{"default":0,"id":"ring4_char_11","max":38,"min":0,"name":"Hidden Ring 4 Char 11","step":1,"type":"float"},{"default":17,"id":"noise_seed","max":999,"min":0,"name":"Noise Seed","step":1,"type":"float"},{"default":5,"id":"ring_audio_band","max":5,"min":0,"name":"Ring Music Band","step":1,"type":"float"},{"default":0.65,"id":"ring_audio_response","max":2,"min":0,"name":"Ring Speed Music Response","step":0.01,"type":"float"},{"default":0,"id":"ring_tilt_random","max":1,"min":0,"name":"Independent Random Ring Tilt","step":1,"type":"float"},{"default":0,"id":"ring_tilt_style","max":1,"min":0,"name":"Random Tilt Transition","step":1,"type":"float"},{"default":0.6,"id":"logo_audio_brightness","max":2,"min":0,"name":"Logo Music Brightness","step":0.01,"type":"float"},{"default":1.1,"id":"data_corruption_amount","max":2,"min":0,"name":"Hard Data Corruption","step":0.01,"type":"float"},{"default":0.55,"id":"grain_glitch_amount","max":2,"min":0,"name":"Fine Grain Glitch","step":0.01,"type":"float"},{"default":0.62,"id":"background_white","max":1.5,"min":0,"name":"Background White Flashes","step":0.01,"type":"float"},{"default":0.62,"id":"ring_carrier_opacity","max":1,"min":0.1,"name":"Black Ring Opacity","step":0.01,"type":"float"},{"default":40,"id":"logo_sway_angle","max":75,"min":0,"name":"Logo Left-Right Angle","step":1,"type":"float"}]},"sidewinda_flash_objects":{"controls":[{"advanced":false,"audio_target":"kick","basic":true,"default":0.75,"group":"Main","label":"Flash","max":1,"min":0,"param":"flash_intensity","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":"onset","basic":true,"default":1.0,"group":"AudioLink","label":"Audio React","max":2,"min":0,"param":"audio_react","save":true,"step":0.05,"type":"float"},{"advanced":false,"audio_target":"beat","basic":true,"default":12,"group":"Main","label":"Flash Rate","max":30,"min":0.25,"param":"flash_rate","save":true,"step":0.05,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":0,"group":"Transform","label":"Object Mode","max":3,"min":0,"options":["Off","Logo","Primitive","Mesh"],"param":"object_mode","save":true,"step":1,"type":"select"},{"advanced":false,"audio_target":null,"basic":true,"default":3,"group":"Transform","label":"Objects","max":12,"min":0,"param":"object_count","save":true,"step":1,"type":"float"},{"advanced":false,"audio_target":"onset","basic":true,"default":0.45,"group":"Glitch","label":"Glitch","max":1,"min":0,"param":"glitch","save":true,"step":0.01,"type":"float"},{"advanced":false,"audio_target":null,"basic":true,"default":1.8,"group":"Color","label":"Contrast","max":4,"min":0.2,"param":"contrast","save":true,"step":0.05,"type":"float"},{"advanced":true,"audio_target":"mid","basic":false,"default":0.55,"group":"Glitch","label":"Band Density","max":1,"min":0,"param":"band_density","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"onset","basic":false,"default":0.62,"group":"Glitch","label":"Horizontal Tear","max":1,"min":0,"param":"tear_amount","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"rms","basic":false,"default":0.58,"group":"Texture/Input","label":"Smoke","max":1,"min":0,"param":"smoke_density","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"beat","basic":false,"default":1.0,"group":"Transform","label":"Object Scale","max":3,"min":0.2,"param":"object_scale","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"mid","basic":false,"default":0.75,"group":"Transform","label":"Object Spin","max":3,"min":-3,"param":"object_spin","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":"kick","basic":false,"default":0.65,"group":"Transform","label":"Depth Pulse","max":2,"min":0,"param":"object_depth","save":true,"step":0.05,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Texture/Input","label":"Logo Slot","max":2,"min":0,"options":["Logo 1","Logo 2","Logo 3"],"param":"logo_slot","save":true,"step":1,"type":"select"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Texture/Input","label":"Source Mix","max":1,"min":0,"param":"source_mix","save":true,"step":0.01,"type":"float"},{"advanced":true,"audio_target":null,"basic":false,"default":0,"group":"Color","label":"Invert","max":1,"min":0,"param":"invert","save":true,"step":1,"type":"bool"},{"advanced":true,"audio_target":null,"basic":false,"default":1,"group":"Performance","label":"Strobe Safety","max":1,"min":0,"param":"safety_enable","save":true,"step":1,"type":"bool"}],"name":"Sidewinda Flash Objects","params":[{"default":0.75,"id":"flash_intensity","max":1,"min":0,"name":"Flash","step":0.01,"type":"float"},{"default":1.0,"id":"audio_react","max":2,"min":0,"name":"Audio React","step":0.05,"type":"float"},{"default":12,"id":"flash_rate","max":30,"min":0.25,"name":"Flash Rate","step":0.05,"type":"float"},{"default":0,"id":"object_mode","max":3,"min":0,"name":"Object Mode","step":1,"type":"float"},{"default":3,"id":"object_count","max":12,"min":0,"name":"Objects","step":1,"type":"float"},{"default":0.45,"id":"glitch","max":1,"min":0,"name":"Glitch","step":0.01,"type":"float"},{"default":1.8,"id":"contrast","max":4,"min":0.2,"name":"Contrast","step":0.05,"type":"float"},{"default":0.55,"id":"band_density","max":1,"min":0,"name":"Band Density","step":0.01,"type":"float"},{"default":0.62,"id":"tear_amount","max":1,"min":0,"name":"Horizontal Tear","step":0.01,"type":"float"},{"default":0.58,"id":"smoke_density","max":1,"min":0,"name":"Smoke","step":0.01,"type":"float"},{"default":1.0,"id":"object_scale","max":3,"min":0.2,"name":"Object Scale","step":0.01,"type":"float"},{"default":0.75,"id":"object_spin","max":3,"min":-3,"name":"Object Spin","step":0.01,"type":"float"},{"default":0.65,"id":"object_depth","max":2,"min":0,"name":"Depth Pulse","step":0.05,"type":"float"},{"default":0,"id":"logo_slot","max":2,"min":0,"name":"Logo Slot","step":1,"type":"float"},{"default":0,"id":"source_mix","max":1,"min":0,"name":"Source Mix","step":0.01,"type":"float"},{"default":0,"id":"invert","max":1,"min":0,"name":"Invert","step":1,"type":"float"},{"default":1,"id":"safety_enable","max":1,"min":0,"name":"Strobe Safety","step":1,"type":"float"}]},"smoke_volume":{"name":"Smoke Volume","params":[{"default":1.5,"label":"Density","max":3.0,"min":0.5,"name":"density","step":0.1,"type":"float"},{"default":3.0,"label":"Light Shafts","max":6.0,"min":1.0,"name":"light_count","step":1.0,"type":"float"},{"default":0.5,"label":"Drift Speed","max":2.0,"min":0.0,"name":"drift_speed","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0.0,"label":"Beat Sync (0=Cont 1=1/4 2=1/8)","max":2.0,"min":0.0,"name":"beat_sync","step":1.0,"type":"float"}]},"spectrum_radial":{"name":"Spectrum Radial","params":[{"default":0.2,"label":"Inner Radius","max":0.5,"min":0.05,"name":"inner_radius","step":0.01,"type":"float"},{"default":0.3,"label":"Bar Height","max":0.6,"min":0.05,"name":"bar_height","step":0.01,"type":"float"},{"default":96.0,"label":"Bar Count","max":256.0,"min":8.0,"name":"bar_count","step":1.0,"type":"float"},{"default":0.0,"label":"Mode (0=Bars 1=Line 2=Dual 3=Mandala 4=Petals 5=Particles)","max":5.0,"min":0.0,"name":"display_mode","step":1.0,"type":"float"},{"default":0.0,"label":"Color (0=Rain 1=Single 2=BandSplit 3=Palette 4=Heat)","max":4.0,"min":0.0,"name":"color_mode","step":1.0,"type":"float"},{"default":0.0,"label":"Mirror (0=Full 1=Half 2=Quarter)","max":2.0,"min":0.0,"name":"mirror_mode","step":1.0,"type":"float"},{"default":0.5,"label":"Spin Speed","max":5.0,"min":0.0,"name":"spin_speed","step":0.05,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"base_color_r","step":0.01,"type":"float"},{"default":0.15,"label":"Color G","max":1.0,"min":0.0,"name":"base_color_g","step":0.01,"type":"float"},{"default":0.7,"label":"Color B","max":1.0,"min":0.0,"name":"base_color_b","step":0.01,"type":"float"},{"default":1.0,"label":"Beat Reactivity","max":2.0,"min":0.0,"name":"beat_reactivity","step":0.05,"type":"float"}]},"sphere_field":{"name":"Sphere Field","params":[{"default":5.0,"id":"sphere_count","max":12.0,"min":2.0,"name":"Grid Size","step":1.0,"type":"float"},{"default":2.5,"id":"sphere_spacing","max":5.0,"min":1.0,"name":"Spacing","step":0.1,"type":"float"},{"default":8.0,"id":"cam_distance","max":20.0,"min":3.0,"name":"Camera Distance","step":0.5,"type":"float"},{"default":0.0,"id":"camera_height","max":4.0,"min":-4.0,"name":"Camera Height","step":0.1,"type":"float"},{"default":0.08,"id":"rotation_speed","max":1.0,"min":0.0,"name":"Rotation Speed","step":0.01,"type":"float"},{"default":0.0,"id":"rotation_axis","max":2.0,"min":0.0,"name":"Rotation Axis","options":["Y Orbit","X Orbit","Z Roll"],"step":1.0,"type":"float"},{"default":0.35,"id":"rotation_audio","max":1.0,"min":0.0,"name":"Audio Rotation","step":0.01,"type":"float"},{"default":0.45,"id":"pulse_amount","max":1.0,"min":0.0,"name":"Beat Pulse","step":0.01,"type":"float"},{"default":1.5,"id":"glow_intensity","max":5.0,"min":0.0,"name":"Glow","step":0.1,"type":"float"},{"default":1.0,"id":"audio_drive","max":2.0,"min":0.0,"name":"Audio Drive","step":0.05,"type":"float"},{"default":72.0,"id":"ray_steps","max":96.0,"min":24.0,"name":"Ray Steps","step":4.0,"type":"float"}]},"strobe_color":{"name":"Color Strobe","params":[{"default":1.0,"label":"Intensity","max":2.0,"min":0.0,"name":"intensity","step":0.01,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"flash_color_r","step":0.01,"type":"float"},{"default":0.0,"label":"Color G","max":1.0,"min":0.0,"name":"flash_color_g","step":0.01,"type":"float"},{"default":0.5,"label":"Color B","max":1.0,"min":0.0,"name":"flash_color_b","step":0.01,"type":"float"},{"default":0.0,"label":"Color Cycle Speed","max":2.0,"min":0.0,"name":"color_cycle","step":0.01,"type":"float"},{"default":1.0,"label":"Strobe Rate (Hz)","max":8.0,"min":0.0,"name":"strobe_rate","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"strobe_gate":{"name":"Strobe Gate","params":[{"default":1.0,"label":"Intensity","max":1.0,"min":0.0,"name":"intensity","step":0.01,"type":"float"},{"default":4.0,"label":"Gate Speed (beat divisions)","max":16.0,"min":1.0,"name":"gate_speed","step":1.0,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"strobe_grid":{"name":"Strobe Grid","params":[{"default":6.0,"label":"Grid Size","max":20.0,"min":2.0,"name":"grid_size","step":1.0,"type":"float"},{"default":3.0,"label":"Wave Speed","max":10.0,"min":0.5,"name":"wave_speed","step":0.1,"type":"float"},{"default":1.0,"label":"Intensity","max":3.0,"min":0.1,"name":"intensity","step":0.05,"type":"float"},{"default":0.0,"label":"Pattern","max":11.0,"min":0.0,"name":"pattern","step":1.0,"type":"float"},{"default":0.0,"label":"Logo Mode","max":3.0,"min":0.0,"name":"logo_in_cells","step":1.0,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"flash_color_r","step":0.01,"type":"float"},{"default":1.0,"label":"Color G","max":1.0,"min":0.0,"name":"flash_color_g","step":0.01,"type":"float"},{"default":1.0,"label":"Color B","max":1.0,"min":0.0,"name":"flash_color_b","step":0.01,"type":"float"},{"default":0.05,"label":"Cell Gap","max":0.3,"min":0.0,"name":"cell_gap","step":0.01,"type":"float"},{"default":0.0,"label":"Logo Shuffle (0=Stable 1=OnStrobe 2=Time)","max":2.0,"min":0.0,"name":"logo_shuffle_mode","step":1.0,"type":"float"},{"default":0.0,"label":"Logo Switch Speed","max":5.0,"min":0.0,"name":"logo_switch_speed","step":0.1,"type":"float"}]},"strobe_hard":{"name":"Hard Strobe","params":[{"default":1.0,"label":"Intensity","max":2.0,"min":0.0,"name":"intensity","step":0.01,"type":"float"},{"default":0.2,"label":"Trigger Threshold","max":1.0,"min":0.0,"name":"trigger_threshold","step":0.01,"type":"float"},{"default":0.22,"label":"Pulse Width","max":0.95,"min":0.02,"name":"pulse_width","step":0.01,"type":"float"},{"default":1.0,"label":"Strobe Rate (Hz)","max":8.0,"min":0.0,"name":"strobe_rate","step":0.05,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"flash_color_r","step":0.01,"type":"float"},{"default":1.0,"label":"Color G","max":1.0,"min":0.0,"name":"flash_color_g","step":0.01,"type":"float"},{"default":1.0,"label":"Color B","max":1.0,"min":0.0,"name":"flash_color_b","step":0.01,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"strobe_invert":{"name":"Invert Strobe","params":[{"default":1.0,"label":"Intensity","max":1.0,"min":0.0,"name":"intensity","step":0.01,"type":"float"},{"default":0.32,"label":"Trigger Threshold","max":1.0,"min":0.0,"name":"trigger_threshold","step":0.01,"type":"float"},{"default":0.35,"label":"Pulse Width","max":0.95,"min":0.02,"name":"pulse_width","step":0.01,"type":"float"},{"default":1.0,"label":"Strobe Rate (Hz)","max":8.0,"min":0.0,"name":"strobe_rate","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"torus_knot":{"name":"Torus Knot","params":[{"default":3.0,"id":"knot_p","max":7.0,"min":1.0,"name":"Knot P","step":1.0,"type":"float"},{"default":2.0,"id":"knot_q","max":7.0,"min":1.0,"name":"Knot Q","step":1.0,"type":"float"},{"default":2.0,"id":"knot_radius","max":5.0,"min":0.5,"name":"Major Radius","step":0.1,"type":"float"},{"default":0.4,"id":"tube_radius","max":1.5,"min":0.05,"name":"Tube Radius","step":0.05,"type":"float"},{"default":0.25,"id":"rotation_speed","max":1.5,"min":0.0,"name":"Rotation Speed","step":0.01,"type":"float"},{"default":5.0,"id":"camera_distance","max":10.0,"min":2.0,"name":"Camera Distance","step":0.1,"type":"float"},{"default":2.0,"id":"camera_height","max":4.0,"min":-4.0,"name":"Camera Height","step":0.1,"type":"float"},{"default":0.45,"id":"beat_pulse","max":2.0,"min":0.0,"name":"Beat Pulse","step":0.05,"type":"float"},{"default":1.0,"id":"deform_amount","max":2.0,"min":0.0,"name":"Deform Amount","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"toxic_sludge":{"name":"Toxic Sludge","params":[{"default":1.0,"id":"surface_tension","max":2.0,"min":0.0,"name":"Surface Tension","step":0.05,"type":"float"},{"default":3.0,"id":"bubble_density","max":10.0,"min":0.1,"name":"Bubble Density","step":0.1,"type":"float"},{"default":1.0,"id":"toxic_glow","max":2.0,"min":0.0,"name":"Toxic Glow","step":0.05,"type":"float"},{"default":1.0,"id":"oil_slicks","max":2.0,"min":0.0,"name":"Oil Slicks","step":0.05,"type":"float"},{"default":1.0,"id":"churn_speed","max":5.0,"min":0.1,"name":"Churn Speed","step":0.1,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"tunnel_classic":{"name":"Classic Tunnel","params":[{"default":1.0,"label":"Speed","max":5.0,"min":0.1,"name":"tunnel_speed","step":0.1,"type":"float"},{"default":0.3,"label":"Rotation","max":3.0,"min":0.0,"name":"rotation_speed","step":0.05,"type":"float"},{"default":8.0,"label":"Rings","max":20.0,"min":2.0,"name":"ring_count","step":1.0,"type":"float"},{"default":1.5,"label":"Color Intensity","max":3.0,"min":0.5,"name":"color_intensity","step":0.1,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Beat Sync","max":2,"min":0,"name":"beat_sync","step":1,"type":"float"}]},"type_animator":{"name":"Type Animator","params":[{"default":0.0,"label":"Text","max":6.0,"min":0.0,"name":"text_choice","options":["RAVE","BERGHAIN","HARDTECHNO","ACID","DROP","TECHNO","CUSTOM"],"step":1.0,"type":"float"},{"default":0.2,"label":"Size","max":0.5,"min":0.05,"name":"text_size","step":0.01,"type":"float"},{"default":0.0,"label":"Preset Change","max":2.0,"min":0.0,"name":"change_rate","options":["Off","On Bar","On Beat"],"step":1.0,"type":"float"},{"default":1.0,"label":"Beat Bounce","max":1.0,"min":0.0,"name":"beat_bounce","options":["Off","On"],"step":1.0,"type":"float"},{"default":0.18,"label":"Bounce Amount","max":0.6,"min":0.0,"name":"bounce_amount","step":0.01,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0.0,"label":"Position X","max":1.0,"min":-1.0,"name":"text_align_x","step":0.01,"type":"float"},{"default":0.0,"label":"Position Y","max":1.0,"min":-1.0,"name":"text_align_y","step":0.01,"type":"float"},{"default":1.0,"label":"Letter Spacing","max":2.0,"min":0.5,"name":"letter_spacing","step":0.01,"type":"float"},{"default":0.0,"label":"Orientation","max":1.0,"min":0.0,"name":"vertical_flip","options":["Normal","Upside Down"],"step":1.0,"type":"float"},{"default":0.35,"label":"Outline","max":1.0,"min":0.0,"name":"outline_amount","step":0.01,"type":"float"},{"default":1.0,"label":"Glow","max":3.0,"min":0.0,"name":"glow_amount","step":0.05,"type":"float"},{"default":0.0,"label":"Jitter","max":1.0,"min":0.0,"name":"jitter_amount","step":0.01,"type":"float"},{"default":0.15,"label":"Scanlines","max":1.0,"min":0.0,"name":"scanline_amount","step":0.01,"type":"float"},{"default":0.3,"label":"Background","max":1.0,"min":0.0,"name":"background_amount","step":0.05,"type":"float"},{"default":0.0,"label":"Hide Background","max":1.0,"min":0.0,"name":"bg_disable","options":["Show","Hide"],"step":1.0,"type":"float"},{"default":0,"label":"Hidden Char 0","max":37,"min":0,"name":"text_char_0","step":1,"type":"float"},{"default":0,"label":"Hidden Char 1","max":37,"min":0,"name":"text_char_1","step":1,"type":"float"},{"default":0,"label":"Hidden Char 2","max":37,"min":0,"name":"text_char_2","step":1,"type":"float"},{"default":0,"label":"Hidden Char 3","max":37,"min":0,"name":"text_char_3","step":1,"type":"float"},{"default":0,"label":"Hidden Char 4","max":37,"min":0,"name":"text_char_4","step":1,"type":"float"},{"default":0,"label":"Hidden Char 5","max":37,"min":0,"name":"text_char_5","step":1,"type":"float"},{"default":0,"label":"Hidden Char 6","max":37,"min":0,"name":"text_char_6","step":1,"type":"float"},{"default":0,"label":"Hidden Char 7","max":37,"min":0,"name":"text_char_7","step":1,"type":"float"},{"default":0,"label":"Hidden Char 8","max":37,"min":0,"name":"text_char_8","step":1,"type":"float"},{"default":0,"label":"Hidden Char 9","max":37,"min":0,"name":"text_char_9","step":1,"type":"float"},{"default":0,"label":"Hidden Char 10","max":37,"min":0,"name":"text_char_10","step":1,"type":"float"},{"default":0,"label":"Hidden Char 11","max":37,"min":0,"name":"text_char_11","step":1,"type":"float"}]},"vaporwave_sunset":{"name":"Vaporwave Sunset","params":[{"default":0.65,"label":"Scroll Speed","max":3.0,"min":0.0,"name":"scroll_speed","step":0.05,"type":"float"},{"default":0.42,"label":"Sun Size","max":0.6,"min":0.1,"name":"sun_size","step":0.01,"type":"float"},{"default":1.0,"label":"Sun Slits","max":1.0,"min":0.0,"name":"sun_slits","step":0.01,"type":"float"},{"default":14.0,"label":"Grid Density","max":32.0,"min":4.0,"name":"grid_density","step":1.0,"type":"float"},{"default":1.15,"label":"Grid Glow","max":2.0,"min":0.0,"name":"grid_glow","step":0.05,"type":"float"},{"default":0.55,"label":"Horizon Y","max":0.7,"min":0.3,"name":"horizon_y","step":0.01,"type":"float"},{"default":1.0,"label":"Mountains","max":1.0,"min":0.0,"name":"mountain_amount","step":0.05,"type":"float"},{"default":0.45,"label":"Stars","max":1.0,"min":0.0,"name":"star_amount","step":0.05,"type":"float"},{"default":0.3,"label":"Chrome Reflection","max":1.0,"min":0.0,"name":"chrome_reflect","step":0.05,"type":"float"},{"default":0.2,"label":"Palms","max":1.0,"min":0.0,"name":"palm_amount","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Hide Sky/Sun/Mtns","max":1,"min":0,"name":"bg_disable","options":["Show","Hide"],"type":"int"},{"default":0,"label":"Stage Mode","max":2,"min":0,"name":"stage_mode","options":["Synthwave","Hard Wall","Shelternet Portal"],"type":"int"},{"default":0.25,"label":"Impact Flash","max":1.0,"min":0.0,"name":"impact_flash","step":0.05,"type":"float"}]},"vhs_glitch":{"name":"VHS Glitch","params":[{"default":0.02,"id":"tracking_error","max":0.1,"min":0.0,"name":"Tracking Error","step":0.005,"type":"float"},{"default":0.3,"id":"noise_intensity","max":1.0,"min":0.0,"name":"Noise","step":0.05,"type":"float"},{"default":0.005,"id":"color_bleed","max":0.02,"min":0.0,"name":"Color Bleed","step":0.001,"type":"float"},{"default":0.002,"id":"jitter","max":0.01,"min":0.0,"name":"Jitter","step":0.001,"type":"float"}]},"virtual_drug":{"name":"Virtual Drug","params":[{"default":1.0,"id":"trip_intensity","max":2.0,"min":0.0,"name":"Trip Intensity","step":0.05,"type":"float"},{"default":1.0,"id":"chromatic","max":2.0,"min":0.0,"name":"Chromatic","step":0.05,"type":"float"},{"default":1.0,"id":"trail_decay","max":2.0,"min":0.0,"name":"Trail Decay","step":0.05,"type":"float"},{"default":1.0,"id":"breathing","max":2.0,"min":0.0,"name":"Breathing","step":0.05,"type":"float"},{"default":1.0,"id":"complexity","max":2.0,"min":0.0,"name":"Complexity","step":0.05,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"voronoi":{"name":"Voronoi","params":[{"default":6.0,"id":"cell_count","max":20.0,"min":2.0,"name":"Cell Count","step":1.0,"type":"float"},{"default":0.05,"id":"edge_width","max":0.2,"min":0.001,"name":"Edge Width","step":0.005,"type":"float"},{"default":0.5,"id":"animation_speed","max":2.0,"min":0.0,"name":"Speed","step":0.05,"type":"float"},{"default":0.0,"id":"color_mode","max":1.0,"min":0.0,"name":"Color Mode","step":1.0,"type":"float"},{"default":1,"label":"Audio Drive","max":2,"min":0,"name":"audio_drive","step":0.05,"type":"float"}]},"waveform_bars":{"name":"Waveform Bars","params":[{"default":64.0,"label":"Bar Count","max":256.0,"min":16.0,"name":"bar_count","step":1.0,"type":"float"},{"default":0.85,"label":"Bar Width","max":1.0,"min":0.3,"name":"bar_width","step":0.01,"type":"float"},{"default":3.0,"label":"Sensitivity","max":10.0,"min":0.5,"name":"sensitivity","step":0.1,"type":"float"},{"default":0.0,"label":"Mode (0=Vert 1=MirCenter 2=MirOut 3=Osc 4=Dual 5=Spiral)","max":5.0,"min":0.0,"name":"display_mode","step":1.0,"type":"float"},{"default":0.0,"label":"Style (0=Solid 1=Hollow 2=LED 3=Neon)","max":3.0,"min":0.0,"name":"bar_style","step":1.0,"type":"float"},{"default":0.0,"label":"Color (0=Rain 1=Single 2=AmpGrad 3=Dual 4=Palette)","max":4.0,"min":0.0,"name":"color_mode","step":1.0,"type":"float"},{"default":1.0,"label":"Color R","max":1.0,"min":0.0,"name":"base_color_r","step":0.01,"type":"float"},{"default":0.2,"label":"Color G","max":1.0,"min":0.0,"name":"base_color_g","step":0.01,"type":"float"},{"default":0.7,"label":"Color B","max":1.0,"min":0.0,"name":"base_color_b","step":0.01,"type":"float"},{"default":1.0,"label":"Glow","max":2.0,"min":0.0,"name":"glow_amount","step":0.05,"type":"float"},{"default":0.6,"label":"Peak Hold","max":1.0,"min":0.0,"name":"peak_hold","step":0.05,"type":"float"},{"default":1.0,"label":"Beat Reactivity","max":2.0,"min":0.0,"name":"beat_reactivity","step":0.05,"type":"float"}]},"wireframe_city":{"name":"Wireframe City","params":[{"default":1.2,"label":"Fly Speed","max":5.0,"min":0.1,"name":"fly_speed","step":0.05,"type":"float"},{"default":0.7,"label":"Density","max":1.0,"min":0.3,"name":"building_density","step":0.05,"type":"float"},{"default":0.45,"label":"Horizon Y","max":0.7,"min":0.3,"name":"horizon_y","step":0.01,"type":"float"},{"default":0.7,"label":"Fog Density","max":2.0,"min":0.0,"name":"fog_density","step":0.05,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"}]},"witch_sigil":{"name":"Witch Sigil","params":[{"default":0.65,"label":"Size","max":1.0,"min":0.3,"name":"sigil_size","step":0.01,"type":"float"},{"default":0.3,"label":"Spin Speed","max":3.0,"min":-3.0,"name":"spin_speed","step":0.05,"type":"float"},{"default":0.5,"label":"Drip Amount","max":1.0,"min":0.0,"name":"drip_amount","step":0.05,"type":"float"},{"default":12.0,"label":"Glyph Density","max":24.0,"min":4.0,"name":"glyph_density","step":1.0,"type":"float"},{"default":1.0,"label":"Audio Drive","max":2.0,"min":0.0,"name":"audio_drive","step":0.05,"type":"float"},{"default":0,"label":"Hide Background","max":1,"min":0,"name":"bg_disable","step":1,"type":"float"}]}};
+/* END EMBEDDED EFFECT META */
+
+/* Apply the embedded copy of effects_meta (single source of truth for
+ * ranges/defaults/options; works without the HTTP metadata fetch). */
+function applyEmbeddedEffectMeta(id) {
+  const meta = (typeof EMBEDDED_EFFECT_META !== 'undefined') ? EMBEDDED_EFFECT_META[id] : null;
+  if (!meta) return false;
+  if (meta.name) effectNames[id] = meta.name;
+  const source = Array.isArray(meta.controls) && meta.controls.length
+    ? meta.controls
+    : (Array.isArray(meta.params) ? meta.params : []);
+  const params = source.map(normalizeMetaParam).filter(Boolean);
+  if (params.length) effectParams[id] = mergeParamList(effectParams[id], params);
+  effectMetadataStatus.set(id, { state: 'loaded' });
+  return true;
+}
+
 function getEffectMetadataIds() {
   const ids = new Set();
   Object.values(effectCategories).forEach(cat => (cat.effects || []).forEach(id => ids.add(id)));
@@ -8392,6 +8677,7 @@ async function loadSingleEffectMetadata(id) {
   const existing = effectMetadataStatus.get(id);
   if (existing?.state === 'loaded' || existing?.state === 'missing') return false;
   if (existing?.promise) return existing.promise;
+  if (applyEmbeddedEffectMeta(id)) return true;
 
   const promise = (async () => {
     for (const url of getEffectMetadataUrls(id)) {
@@ -8458,6 +8744,10 @@ function queueRemainingEffectMetadata(priorityIds) {
 }
 
 async function loadEffectMetadataParams() {
+  /* Embedded metadata first: correct ranges before anything renders */
+  getEffectMetadataIds().forEach(id => {
+    if (!effectMetadataStatus.has(id)) applyEmbeddedEffectMeta(id);
+  });
   renderParams();
   renderEffects();
   renderParamTabs();
@@ -8841,8 +9131,11 @@ function onMidiMessage(e) {
 }
 
 /* ===== Quality Profile ===== */
-let activeQuality = 1; /* 0=low, 1=medium, 2=high */
-async function setQualityLevel(q) {
+/* Backend default is HIGH (MEDIUM on Intel iGPUs); the real value is
+ * synced from GetState after connecting. LOW/MEDIUM render internally at
+ * 50%/75% resolution. */
+let activeQuality = 2; /* 0=low, 1=medium, 2=high */
+function setQualityButtons(q) {
   activeQuality = q;
   ['qualBtn0','qualBtn1','qualBtn2'].forEach((id, i) => {
     const b = document.getElementById(id);
@@ -8851,6 +9144,10 @@ async function setQualityLevel(q) {
       b.style.color = (i === q) ? 'white' : '';
     }
   });
+  if (typeof syncSettingsPanel === 'function') syncSettingsPanel();
+}
+async function setQualityLevel(q) {
+  setQualityButtons(q);
   await sendRequest('SetQuality', { quality: q });
 }
 
@@ -9170,7 +9467,7 @@ async function tickVjAi(state) {
       if (effectClickTimer) clearTimeout(effectClickTimer);
       effectClickTimer = setTimeout(() => { effectClickLock = false; }, 3000);
       activeEffect = picked;
-      await sendRequest('SetEffect', { effect_id: picked });
+      await sendRequest('SetEffect', { effect_id: picked, quantize: activeQuantize || 0 });
       renderEffects();
       renderParams();
     }
@@ -9189,8 +9486,10 @@ let autoVjLastSwitch = 0;
 let autoVjPool = [
   'plasma_classic','lava_lamp','liquid_metal','kaleidoscope','voronoi',
   'sacred_geometry','tunnel_classic','hex_tunnel','galaxy_tunnel',
+  /* No strobes (unattended full-screen flashing) and no post-FX that
+   * need an input here */
   'particle_storm','fire_emitter','sphere_field','torus_knot','metaballs',
-  'hardtechno_strobe','concrete_pulse','industrial_strobe_tunnel','smoke_volume',
+  'concrete_pulse','industrial_strobe_tunnel',
   'vaporwave_sunset','demoscene_plasma','witch_sigil','cyber_grid',
   'wireframe_city','type_animator','acid_mandala','toxic_sludge',
 ];
@@ -9198,6 +9497,7 @@ let autoVjPool = [
 function setAutoVj(on) {
   autoVjOn = on;
   autoVjLastSwitch = Date.now();
+  if (on) prewarmLikelyEffects();
 }
 
 async function tickAutoVj(state) {
@@ -9225,7 +9525,7 @@ async function tickAutoVj(state) {
   if (effectClickTimer) clearTimeout(effectClickTimer);
   effectClickTimer = setTimeout(() => { effectClickLock = false; }, 3000);
   activeEffect = next;
-  await sendRequest('SetEffect', { effect_id: next });
+  await sendRequest('SetEffect', { effect_id: next, quantize: activeQuantize || 0 });
   renderEffects();
   renderParams();
 }
@@ -9253,10 +9553,15 @@ function updateDiagnostics(state) {
   const audEl = document.getElementById('diagAudio');
   const bpmEl = document.getElementById('diagBpmConf');
   const latEl = document.getElementById('diagLatency');
-  if (fpsEl) fpsEl.textContent = _fpsValue.toFixed(0);
+  /* OBS compositor frame rate (the browser's own rAF rate is not what
+   * matters for the show) */
+  if (fpsEl) fpsEl.textContent = (typeof state.render_fps === 'number' && state.render_fps > 0)
+    ? state.render_fps.toFixed(0) : '—';
   if (audEl) {
-    /* GetState polling rate is ~ every 200ms; show poll rate instead */
-    audEl.textContent = state.bpm ? state.bpm.toFixed(1) + ' bpm' : '—';
+    /* Real audio analysis rate (FFT hops/s, ~94 at 48 kHz); 0 = no
+     * VJLink Audio Analyzer filter receiving audio */
+    audEl.textContent = (typeof state.audio_hop_hz === 'number' && state.audio_hop_hz > 0)
+      ? state.audio_hop_hz.toFixed(0) + ' Hz' : 'no audio';
   }
   if (bpmEl) bpmEl.textContent = ((state.beat_confidence || 0) * 100).toFixed(0) + '%';
   if (latEl) {
