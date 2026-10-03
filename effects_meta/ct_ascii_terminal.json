@@ -1,0 +1,80 @@
+{
+  "id": "ct_ascii_terminal",
+  "name": "CT ASCII Terminal",
+  "category": "claude_test",
+  "role": "filter",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Bit-packed 5x5 glyph text mode: ramp, blocks, binary rain, edge-aware. Filter or procedural.",
+  "params": [
+    {
+      "name": "cell_size",
+      "label": "Cell Size (px)",
+      "type": "float",
+      "default": 10,
+      "min": 4,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "name": "charset",
+      "label": "Charset",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "options": [
+        "Ramp",
+        "Blocks",
+        "Binary Rain",
+        "Edge-Aware"
+      ]
+    },
+    {
+      "name": "color_mode",
+      "label": "Color",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "options": [
+        "Phosphor",
+        "Source",
+        "CGA",
+        "Amber"
+      ]
+    },
+    {
+      "name": "edge_threshold",
+      "label": "Edge Threshold",
+      "type": "float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "scramble",
+      "label": "Scramble",
+      "type": "float",
+      "default": 0.2,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Drive",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    }
+  ]
+}

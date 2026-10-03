@@ -1,0 +1,418 @@
+/*
+ * VJLink - Code Orbit
+ * Random pseudo-code (no meaning) wrapped around a 3D object - sphere,
+ * cylinder, horizontal roll, tunnel or flat wave - with the selected logo
+ * in the middle. No logo selected = empty middle. Raycast in screen-height
+ * units, so the object stays round on every canvas aspect ratio.
+ * Every layer (code brightness, re-roll, spin, logo, glitch) has its own
+ * music source: 0 Off, 1 Bass, 2 Low-Mid, 3 High-Mid, 4 Treble,
+ * 5 Overall, 6 Beat, 7 Kick, 8 Snare, 9 Onset.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d logo_tex;
+uniform texture2d logo_tex2;
+uniform texture2d logo_tex3;
+uniform texture2d code_font_tex;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float4    bands_raw;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     snare_onset;
+uniform float     onset_strength;
+uniform float     rms;
+
+uniform float layout_mode = 0.0;
+uniform float position_preset = 0.0;
+uniform float position_x = 0.0;
+uniform float position_y = 0.0;
+uniform float position_mode = 0.0;
+uniform float jump_every = 4.0;
+uniform float object_size = 0.8;
+uniform float tilt_x = 14.0;
+uniform float tilt_z = -10.0;
+uniform float spin_speed = 0.22;
+uniform float code_lines = 44.0;
+uniform float code_columns = 120.0;
+uniform float line_fill = 0.8;
+uniform float line_length = 0.55;
+uniform float code_refresh = 0.35;
+uniform float scroll_speed = 0.0;
+uniform float code_brightness = 0.85;
+uniform float limb_fade = 0.7;
+uniform float back_side = 0.0;
+uniform float code_glitch = 0.0;
+uniform float signal_flicker = 0.18;
+uniform float logo_slot = 0.0;
+uniform float logo_size = 0.34;
+uniform float logo_follow = 0.0;
+uniform float logo_mono = 1.0;
+uniform float logo_brightness = 1.0;
+uniform float logo_clear = 0.2;
+uniform float noise_seed = 7.0;
+
+uniform float audio_master = 1.0;
+uniform float code_audio_src = 5.0;
+uniform float code_audio_amt = 0.5;
+uniform float refresh_audio_src = 9.0;
+uniform float refresh_audio_amt = 0.8;
+uniform float spin_audio_src = 1.0;
+uniform float spin_audio_amt = 0.5;
+uniform float logo_audio_src = 7.0;
+uniform float logo_audio_amt = 0.4;
+uniform float glitch_audio_src = 8.0;
+uniform float glitch_audio_amt = 0.6;
+
+sampler_state texSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertInOut {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut vert_out;
+    vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = vert_in.uv;
+    return vert_out;
+}
+
+float hash11(float p)
+{
+    p = frac(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return frac(p);
+}
+
+float hash21(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float layerAudio(float src, float amt)
+{
+    int s = (int)floor(src + 0.5);
+    float v = 0.0;
+    if (s == 1) v = max(bands.x, bands_raw.x);
+    else if (s == 2) v = max(bands.y, bands_raw.y);
+    else if (s == 3) v = max(bands.z, bands_raw.z);
+    else if (s == 4) v = max(bands.w, bands_raw.w);
+    else if (s == 5) v = rms * 2.0;
+    else if (s == 6) v = pow(saturate(1.0 - beat_phase), 3.0);
+    else if (s == 7) v = kick_onset;
+    else if (s == 8) v = snare_onset;
+    else if (s == 9) v = onset_strength;
+    return saturate(v) * max(amt, 0.0) * max(audio_master, 0.0);
+}
+
+/* The renderer binds a black opaque 1x1 texture to empty logo slots. */
+bool isEmptyLogo(float4 s)
+{
+    return max(max(s.r, s.g), s.b) < 0.01 && s.a > 0.98;
+}
+
+float4 sampleLogo(float2 uv)
+{
+    int slot = (int)floor(logo_slot + 0.5);
+    if (slot == 1) return logo_tex2.Sample(texSampler, uv);
+    if (slot >= 2) return logo_tex3.Sample(texSampler, uv);
+    return logo_tex.Sample(texSampler, uv);
+}
+
+float2 presetPosition(int preset)
+{
+    if (preset == 0) return float2(-0.16, 0.06);   /* reference framing */
+    if (preset == 1) return float2(0.0, 0.0);
+    if (preset == 2) return float2(-0.55, 0.0);
+    if (preset == 3) return float2(0.55, 0.0);
+    if (preset == 4) return float2(0.0, 0.45);
+    if (preset == 5) return float2(0.0, -0.45);
+    return float2(position_x, position_y);
+}
+
+float3 rotX(float3 v, float a)
+{
+    float s = sin(a), c = cos(a);
+    return float3(v.x, v.y * c - v.z * s, v.y * s + v.z * c);
+}
+
+float3 rotZ(float3 v, float a)
+{
+    float s = sin(a), c = cos(a);
+    return float3(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+}
+
+int symbolCode(int i)
+{
+    if (i == 0) return 40;  if (i == 1) return 41;  if (i == 2) return 61;
+    if (i == 3) return 59;  if (i == 4) return 44;  if (i == 5) return 46;
+    if (i == 6) return 95;  if (i == 7) return 45;  if (i == 8) return 62;
+    if (i == 9) return 42;  if (i == 10) return 47; if (i == 11) return 91;
+    if (i == 12) return 93; if (i == 13) return 123; if (i == 14) return 125;
+    if (i == 15) return 43; if (i == 16) return 60; if (i == 17) return 38;
+    if (i == 18) return 124; return 58;
+}
+
+/* Pseudo-code generator: returns an ASCII code (32 = blank) for a column
+ * of a line, and the line brightness. Lines have random indentation,
+ * length, identifiers, operators and a closing ; or {. Each line
+ * re-rolls on its own schedule. */
+int codeChar(float row_id, float col, float cols, float glitch, out float bright)
+{
+    float seed = row_id * 1.618 + noise_seed * 13.1;
+    float a_refresh = layerAudio(refresh_audio_src, refresh_audio_amt);
+    float epoch = floor(time * max(code_refresh, 0.0) * (1.0 + a_refresh * 4.0) +
+                        hash11(seed) * 7.0);
+    float ls = hash11(seed * 1.37 + epoch * 7.11) * 97.0 + epoch;
+    bright = 0.45 + 0.55 * hash11(ls * 3.3);
+    if (hash11(ls * 2.3 + 0.7) > saturate(line_fill))
+        return 32;
+
+    /* One statement per half of the circumference, so the visible side is
+     * as full as the reference instead of one segment that often sits on
+     * the hidden back half. */
+    float half_cols = max(floor(cols * 0.5), 4.0);
+    float start = floor(hash11(ls * 5.1) * half_cols);
+    /* Glitch shoves whole lines sideways for a few frames. */
+    float shove = step(1.0 - glitch * 0.25, hash11(row_id * 3.1 + floor(time * 14.0))) *
+                  floor((hash11(row_id + floor(time * 14.0)) - 0.5) * 24.0);
+    float full = fmod(col - start - shove + cols * 4.0, cols);
+    float seg = floor(full / half_cols);
+    float pos = full - seg * half_cols;
+    ls += seg * 31.7;
+    float indent = floor(hash11(ls * 6.7) * 4.0) * 2.0;
+    float len = min(floor(half_cols * saturate(line_length) *
+                          (0.45 + 1.1 * hash11(ls * 8.9))) + 4.0,
+                    half_cols - indent - 1.0);
+    if (pos < indent || pos >= indent + len)
+        return 32;
+    float k = pos - indent;
+    if (k >= len - 1.0)
+        return hash11(ls * 9.7) > 0.3 ? 59 : 123;
+
+    /* Character swaps while glitching. */
+    float flick = step(1.0 - glitch * 0.5, hash21(float2(k, row_id + floor(time * 20.0))));
+    float cseed = ls * 53.0 + flick * floor(time * 20.0) * 3.7;
+    if (hash21(float2(k * 0.73, cseed)) < 0.13)
+        return 32;
+    float r = hash21(float2(k * 1.7, cseed));
+    float pick = hash21(float2(k * 2.9 + 11.0, cseed));
+    if (r < 0.62) return 97 + (int)floor(pick * 25.99);
+    if (r < 0.68) return 65 + (int)floor(pick * 25.99);
+    if (r < 0.72) return 95;
+    if (r < 0.80) return 48 + (int)floor(pick * 9.99);
+    return symbolCode((int)floor(pick * 19.99));
+}
+
+float glyphSample(int ch, float2 f)
+{
+    /* f.x, f.y in 0..1 inside the glyph box (y down). */
+    if (ch <= 32 || ch > 126 || f.x < 0.0 || f.x > 1.0 || f.y < 0.0 || f.y > 1.0)
+        return 0.0;
+    float2 uv = float2(((float)(ch - 32) + f.x) / 95.0, f.y);
+    return code_font_tex.Sample(texSampler, uv).r;
+}
+
+/* Surface coordinates (u around, v up) for each layout. Returns false
+ * when the ray misses. facing = how much the surface looks at the camera. */
+bool surfaceUV(float3 ro, float3 rd, float R, float spin, bool far_side,
+               out float2 uvs, out float facing)
+{
+    int lm = (int)floor(layout_mode + 0.5);
+    uvs = float2(0.0, 0.0);
+    facing = 1.0;
+    if (lm == 0) {
+        float b = dot(ro, rd);
+        float c = dot(ro, ro) - R * R;
+        float h = b * b - c;
+        if (h < 0.0) return false;
+        float t = far_side ? (-b + sqrt(h)) : (-b - sqrt(h));
+        if (t <= 0.0) return false;
+        float3 n = (ro + rd * t) / R;
+        uvs = float2(atan2(n.x, -n.z) / 6.2831853 + spin, asin(clamp(n.y, -1.0, 1.0)) / 3.14159265 + 0.5);
+        facing = abs(dot(n, rd));
+        return true;
+    }
+    if (lm == 1 || lm == 2) {
+        /* 1: vertical cylinder, 2: horizontal roll (axis X). */
+        float3 o = lm == 1 ? ro : ro.yxz;
+        float3 d = lm == 1 ? rd : rd.yxz;
+        float a = d.x * d.x + d.z * d.z;
+        float b = o.x * d.x + o.z * d.z;
+        float c = o.x * o.x + o.z * o.z - R * R;
+        float h = b * b - a * c;
+        if (h < 0.0 || a < 1e-5) return false;
+        float t = far_side ? (-b + sqrt(h)) / a : (-b - sqrt(h)) / a;
+        if (t <= 0.0) return false;
+        float3 p = o + d * t;
+        float half_len = lm == 1 ? R * 1.05 : R * 1.9;
+        if (abs(p.y) > half_len) return false;
+        float ang = atan2(p.x, -p.z) / 6.2831853;
+        float along = p.y / (2.0 * half_len) + 0.5;
+        float2 nrm = float2(p.x, p.z) / R;
+        facing = abs(dot(float3(nrm.x, 0.0, nrm.y), normalize(float3(d.x, 0.0, d.z))));
+        /* The roll keeps text horizontal: columns along X, lines around. */
+        uvs = lm == 1 ? float2(ang + spin, along) : float2(along, ang + spin);
+        return true;
+    }
+    if (lm == 3) {
+        /* Tunnel: view from inside a long tube along Z. */
+        float TR = R * 1.6;
+        float a = rd.x * rd.x + rd.y * rd.y;
+        float b = ro.x * rd.x + ro.y * rd.y;
+        float c = ro.x * ro.x + ro.y * ro.y - TR * TR;
+        float h = b * b - a * c;
+        if (h < 0.0 || a < 1e-5) return false;
+        float t = (-b + sqrt(h)) / a;
+        if (t <= 0.0) return false;
+        float3 p = ro + rd * t;
+        facing = saturate(1.6 / max(t, 0.01));
+        uvs = float2(atan2(p.y, p.x) / 6.2831853, -p.z * 0.09 + spin);
+        return true;
+    }
+    /* Flat wave: plane at the object center, rippled lines. */
+    if (abs(rd.z) < 1e-4) return false;
+    float t = -ro.z / rd.z;
+    if (t <= 0.0 || far_side) return false;
+    float3 p = ro + rd * t;
+    float w = R * 2.2;
+    if (abs(p.x) > w * 0.9 || abs(p.y) > w * 0.55) return false;
+    float2 q = float2(p.x / (2.0 * w) + 0.5 + spin, p.y / (1.1 * w) + 0.5);
+    q.y += sin(q.x * 9.0 + time * 1.3) * 0.025;
+    uvs = q;
+    facing = 1.0;
+    return true;
+}
+
+float codeLayer(float2 uvs, float glitch)
+{
+    float cols = max(floor(code_columns + 0.5), 8.0);
+    float rows = max(floor(code_lines + 0.5), 4.0);
+    float lv = uvs.y * rows + time * scroll_speed;
+    float row_id = floor(lv);
+    float cu = frac(uvs.x) * cols;
+    float col = floor(cu);
+    float bright;
+    int ch = codeChar(row_id, col, cols, glitch, bright);
+    if (ch <= 32) return 0.0;
+    /* Glyph box: 80 % of the line pitch, atlas y runs downward. */
+    float2 f = float2(frac(cu), 1.0 - (frac(lv) - 0.1) / 0.8);
+    /* 2x2 supersample against shimmer on small glyphs. */
+    float2 dx = ddx(f) * 0.25;
+    float2 dy = ddy(f) * 0.25;
+    float g = glyphSample(ch, f + dx + dy) + glyphSample(ch, f - dx + dy) +
+              glyphSample(ch, f + dx - dy) + glyphSample(ch, f - dx - dy);
+    return g * 0.25 * bright;
+}
+
+float4 PSCodeOrbit(VertInOut vert_in) : TARGET
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (vert_in.uv - 0.5) * 2.0;
+    p.x *= aspect;
+    p.y = -p.y;
+
+    float a_code = layerAudio(code_audio_src, code_audio_amt);
+    float a_spin = layerAudio(spin_audio_src, spin_audio_amt);
+    float a_logo = layerAudio(logo_audio_src, logo_audio_amt);
+    float a_glitch = layerAudio(glitch_audio_src, glitch_audio_amt);
+    /* Code Glitch 0 = off; music only amplifies an enabled glitch. */
+    float glitch = saturate(max(code_glitch, 0.0) * (1.0 + a_glitch * 2.0));
+
+    /* Position: preset, beat jumps between presets, or slow drift. */
+    int mode = (int)floor(position_mode + 0.5);
+    int preset = (int)floor(position_preset + 0.5);
+    if (mode == 1) {
+        float step_id = floor(beat_count / max(floor(jump_every + 0.5), 1.0));
+        preset = (int)floor(hash11(step_id * 3.17 + noise_seed) * 5.99);
+    }
+    float2 center = presetPosition(preset);
+    if (mode == 2)
+        center += float2(sin(time * 0.21) * 0.35, sin(time * 0.17 + 1.3) * 0.22);
+    float3 c = float3(center.x * aspect, center.y, 0.0);
+
+    float3 ro = float3(0.0, 0.0, -4.0);
+    float3 rd = normalize(float3(p, 3.2));
+    float R = max(object_size, 0.05) * 1.6;
+    float ax = tilt_x * 0.01745329;
+    float az = tilt_z * 0.01745329;
+    float3 lro = rotX(rotZ(ro - c, -az), -ax);
+    float3 lrd = rotX(rotZ(rd, -az), -ax);
+    float spin = time * spin_speed * 0.15915494 + a_spin * 0.06;
+
+    float code = 0.0;
+    float2 uvs;
+    float facing;
+    if (surfaceUV(lro, lrd, R, spin, false, uvs, facing)) {
+        float limb = lerp(1.0, smoothstep(0.0, 0.65, facing), saturate(limb_fade));
+        code = codeLayer(uvs, glitch) * limb;
+    }
+    if (back_side > 0.001 && surfaceUV(lro, lrd, R, spin, true, uvs, facing)) {
+        float limb = lerp(1.0, smoothstep(0.0, 0.65, facing), saturate(limb_fade));
+        code = max(code, codeLayer(uvs, glitch) * limb * saturate(back_side));
+    }
+
+    float flicker = 1.0 - saturate(signal_flicker) *
+        step(0.7, hash11(floor(time * 24.0) + floor(vert_in.uv.y * 60.0)));
+    code *= max(code_brightness, 0.0) * (1.0 + a_code * 0.8) * flicker;
+
+    /* Logo: screen center by default, or follows the code object. */
+    float2 lc = lerp(float2(0.0, 0.0), float2(c.x, c.y), saturate(logo_follow));
+    float ls = max(logo_size, 0.02) * (1.0 + a_logo * 0.15);
+    float2 luv = (p - lc) / (ls * 2.0);
+    luv = float2(luv.x + 0.5, 0.5 - luv.y);
+    float mask = 0.0;
+    float3 logo_col = float3(0.0, 0.0, 0.0);
+    /* Empty slots are the renderer's 1x1 black opaque fallback, which is
+     * empty everywhere; any real image differs at center or a corner. */
+    float logo_present = (isEmptyLogo(sampleLogo(float2(0.5, 0.5))) &&
+                          isEmptyLogo(sampleLogo(float2(0.02, 0.02))) &&
+                          isEmptyLogo(sampleLogo(float2(0.98, 0.98)))) ? 0.0 : 1.0;
+    if (luv.x >= 0.0 && luv.x <= 1.0 && luv.y >= 0.0 && luv.y <= 1.0) {
+        float4 l = sampleLogo(luv);
+        if (!isEmptyLogo(l)) {
+            float lum = dot(l.rgb, float3(0.299, 0.587, 0.114));
+            mask = saturate(l.a) * (logo_mono > 0.5 ? smoothstep(0.08, 0.5, lum) : 1.0);
+            float lb = max(logo_brightness, 0.0) * (1.0 + a_logo * 0.5);
+            logo_col = (logo_mono > 0.5 ? float3(1.0, 1.0, 1.0) : l.rgb) * lb;
+        }
+    }
+
+    /* Straight alpha: OBS multiplies color by alpha when compositing, so
+     * emitting the grey level as both color and alpha squared it (0.5 ->
+     * 0.25). Build premultiplied light, then divide it back out. */
+    /* Logo Clear Zone: dark gap in the code around the logo, as in the
+     * reference. Only applies while a logo is actually set. */
+    if (logo_present > 0.5 && logo_clear > 0.001) {
+        float2 d = (p - lc) / float2(ls * 1.35, ls);
+        float zone = 1.0 + saturate(logo_clear) * 1.5;
+        code *= smoothstep(zone * 0.85, zone * 1.1, length(d));
+    }
+    float code_a = saturate(code);
+    float3 premul = float3(code_a, code_a, code_a) * (1.0 - mask) +
+                    saturate(logo_col) * mask;
+    float alpha = saturate(code_a * (1.0 - mask) + mask);
+    float3 col = alpha > 0.0001 ? premul / alpha : float3(0.0, 0.0, 0.0);
+    return float4(saturate(col), alpha);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader  = PSCodeOrbit(vert_in);
+    }
+}

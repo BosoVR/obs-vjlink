@@ -2822,13 +2822,14 @@ const effectCategories = {
   plasma: { label: 'Plasma', effects: ['plasma_classic','lava_lamp','liquid_metal'] },
   particle: { label: 'Particles', effects: ['fire_emitter','galaxy_spiral','particle_storm','toxic_sludge'] },
   fractal: { label: 'Fractals', effects: ['mandelbrot_zoom','julia_set','ifs_fractal'] },
-  geometric: { label: 'Geometric', effects: ['kaleidoscope','voronoi','sacred_geometry','beat_blocks','beat_rings','logo_runner','logo_pulse','acid_mandala','type_animator','screen_ring','analog_name_field'] },
+  geometric: { label: 'Geometric', effects: ['kaleidoscope','voronoi','sacred_geometry','beat_blocks','beat_rings','logo_runner','logo_pulse','acid_mandala','type_animator','screen_ring','code_orbit','analog_name_field'] },
   glitch: { label: 'Glitch', effects: ['glitch_basic','rgb_split','datamosh','pixel_sort','mono_outline','ascii_art','brutalist_scan_glitch'] },
   retro: { label: 'Retro', effects: ['matrix_rain','crt_scanlines','crt_slit_field','vhs_glitch','virtual_drug','vaporwave_sunset'] },
   '3d': { label: '3D', effects: ['sphere_field','torus_knot','metaballs','logo_extrude_3d'] },
   audio_viz: { label: 'Audio Viz', effects: ['waveform_bars','spectrum_radial','beat_flash','laser_scan'] },
   postprocess: { label: 'Post-FX', effects: ['color_grade','feedback','displacement','bloom_pro','holographic_foil'] },
   flash: { label: 'Flash', effects: ['hardtechno_strobe','sidewinda_flash_objects','beat_cuts','strobe_hard','strobe_color','flash_kick','flash_snare','strobe_invert','flash_radial','strobe_gate','flash_shake','strobe_grid'] },
+  claude_test: { label: 'Claude', effects: ['ct_halftone','ct_ascii_terminal','ct_thermal_heatmap','ct_computer_vision','ct_acid_y2k','ct_y2k_bubble','ct_acid_wave','ct_hyper_bloom','ct_neo_swiss','ct_baugasm','ct_vaporwave_os','ct_biomorph','ct_micro_industrial','ct_industrial','ct_dreamscape','ct_surreal_3d'] },
 };
 
 const effectNames = {
@@ -2849,12 +2850,13 @@ const effectNames = {
   flash_snare:'Snare Flash', strobe_invert:'Invert Strobe', flash_radial:'Radial Flash',
   strobe_gate:'Strobe Gate', flash_shake:'Flash Shake', strobe_grid:'Strobe Grid',
   beat_cuts:'Beat Cuts',
+  ct_halftone:'CT Halftone Press', ct_ascii_terminal:'CT ASCII Terminal', ct_thermal_heatmap:'CT Thermal Heatmap', ct_computer_vision:'CT Computer Vision', ct_acid_y2k:'CT ACID Y2K', ct_y2k_bubble:'CT Y2K Bubble', ct_acid_wave:'CT Acid Wave', ct_hyper_bloom:'CT Hyper Bloom', ct_neo_swiss:'CT Neo Swiss', ct_baugasm:'CT Baugasm', ct_vaporwave_os:'CT Vaporwave OS', ct_biomorph:'CT Biomorph', ct_micro_industrial:'CT Micro Industrial', ct_industrial:'CT Industrial', ct_dreamscape:'CT Dreamscape', ct_surreal_3d:'CT 3D Surrealism',
   beat_blocks:'Beat Blocks', logo_runner:'Logo Runner', beat_rings:'Beat Rings',
   logo_pulse:'Logo Pulse', laser_scan:'Laser Scan',
   acid_mandala:'Acid Mandala', toxic_sludge:'Toxic Sludge', virtual_drug:'Virtual Drug',
   mono_outline:'Mono Outline', bloom_pro:'Bloom Pro', vaporwave_sunset:'Vaporwave Sunset',
   holographic_foil:'Holographic Foil', type_animator:'Type Animator',
-  screen_ring:'Screen Ring',
+  screen_ring:'Screen Ring', code_orbit:'Code Orbit',
   analog_name_field:'Analog Name Field',
   crt_slit_field:'CRT Slit Field',
   logo_extrude_3d:'Logo Extrude 3D',
@@ -2865,14 +2867,14 @@ const effectNames = {
 const NEW_EFFECTS = new Set([
   'hardtechno_strobe','acid_mandala','toxic_sludge','virtual_drug','glitch_basic',
   'mono_outline','bloom_pro','vaporwave_sunset','holographic_foil','type_animator',
-  'screen_ring','analog_name_field','crt_slit_field','logo_extrude_3d','brutalist_scan_glitch','sidewinda_flash_objects',
+  'screen_ring','code_orbit','analog_name_field','crt_slit_field','logo_extrude_3d','brutalist_scan_glitch','sidewinda_flash_objects',
 ]);
 
 const effectProGroups = {
   pro_main: {
     label: 'Main Visual',
     note: 'Standalone generators for the main VJ canvas',
-    effects: ['tunnel_classic','hex_tunnel','galaxy_tunnel','plasma_classic','lava_lamp','liquid_metal','fire_emitter','galaxy_spiral','particle_storm','mandelbrot_zoom','julia_set','ifs_fractal','kaleidoscope','voronoi','sacred_geometry','sphere_field','torus_knot','metaballs','logo_extrude_3d','matrix_rain','vaporwave_sunset','type_animator','screen_ring','analog_name_field','crt_slit_field','waveform_bars','spectrum_radial','laser_scan']
+    effects: ['tunnel_classic','hex_tunnel','galaxy_tunnel','plasma_classic','lava_lamp','liquid_metal','fire_emitter','galaxy_spiral','particle_storm','mandelbrot_zoom','julia_set','ifs_fractal','kaleidoscope','voronoi','sacred_geometry','sphere_field','torus_knot','metaballs','logo_extrude_3d','matrix_rain','vaporwave_sunset','type_animator','screen_ring','code_orbit','analog_name_field','crt_slit_field','waveform_bars','spectrum_radial','laser_scan']
   },
   pro_content: {
     label: 'Content FX',
@@ -3457,7 +3459,7 @@ const effectBasicGroups = {
   basic_live: {
     label: 'Live Deck',
     note: 'Fast looks for a livestream DJ screen',
-    effects: ['screen_ring','analog_name_field','crt_slit_field','sidewinda_flash_objects','logo_pulse','logo_runner','beat_rings','waveform_bars','spectrum_radial','laser_scan']
+    effects: ['screen_ring','code_orbit','analog_name_field','crt_slit_field','sidewinda_flash_objects','logo_pulse','logo_runner','beat_rings','waveform_bars','spectrum_radial','laser_scan']
   },
   basic_triggers: {
     label: 'Triggers',
@@ -3467,7 +3469,7 @@ const effectBasicGroups = {
   basic_brand: {
     label: 'Brand',
     note: 'Logo and name-focused visuals',
-    effects: ['screen_ring','analog_name_field','logo_extrude_3d','logo_pulse','logo_runner','type_animator']
+    effects: ['screen_ring','code_orbit','analog_name_field','logo_extrude_3d','logo_pulse','logo_runner','type_animator']
   }
 };
 

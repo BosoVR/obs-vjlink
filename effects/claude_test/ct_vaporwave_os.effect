@@ -1,0 +1,222 @@
+/*
+ * VJLink CLAUDE TEST - Vaporwave OS
+ * The non-synthwave side of vaporwave: pink/teal gradient, perspective
+ * checker or marble floor, fluted marble Greek columns, cascading
+ * Windows-95 windows that pop on the beat, leaping dolphin, VHS
+ * tracking tears and chroma bleed.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+
+uniform float window_count;   /* 0-6, default 3 */
+uniform float glitch_amount;  /* 0-1, default 0.3 */
+uniform float floor_mode;     /* 0 Checker 1 Marble */
+uniform float columns_on;     /* 0/1, default 1 */
+uniform float hue_shift;      /* 0-1, default 0 */
+uniform float audio_drive;    /* 0-2, default 1 */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float hash11(float p) { p = frac(p * 0.1031); p *= p + 33.33; p *= p + p; return frac(p); }
+float vnoise(float2 p)
+{
+    float2 i = floor(p); float2 f = frac(p); f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(hash21(i), hash21(i + float2(1, 0)), f.x),
+                lerp(hash21(i + float2(0, 1)), hash21(i + float2(1, 1)), f.x), f.y);
+}
+float fbm3(float2 p)
+{
+    float v = 0.0; float a = 0.5;
+    for (int i = 0; i < 3; i++) { v += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+    return v;
+}
+float3 hueRot(float3 c, float a)
+{
+    float3 k = float3(0.57735, 0.57735, 0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+float marble(float2 p)
+{
+    float v = sin(p.x * 6.0 + p.y * 2.0 + fbm3(p * 3.0) * 7.0);
+    return 0.82 + 0.13 * (1.0 - abs(v)) * (1.0 - abs(v)) - 0.12 * smoothstep(0.92, 1.0, 1.0 - abs(v));
+}
+float sdBox(float2 p, float2 b) { float2 d = abs(p) - b; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0); }
+
+float3 scene(float2 uv, float bass, float mids, float kick, float pulse)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    float aa = 1.5 / resolution.y;
+    float horizon = 0.62;
+
+    float3 pink = float3(1.0, 0.44, 0.81);
+    float3 teal = float3(0.0, 0.80, 0.80);
+    float3 lav  = float3(0.73, 0.58, 1.0);
+    float3 col = lerp(lerp(lav, pink, saturate(uv.y * 1.4)), teal, saturate(uv.x * 0.6 - uv.y * 0.3 + 0.1));
+
+    /* floor */
+    if (uv.y > horizon) {
+        float gy = uv.y - horizon;
+        float z = 0.18 / gy;
+        float2 fp = float2(p.x * z, z + time * (0.4 + bass * 0.6));
+        float3 fc;
+        if (floor_mode > 0.5) {
+            float m = marble(fp * 0.6);
+            fc = float3(0.93, 0.92, 0.95) * m;
+            float seam = max(step(0.97, frac(fp.x)), step(0.97, frac(fp.y)));
+            fc = lerp(fc, pink * 0.6, seam * 0.5);
+        } else {
+            float ck = fmod(floor(fp.x * 1.5) + floor(fp.y * 1.5), 2.0);
+            ck = abs(ck);
+            fc = lerp(float3(0.06, 0.03, 0.10), float3(0.95, 0.92, 1.0), ck);
+        }
+        fc *= 0.75 + pulse * 0.25 * (0.5 + bass);
+        col = lerp(fc, col, exp(-gy * 18.0) * 0.6);
+    }
+
+    /* fluted marble columns */
+    if (columns_on > 0.5) {
+        for (int k = 0; k < 2; k++) {
+            float cx = (k == 0) ? -0.62 * aspect / 1.78 : 0.62 * aspect / 1.78;
+            float2 cp = p - float2(cx, 0.02);
+            float shaft = sdBox(cp, float2(0.055, 0.30));
+            float cap = sdBox(cp - float2(0, -0.31), float2(0.085, 0.022));
+            float base = sdBox(cp - float2(0, 0.31), float2(0.08, 0.02));
+            float d = min(shaft, min(cap, base));
+            float m = 1.0 - smoothstep(-aa, aa, d);
+            float flute = 0.75 + 0.25 * abs(cos(cp.x / 0.055 * 3.14159 * 3.0));
+            float shade = (0.65 + 0.35 * cos(cp.x / 0.055 * 1.4)) * flute;
+            float3 mc = float3(0.93, 0.92, 0.95) * marble(cp * 8.0 + float2(k * 5.0, 0)) * shade;
+            if (cap < 0.0 || base < 0.0) mc = float3(0.93, 0.92, 0.95) * marble(cp * 9.0) * 0.95;
+            col = lerp(col, mc, m);
+        }
+    }
+
+    /* leaping dolphin every 8 beats */
+    float lt = frac((beat_count + beat_phase) / 8.0);
+    float dx = lerp(-0.9, 0.9, lt) * aspect / 1.78;
+    float dy = 0.12 - sin(lt * 3.14159) * 0.32;
+    float tang = atan2(-cos(lt * 3.14159) * 0.32 * 3.14159, 1.8 * aspect / 1.78);
+    float2 dq = p - float2(dx, dy);
+    float ca = cos(-tang); float sa = sin(-tang);
+    dq = float2(ca * dq.x - sa * dq.y, sa * dq.x + ca * dq.y);
+    float body = length(dq / float2(0.11, 0.032)) - 1.0;
+    float fin = length((dq - float2(-0.01, -0.035)) / float2(0.02, 0.025)) - 1.0;
+    float tail = length((dq - float2(-0.12, 0.0)) / float2(0.018, 0.045)) - 1.0;
+    float dd = min(body, min(fin, tail));
+    float dm = 1.0 - smoothstep(-0.05, 0.05, dd);
+    float3 dc = lerp(float3(0.30, 0.55, 0.75), float3(0.75, 0.90, 1.0), saturate(-dq.y * 12.0 + 0.5));
+    col = lerp(col, dc, dm * step(0.02, lt) * step(lt, 0.98));
+
+    /* Win95 windows */
+    int nw = (int)floor(window_count + 0.5);
+    float wseed = floor(beat_count / 8.0);
+    float wph = frac((beat_count + beat_phase) / 8.0);
+    for (int i = 0; i < 6; i++) {
+        if (i < nw) {
+            float fi = (float)i + wseed * 5.0;
+            float2 wc = float2((hash11(fi) - 0.5) * 0.9 * aspect, (hash11(fi + 2.0) - 0.5) * 0.45 - 0.05);
+            wc += float2(sin(time * 0.2 + fi), cos(time * 0.17 + fi)) * 0.02;
+            float2 ws = float2(0.16 + hash11(fi + 4.0) * 0.12, 0.10 + hash11(fi + 6.0) * 0.08);
+            float popT = saturate(wph * 8.0 - (float)i * 0.6);
+            float pop = popT <= 0.0 ? 0.0 : (1.0 + sin(popT * 3.14159) * 0.18 * (1.0 - popT)) * step(0.001, popT);
+            pop *= 1.0 + kick * 0.04;
+            if (pop > 0.0) {
+                float2 wp = (p - wc) / pop;
+                float d = sdBox(wp, ws);
+                if (d < 0.0) {
+                    float3 wcol = float3(0.75, 0.75, 0.75);
+                    /* bevel */
+                    float2 e = ws - abs(wp);
+                    float bev = min(e.x, e.y);
+                    if (bev < 0.004) wcol = (wp.x < 0.0 && wp.y < 0.0) || (wp.x < 0.0 && e.x < e.y) || (wp.y < 0.0 && e.y < e.x) ? float3(1, 1, 1) : float3(0.3, 0.3, 0.3);
+                    /* title bar */
+                    float tb = wp.y + ws.y;
+                    if (tb > 0.008 && tb < 0.036 && e.x > 0.008) {
+                        float gx = (wp.x + ws.x) / (2.0 * ws.x);
+                        wcol = lerp(float3(0.0, 0.0, 0.5), float3(0.06, 0.52, 0.82), gx);
+                        for (int b = 0; b < 3; b++) {
+                            float2 bp = wp - float2(ws.x - 0.018 - (float)b * 0.022, -ws.y + 0.022);
+                            if (sdBox(bp, float2(0.008, 0.008)) < 0.0) wcol = float3(0.75, 0.75, 0.75);
+                            if (b == 0 && abs(abs(bp.x) - abs(bp.y)) < 0.0015 && abs(bp.x) < 0.005) wcol = float3(0, 0, 0);
+                        }
+                    }
+                    /* content: gradient + progress bar driven by mids */
+                    if (tb > 0.045 && e.x > 0.012 && e.y > 0.012) {
+                        float2 cuv = (wp + ws) / (2.0 * ws);
+                        wcol = lerp(teal, pink, cuv.x + sin(cuv.y * 6.0 + time) * 0.1);
+                        float pb = abs(cuv.y - 0.78);
+                        if (pb < 0.06) {
+                            wcol = float3(1, 1, 1);
+                            float prog = frac(time * 0.1 + hash11(fi)) * (0.6 + mids * 0.4);
+                            if (cuv.x < prog && frac(cuv.x * 20.0) < 0.75 && pb < 0.04) wcol = float3(0.0, 0.0, 0.5);
+                        }
+                    }
+                    col = wcol;
+                } else {
+                    /* drop shadow */
+                    float sh = sdBox(wp - float2(0.012, 0.012), ws);
+                    col *= 1.0 - (1.0 - smoothstep(0.0, 0.004, sh)) * 0.35;
+                }
+            }
+        }
+    }
+    return col;
+}
+
+float4 PSVaporwaveOS(VertInOut vert_in) : TARGET
+{
+    float2 uv = vert_in.uv;
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
+    float treb = saturate(bands.w * ad);
+    float kick = saturate(kick_onset * ad);
+    float pulse = pow(saturate(1.0 - beat_phase), 3.0);
+
+    /* VHS tracking tear */
+    float g = glitch_amount * (0.3 + treb + kick * 0.8);
+    float band = floor(uv.y * 24.0);
+    float tear = step(1.0 - g * 0.35, hash21(float2(band, floor(time * 10.0))));
+    float2 suv = uv;
+    suv.x += tear * (hash21(float2(band, floor(time * 30.0))) - 0.5) * 0.08;
+    suv.x += sin(uv.y * 300.0 + time * 40.0) * 0.0008 * g;
+
+    float3 col = scene(suv, bass, mids, kick, pulse);
+    float ca = (0.002 + g * 0.006);
+    col.r = scene(suv + float2(ca, 0.0), bass, mids, kick, pulse).r;
+
+    /* palette swap / hue shift every 8 beats on glitch */
+    float hs = hue_shift * 6.2831 + step(0.5, glitch_amount) * step(0.9, frac(beat_count / 8.0)) * 3.14159;
+    col = hueRot(col, hs);
+
+    /* scanlines + noise */
+    col *= 0.9 + 0.1 * sin(uv.y * resolution.y * 3.14159);
+    col += (hash21(uv * resolution + frac(time) * 50.0) - 0.5) * 0.06 * (0.4 + g);
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSVaporwaveOS(vert_in);
+    }
+}

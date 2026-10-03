@@ -1,0 +1,87 @@
+{
+  "id": "ct_neo_swiss",
+  "name": "CT Neo Swiss",
+  "category": "claude_test",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Swiss grid: red/black blocks with expo wipes, growing rules, giant beat counter, jumping red disc.",
+  "params": [
+    {
+      "name": "grid_cols",
+      "label": "Grid Columns",
+      "type": "float",
+      "default": 12,
+      "min": 2,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "name": "red_amount",
+      "label": "Red Amount",
+      "type": "float",
+      "default": 0.35,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "rotation_step",
+      "label": "Rotation",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "options": [
+        "0 deg",
+        "15 deg",
+        "-15 deg",
+        "45 deg"
+      ]
+    },
+    {
+      "name": "reflow_beats",
+      "label": "Reflow Beats",
+      "type": "float",
+      "default": 4,
+      "min": 1,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "name": "line_weight",
+      "label": "Rule Weight",
+      "type": "float",
+      "default": 0.012,
+      "min": 0.002,
+      "max": 0.05,
+      "step": 0.001
+    },
+    {
+      "name": "invert",
+      "label": "Background",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "options": [
+        "Paper",
+        "Club Black"
+      ]
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Drive",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    }
+  ]
+}

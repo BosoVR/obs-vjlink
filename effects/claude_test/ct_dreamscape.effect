@@ -1,0 +1,183 @@
+/*
+ * VJLink CLAUDE TEST - Dreamscape
+ * Dreamcore / ethereal: pastel sky, hazy sun, layered parallax clouds,
+ * floating islands (one with a lone doorway), mirror cloud-sea with
+ * beat ripples, dust motes, soft bloom. No hard flashes.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+
+uniform float cloud_density;  /* 0-1.5, default 0.7 */
+uniform float fog_amount;     /* 0-1, default 0.5 */
+uniform float island_count;   /* 0-5, default 3 */
+uniform float drift_speed;    /* 0-1, default 0.2 */
+uniform float glow;           /* 0-2, default 0.8 */
+uniform float audio_drive;    /* 0-2, default 1 */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float hash11(float p) { p = frac(p * 0.1031); p *= p + 33.33; p *= p + p; return frac(p); }
+float vnoise(float2 p)
+{
+    float2 i = floor(p); float2 f = frac(p); f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(hash21(i), hash21(i + float2(1, 0)), f.x),
+                lerp(hash21(i + float2(0, 1)), hash21(i + float2(1, 1)), f.x), f.y);
+}
+float fbm(float2 p)
+{
+    float v = 0.0; float a = 0.5;
+    for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+    return v;
+}
+float sdBox(float2 p, float2 b) { float2 d = abs(p) - b; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0); }
+
+float3 sky(float2 p, float y, float hueT)
+{
+    float3 a = float3(0.70, 0.82, 1.00);
+    float3 b = float3(1.00, 0.78, 0.88);
+    float3 c = float3(1.00, 0.93, 0.70);
+    float3 l = float3(0.82, 0.74, 1.00);
+    float3 top = lerp(a, l, 0.5 + 0.5 * sin(hueT));
+    float3 col = lerp(top, b, smoothstep(-0.5, 0.05, y));
+    col = lerp(col, c, smoothstep(-0.05, 0.12, y));
+    return col;
+}
+
+/* returns (cover, scene colour) for upper half */
+float3 world(float2 p, float t, float bass, float mids, float treb, float pulse, float hueT)
+{
+    float horizon = 0.12;
+    float3 col = sky(p, p.y, hueT);
+
+    /* hazy sun */
+    float2 sp = p - float2(0.35, -0.12);
+    float sd = length(sp);
+    col = lerp(col, float3(1.0, 0.97, 0.88), (1.0 - smoothstep(0.075, 0.09, sd)) * 0.8);
+    col += float3(1.0, 0.85, 0.80) * exp(-sd * 5.0) * 0.35 * glow * (1.0 + pulse * 0.25 * bass);
+
+    /* stars top */
+    float st = step(0.997, hash21(floor((p + 2.0) * 180.0)));
+    col += st * (0.5 + 0.5 * sin(t * 4.0 + p.x * 90.0)) * (0.3 + treb) * smoothstep(-0.1, -0.45, p.y);
+
+    /* parallax cloud sheets */
+    for (int i = 0; i < 3; i++) {
+        float fi = (float)i;
+        float sc = 1.5 + fi * 1.2;
+        float2 cp = p * float2(sc, sc * 2.4) + float2(t * (0.05 + fi * 0.04), fi * 3.1);
+        float evo = time * 0.02 * (1.0 + mids * 2.0);
+        float d = fbm(cp + evo) - (0.62 - cloud_density * 0.25) + fi * 0.03;
+        float band = smoothstep(-0.45 + fi * 0.08, -0.05 + fi * 0.05, p.y) * smoothstep(horizon + 0.02, horizon - 0.06, p.y);
+        float a = smoothstep(0.0, 0.18, d) * band;
+        float3 cc = lerp(float3(1.0, 0.95, 1.0), float3(0.98, 0.82, 0.90), fi * 0.35);
+        cc = lerp(cc, float3(0.82, 0.74, 1.0), smoothstep(0.1, 0.0, d) * 0.4);
+        col = lerp(col, cc, a * 0.85);
+    }
+
+    /* floating islands */
+    int ni = (int)floor(island_count + 0.5);
+    for (int k = 0; k < 5; k++) {
+        if (k < ni) {
+            float fk = (float)k;
+            float depth = 0.5 + hash11(fk + 1.0) * 0.5;      /* 1 = near */
+            float2 c = float2((hash11(fk * 3.1) - 0.5) * 1.5 + sin(t * 0.03 + fk) * 0.05,
+                              -0.12 - hash11(fk * 5.7) * 0.18 + sin((beat_count + beat_phase) * 0.785 + fk) * 0.012);
+            float w = 0.08 + 0.10 * depth;
+            float2 q = (p - c) / w;
+            float top = q.y + 0.08 * vnoise(float2(q.x * 4.0, fk));
+            float rock = max(abs(q.x) - (1.0 - max(q.y, 0.0) * 0.9) + 0.25 * vnoise(q * 3.0 + fk), -top);
+            rock = max(rock, q.y - 1.1);
+            float grass = max(abs(q.x) - 1.02, abs(top + 0.03) - 0.07);
+            float m = 1.0 - smoothstep(-0.02, 0.02, rock);
+            float gm = 1.0 - smoothstep(-0.02, 0.02, grass);
+            float3 rc = lerp(float3(0.62, 0.55, 0.78), float3(0.45, 0.38, 0.62), saturate(q.y));
+            float3 gc = float3(0.55, 0.95, 0.80);
+            float3 ic = lerp(rc, gc, gm);
+            /* lone doorway on first island */
+            if (k == 0) {
+                float door = sdBox(q - float2(0.15, -0.30), float2(0.12, 0.22));
+                float frame = abs(door) - 0.025;
+                if (door < 0.0) ic = float3(1.0, 0.93, 0.70) * (1.2 + glow * 0.3);
+                if (frame < 0.0) ic = float3(0.96, 0.95, 1.0);
+                m = max(m, step(door, 0.025) * step(-0.55, q.y - 0.0) * step(q.y, 0.0));
+                col += float3(1.0, 0.9, 0.7) * exp(-max(door, 0.0) * 12.0) * 0.15 * glow;
+            }
+            ic = lerp(ic, sky(p, p.y, hueT), (1.0 - depth) * fog_amount * 0.8);
+            col = lerp(col, ic, saturate(m + gm));
+        }
+    }
+    return col;
+}
+
+float4 PSDreamscape(VertInOut vert_in) : TARGET
+{
+    float2 uv = vert_in.uv;
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
+    float treb = saturate(bands.w * ad);
+    float kick = saturate(kick_onset * ad);
+    float pulse = pow(saturate(1.0 - beat_phase), 2.0);
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    p += float2(sin(time * 0.1), cos(time * 0.13)) * 0.01;
+    float t = time * (0.2 + drift_speed * 2.0);
+    float hueT = (beat_count / 16.0) * 1.2 + time * 0.02;
+    float horizon = 0.12;
+
+    float3 col;
+    if (p.y < horizon) {
+        col = world(p, t, bass, mids, treb, pulse, hueT);
+    } else {
+        /* mirror cloud-sea with ripples */
+        float dy = p.y - horizon;
+        float2 rp = float2(p.x, horizon - dy);
+        float rr = length(float2(p.x, dy * 3.0));
+        float ripple = sin(rr * 60.0 - beat_phase * 12.0) * exp(-abs(rr - beat_phase * 0.8) * 8.0) * (0.3 + kick * 0.7);
+        rp.x += ripple * 0.006 + sin(dy * 120.0 + time * 2.0) * 0.002;
+        rp.y += ripple * 0.004;
+        col = world(rp, t, bass, mids, treb, pulse, hueT);
+        col = lerp(col, float3(0.82, 0.74, 1.0), 0.25 + dy * 0.6);
+        col += float3(1.0, 1.0, 1.0) * smoothstep(0.92, 1.0, sin(p.x * 30.0 + dy * 200.0 + time)) * 0.05;
+    }
+
+    /* horizon fog band */
+    col = lerp(col, float3(0.96, 0.95, 1.0), exp(-abs(p.y - horizon) * 18.0) * fog_amount * 0.7);
+
+    /* dust motes */
+    float2 mg = (p + float2(time * 0.01, -time * 0.02)) * 40.0;
+    float2 mid_ = frac(mg) - 0.5;
+    float mh = hash21(floor(mg));
+    float mote = step(0.985 - treb * 0.02, mh) * exp(-dot(mid_, mid_) * 60.0);
+    col += mote * 0.6 * (0.5 + 0.5 * sin(time * 2.0 + mh * 30.0));
+
+    /* soft bloom swell + grain + vignette */
+    float l = dot(col, float3(0.299, 0.587, 0.114));
+    col += col * smoothstep(0.7, 1.0, l) * glow * (0.15 + bass * 0.2 + kick * 0.15);
+    col += (hash21(uv * resolution + frac(time) * 33.0) - 0.5) * 0.03;
+    col *= 1.0 - 0.35 * dot(uv - 0.5, uv - 0.5) * 2.0;
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSDreamscape(vert_in);
+    }
+}

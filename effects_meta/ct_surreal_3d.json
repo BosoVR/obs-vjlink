@@ -1,0 +1,70 @@
+{
+  "id": "ct_surreal_3d",
+  "name": "CT 3D Surrealism",
+  "category": "claude_test",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Raymarched surreal stage: arch corridor, floating chrome sphere, orbs and ring, soft shadows.",
+  "params": [
+    {
+      "name": "arch_spacing",
+      "label": "Arch Spacing",
+      "type": "float",
+      "default": 4,
+      "min": 2,
+      "max": 10,
+      "step": 0.5
+    },
+    {
+      "name": "float_amount",
+      "label": "Float",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.05
+    },
+    {
+      "name": "chrome_mix",
+      "label": "Chrome",
+      "type": "float",
+      "default": 0.7,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "sun_angle",
+      "label": "Sun Angle",
+      "type": "float",
+      "default": 25,
+      "min": 5,
+      "max": 80,
+      "step": 1
+    },
+    {
+      "name": "camera_speed",
+      "label": "Camera Speed",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 3,
+      "step": 0.05
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Drive",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    }
+  ]
+}

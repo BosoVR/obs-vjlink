@@ -387,6 +387,33 @@ static void set_effect_float_by_name(struct vjlink_effect_entry *entry,
 		gs_effect_set_float(param, value);
 }
 
+/* Mirrors haloLayerAudio() in screen_ring.effect so mesh geometry and the
+ * shader layers react to the same source selection. */
+static float halo_layer_audio(const struct vjlink_effect_node *node,
+                              const struct vjlink_context *ctx,
+                              const char *src_param, float src_default,
+                              const char *amt_param, float amt_default)
+{
+	int src = (int)floorf(node_param_value(node, src_param, src_default) + 0.5f);
+	float v = 0.0f;
+	if (src >= 1 && src <= 4)
+		v = fmaxf(ctx->bands[src - 1], ctx->bands_raw[src - 1]);
+	else if (src == 5)
+		v = ctx->rms * 2.0f;
+	else if (src == 6)
+		v = powf(clampf_local(1.0f - ctx->beat_phase, 0.0f, 1.0f), 3.0f);
+	else if (src == 7)
+		v = ctx->kick_onset;
+	else if (src == 8)
+		v = ctx->snare_onset;
+	else if (src == 9)
+		v = ctx->onset_strength;
+	float amt = amt_param ? node_param_value(node, amt_param, amt_default)
+	                      : amt_default;
+	return clampf_local(v, 0.0f, 1.0f) * fmaxf(amt, 0.0f) *
+	       fmaxf(node_param_value(node, "layer_audio_master", 1.0f), 0.0f);
+}
+
 static float halo_reference_exposure(float local_time)
 {
 	/* Typography exposure follows the visible words in the reference. A
@@ -418,6 +445,34 @@ static float halo_reference_roll(float local_time)
 	static const float degrees[] = {
 		8.0f, 10.0f, 10.0f, -16.0f, -5.0f, 13.0f,
 		9.0f, 6.0f, -10.0f, -5.0f, 8.0f,
+	};
+	float phase = fmodf(fmaxf(local_time, 0.0f), 4.79f);
+	for (size_t i = 1; i < sizeof(seconds) / sizeof(seconds[0]); ++i) {
+		if (phase > seconds[i]) continue;
+		float blend = (phase - seconds[i - 1]) /
+		              (seconds[i] - seconds[i - 1]);
+		blend = blend * blend * (3.0f - 2.0f * blend);
+		return degrees[i - 1] +
+		       (degrees[i] - degrees[i - 1]) * blend;
+	}
+	return degrees[0];
+}
+
+static float halo_reference_pitch(float local_time)
+{
+	/* Full 158-frame table of HALO SCREEN.gif (frame-table-page1..4):
+	 * negative = viewed from above (large near words low), positive =
+	 * viewed from below (large words high). Frames 24-48 and 112-135 are
+	 * from below; 63-89 and the loop end are the most open from above. */
+	static const float seconds[] = {
+		0.000f, 0.650f, 0.800f, 1.400f, 1.550f, 1.850f, 2.050f,
+		2.650f, 2.850f, 3.300f, 3.450f, 3.700f, 4.050f, 4.250f,
+		4.600f, 4.790f,
+	};
+	static const float degrees[] = {
+		-6.0f, -6.0f, 8.0f, 8.0f, -4.0f, -4.0f, -12.0f,
+		-12.0f, -6.0f, -6.0f, 6.0f, 8.0f, 8.0f, -6.0f,
+		-12.0f, -6.0f,
 	};
 	float phase = fmodf(fmaxf(local_time, 0.0f), 4.79f);
 	for (size_t i = 1; i < sizeof(seconds) / sizeof(seconds[0]); ++i) {
@@ -674,8 +729,14 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 		float tilt = node_param_value(node, "screen_tilt", 25.0f);
 		float t = halo_time;
 		float exposure = halo_reference_exposure(t);
-		float roll_motion = halo_reference_roll(t) *
-		                    clampf_local(swing / 0.28f, 0.0f, 2.5f);
+		/* Cut layer: hits briefly dim the typography together with the
+		 * backdrop's temporal cuts; text layer pulses ring geometry. */
+		float cut_level = halo_layer_audio(node, ctx, "cut_audio_src", 7.0f,
+		                                   "cut_audio_amt", 0.35f);
+		exposure *= 1.0f - 0.65f * clampf_local((cut_level - 0.30f) * 1.6f,
+		                                        0.0f, 1.0f);
+		float text_level = halo_layer_audio(node, ctx, "text_audio_src", 6.0f,
+		                                    "text_audio_amt", 0.5f);
 		float vertical_control = node_param_value(
 			node, "screen_y_motion", 0.42f);
 		float vertical_sweep =
@@ -684,9 +745,51 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 		float group_y = -0.05f + vertical_sweep * 0.48f;
 		float ring_band_height = node_param_value(
 			node, "screen_height", 0.48f);
+		/* In all 158 reference frames the ring band stays inside roughly
+		 * 10-88 % of the frame WIDTH, both curved ends visible. Size the
+		 * nearest ring from the canvas aspect so its widest projected
+		 * point lands at Ring Screen Width; a fixed diameter left 16:9
+		 * canvases (narrower than the 2.5:1 GIF) with rings off-screen.
+		 * For a circle of radius r centered at distance d the widest view
+		 * tangent is r / sqrt(d^2 - r^2). */
+		float screen_fraction = clampf_local(node_param_value(
+			node, "ring_screen_width", 0.78f), 0.2f, 1.4f);
+		float edge_tan = screen_fraction * tanf(27.0f * VJLINK_DEG_TO_RAD) *
+		                 aspect;
+		float fitted_diameter = 2.0f * 5.20f * edge_tan /
+		                        sqrtf(1.0f + edge_tan * edge_tan);
+		/* Ring Size stays a relative multiplier around its default. */
+		float size_factor = (4.35f + ring_size * 0.38f) /
+		                    (4.35f + 1.18f * 0.38f);
+		/* Moves rings and logo together so the logo stays concentric. */
+		float halo_ring_y_offset = node_param_value(
+			node, "ring_y_offset", -0.02f);
+		/* Negative = viewed from above (near words low). The reference
+		 * pitch curve alternates above/below; the offset adds to it. */
+		float pitch_offset_deg = node_param_value(
+			node, "ring_view_pitch", 0.0f);
+		float reference_tilt = node_param_value(
+			node, "ring_reference_tilt", 1.0f);
+		/* Ring Motion Mode: Group moves every ring with one phase and
+		 * the Ring 1 Wobble strength; Individual gives each ring its own
+		 * phase through the reference curves and its own Wobble. */
+		static const char *wobble_params[] = {
+			"ring_wobble_1", "ring_wobble_2", "ring_wobble_3",
+			"ring_wobble_4", "ring_wobble_5"};
+		static const float wobble_defaults[] = {
+			1.0f, 0.6f, 1.35f, 0.8f, 1.15f};
+		bool individual_motion = node_param_value(
+			node, "ring_motion_mode", 1.0f) > 0.5f;
+		float swing_scale = clampf_local(swing / 0.28f, 0.0f, 2.5f);
 		float ring_height = (0.16f + ring_band_height * 0.25f) *
-		                    text_scale;
-		float ring_diameter = 4.35f + ring_size * 0.38f;
+		                    text_scale *
+		                    (1.0f + text_level * 0.16f);
+		float ring_diameter = fitted_diameter * size_factor *
+		                      (1.0f + text_level * 0.04f);
+		/* The shader repeats words by diameter so glyphs keep their aspect
+		 * (4.79 = the original fixed diameter). */
+		set_effect_float_by_name(node->entry, "ring_view_scale",
+		                         fitted_diameter * size_factor / 4.79f);
 		/* The rings share the logo's center. Each farther ring must have a
 		 * visibly smaller projected radius; depth alone let their carrier
 		 * bands collapse into one dark shape. Pair controls affect both
@@ -699,8 +802,28 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 		for (int layer = count - 1; layer >= 0; --layer) {
 			float depth = (float)layer;
 			float centered = depth - (float)(count - 1) * 0.5f;
-			float y = group_y;
-			float distance = 4.90f;
+			/* Larger rings tilt their near side toward the top edge; keep
+			 * the whole band inside the frame like the reference. */
+			int wi = layer < 5 ? layer : 4;
+			float wobble = individual_motion
+				? node_param_value(node, wobble_params[wi], wobble_defaults[wi])
+				: node_param_value(node, wobble_params[0], wobble_defaults[0]);
+			wobble = clampf_local(wobble, 0.0f, 3.0f);
+			/* Individual rings run through the reference loop offset in
+			 * time; Group keeps them on one phase. */
+			float motion_depth = individual_motion ? depth : 0.0f;
+			float lt = t + motion_depth * 1.37f;
+			float ring_sweep =
+				(0.22f * sinf(lt * 0.62f + motion_depth * 1.9f) +
+				 0.10f * sinf(lt * 1.11f + motion_depth * 0.7f)) *
+				(vertical_control / 0.42f) * wobble;
+			float y = -0.05f + ring_sweep * 0.48f + halo_ring_y_offset;
+			float ring_view_pitch = (pitch_offset_deg +
+				halo_reference_pitch(lt) * reference_tilt * wobble) *
+				VJLINK_DEG_TO_RAD;
+			float ring_roll_motion = halo_reference_roll(lt) *
+			                         swing_scale * wobble;
+			float distance = 5.20f;
 			float radius_scale = 1.0f;
 			for (int gap = 0; gap < layer; ++gap) {
 				float pair_spacing = clampf_local(node_param_value(
@@ -710,16 +833,18 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 			}
 			float z = -distance;
 			float diameter = ring_diameter * radius_scale;
-			float pitch = 0.19f + ((layer % 2) ? 0.08f : -0.08f) +
-			              sinf(t * (0.51f + depth * 0.08f) +
-			                   depth * 1.7f) * swing * 0.35f;
+			/* Reference: near (large) words sit low, far words high, i.e.
+			 * the camera looks down onto the rings. */
+			float pitch = ring_view_pitch + ((layer % 2) ? 0.04f : -0.04f) +
+			              sinf(t * (0.51f + motion_depth * 0.08f) +
+			                   motion_depth * 1.7f) * swing * 0.35f * wobble;
 			float text_scroll =
 				(ring_phase * (0.80f + depth * 0.13f) +
 				 depth * 1.13f) / 6.2831853f;
 			float roll = (-(tilt - 25.0f) * 0.72f - 5.0f +
-			              roll_motion * (0.62f + depth * 0.17f) +
-			              sinf(t * (0.74f + depth * 0.09f) +
-			                   depth * 2.1f) * swing * 26.0f +
+			              ring_roll_motion * (0.62f + motion_depth * 0.17f) +
+			              sinf(t * (0.74f + motion_depth * 0.09f) +
+			                   motion_depth * 2.1f) * swing * 26.0f * wobble +
 			              centered * 5.0f) * VJLINK_DEG_TO_RAD;
 			if (random_tilt) {
 				uint32_t step = beat_jump ? ctx->beat_count :
@@ -741,9 +866,9 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 						0x27d4eb2dU) - target_pitch) * blend;
 				}
 				roll = (-(tilt - 25.0f) * 0.38f - 5.0f +
-				        target_roll * swing * 55.0f) *
+				        target_roll * swing * 55.0f * wobble) *
 				       VJLINK_DEG_TO_RAD;
-				pitch = target_pitch * swing * 0.72f;
+				pitch = target_pitch * swing * 0.72f * wobble;
 			}
 			float alpha = exposure * powf(0.89f, depth);
 			draw_mesh_object(node, text_ring, input_tex, prev_tex,
@@ -762,23 +887,38 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 			"logo_sway_angle", 40.0f);
 		float logo_yaw = sinf(t * (0.75f + fabsf(logo_spin_y) * 2.0f)) *
 		                 logo_sway_angle * VJLINK_DEG_TO_RAD;
+		float logo_level = halo_layer_audio(node, ctx, "logo_audio_src", 5.0f,
+			NULL, 1.0f);
 		float logo_alpha = clampf_local(
 			exposure * (0.78f +
 			 node_param_value(node, "logo_audio_brightness", 0.6f) *
-			 (clampf_local(ctx->rms * 2.0f, 0.0f, 1.0f) * 0.48f +
+			 (clampf_local(logo_level, 0.0f, 1.0f) * 0.48f +
 			  hit * react * pulse * 0.30f)),
 			0.0f, 1.0f);
+		/* The enlarged rings reach z = -1.35 in front; place the logo
+		 * ahead of that band and shrink it to keep its projected size. */
+		const float logo_z = 1.15f;
+		const float logo_depth_scale = logo_z / 2.15f;
+		/* Default: logo fixed at screen center. Being much nearer to the
+		 * camera, following the rings' vertical sweep amplified it ~4.5x
+		 * and pushed the logo toward the top edge. */
+		float logo_follow = clampf_local(node_param_value(
+			node, "logo_follow_rings", 0.0f), 0.0f, 1.0f);
+		float logo_y = node_param_value(node, "logo_y_offset", 0.0f) *
+		               logo_depth_scale +
+		               logo_follow * (group_y + halo_ring_y_offset) *
+		               (logo_z / 5.20f);
 		/* A bright placeholder torus was dominating the image as a white
 		 * donut. Only render a center object when an actual baked mesh exists.
 		 * Workshop meshes use Y-up; OBS projects positive Y downward here. */
 		if (baked_logo) draw_mesh_object(node, logo_mesh, input_tex, prev_tex,
 		                 comp->width, comp->height, has_real_input,
 		                 logo_mesh_kind, 0.0f, logo_alpha, 0.0f,
-		                 0.0f, group_y,
-		                 -(2.15f - bounce * 0.28f),
-		                 logo_size * 1.8f * (1.0f + bounce * 0.18f),
-		                 -logo_size * 1.8f * (1.0f + bounce * 0.18f),
-		                 logo_size * 1.8f * (1.0f + bounce * 0.18f),
+		                 0.0f, logo_y,
+		                 -(logo_z - bounce * 0.28f * logo_depth_scale),
+		                 logo_size * 1.8f * logo_depth_scale * (1.0f + bounce * 0.18f),
+		                 -logo_size * 1.8f * logo_depth_scale * (1.0f + bounce * 0.18f),
+		                 logo_size * 1.8f * logo_depth_scale * (1.0f + bounce * 0.18f),
 		                 0.0f, logo_yaw, 0.0f);
 	} else {
 		float size = node_param_value(node, "size", 0.38f);

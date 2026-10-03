@@ -33,6 +33,8 @@ static gs_image_file_t g_halo_damage_image;
 static bool g_halo_damage_attempted = false;
 static gs_image_file_t g_halo_motion_image;
 static bool g_halo_motion_attempted = false;
+static gs_image_file_t g_code_font_image;
+static bool g_code_font_attempted = false;
 
 static gs_texture_t *halo_font_texture(void)
 {
@@ -53,6 +55,29 @@ static gs_texture_t *halo_font_texture(void)
 		}
 	}
 	return g_halo_font_image.texture;
+}
+
+/* Monospace ASCII 32..126 atlas (tools/build_code_font_atlas.ps1), bound
+ * to any effect that declares code_font_tex. */
+static gs_texture_t *code_font_texture(void)
+{
+	if (!g_code_font_attempted) {
+		g_code_font_attempted = true;
+		char *path = obs_module_file("effects/assets/code_mono_atlas.png");
+		if (path) {
+			gs_image_file_init(&g_code_font_image, path);
+			if (g_code_font_image.loaded)
+				gs_image_file_init_texture(&g_code_font_image);
+			blog(g_code_font_image.texture ? LOG_INFO : LOG_WARNING,
+			     "[VJLink] Code font atlas %s: decoded=%d gpu=%d",
+			     path, g_code_font_image.loaded != 0,
+			     g_code_font_image.texture != NULL);
+			bfree(path);
+		} else {
+			blog(LOG_WARNING, "[VJLink] Code font atlas path unavailable");
+		}
+	}
+	return g_code_font_image.texture;
 }
 
 static gs_texture_t *halo_damage_texture(void)
@@ -101,7 +126,7 @@ static gs_texture_t *halo_motion_texture(void)
 static const char *effect_categories[] = {
 	"tunnel", "plasma", "particles", "fractal",
 	"geometric", "glitch", "retro", "audio_viz",
-	"postprocess", "3d", "flash", "common",
+	"postprocess", "3d", "flash", "claude_test", "common",
 	NULL
 };
 
@@ -378,6 +403,8 @@ void vjlink_effect_system_shutdown(void)
 	g_halo_damage_attempted = false;
 	memset(&g_halo_motion_image, 0, sizeof(g_halo_motion_image));
 	g_halo_motion_attempted = false;
+	memset(&g_code_font_image, 0, sizeof(g_code_font_image));
+	g_code_font_attempted = false;
 
 	g_effect_count = 0;
 	g_initialized = false;
@@ -725,6 +752,15 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 	if (entry->p_logo_tex3)
 		gs_effect_set_texture(entry->p_logo_tex3,
 			ctx->logo_texture3 ? ctx->logo_texture3 : g_fallback_tex);
+	{
+		gs_eparam_t *code_font = gs_effect_get_param_by_name(entry->effect,
+			"code_font_tex");
+		if (code_font) {
+			gs_texture_t *texture = code_font_texture();
+			gs_effect_set_texture(code_font,
+			                      texture ? texture : g_fallback_tex);
+		}
+	}
 	if (strcmp(entry->id, "screen_ring") == 0) {
 		gs_eparam_t *font = gs_effect_get_param_by_name(entry->effect,
 			"halo_font_tex");

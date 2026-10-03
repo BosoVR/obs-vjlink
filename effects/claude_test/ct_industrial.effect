@@ -1,0 +1,154 @@
+/*
+ * VJLink CLAUDE TEST - Industrial
+ * Warehouse techno machinery: big rotating fan behind a grate throwing
+ * sodium-light god rays through smoke, slamming pistons on the kick,
+ * concrete/rust walls, red warning beacon, sparks, strobe and shake.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+
+uniform float strobe_amount;  /* 0-1, default 0.4 */
+uniform float smoke_density;  /* 0-1, default 0.45 */
+uniform float light_temp;     /* 0 sodium .. 1 cold white, default 0.2 */
+uniform float rust;           /* 0-1, default 0.3 */
+uniform float shake_amount;   /* 0-1, default 0.35 */
+uniform float fan_blades;     /* 3-9, default 5 */
+uniform float audio_drive;    /* 0-2, default 1 */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float vnoise(float2 p)
+{
+    float2 i = floor(p); float2 f = frac(p); f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(hash21(i), hash21(i + float2(1, 0)), f.x),
+                lerp(hash21(i + float2(0, 1)), hash21(i + float2(1, 1)), f.x), f.y);
+}
+float fbm(float2 p)
+{
+    float v = 0.0; float a = 0.5;
+    for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+    return v;
+}
+float sdBox(float2 p, float2 b) { float2 d = abs(p) - b; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0); }
+
+float4 PSIndustrial(VertInOut vert_in) : TARGET
+{
+    float2 uv = vert_in.uv;
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
+    float treb = saturate(bands.w * ad);
+    float kick = saturate(kick_onset * ad);
+    float pulse = pow(saturate(1.0 - beat_phase), 4.0);
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float aa = 1.5 / resolution.y;
+
+    /* camera shake */
+    float2 shake = (float2(hash21(float2(floor(time * 30.0), 1.0)), hash21(float2(floor(time * 30.0), 2.0))) - 0.5)
+                 * shake_amount * kick * 0.03;
+    float2 p = (uv - 0.5 + shake) * float2(aspect, 1.0);
+
+    float3 sodium = float3(1.0, 0.55, 0.15);
+    float3 cold = float3(0.85, 0.92, 1.0);
+    float3 lightC = lerp(sodium, cold, saturate(light_temp));
+
+    /* concrete wall with rust */
+    float n = fbm(p * 6.0);
+    float3 col = float3(0.35, 0.34, 0.32) * (0.25 + n * 0.35);
+    float rm = smoothstep(0.55, 0.75, fbm(p * 3.0 + 7.0)) * rust;
+    col = lerp(col, float3(0.45, 0.18, 0.07) * (0.4 + n * 0.5), rm);
+    float crack = 1.0 - smoothstep(0.0, 0.015, abs(fbm(p * 2.5 + 3.0) - 0.5));
+    col *= 1.0 - crack * 0.5;
+
+    /* fan behind grate: light from centre, occluded by blades */
+    float2 fc = p - float2(0.0, -0.05);
+    float r = length(fc);
+    float a = atan2(fc.y, fc.x);
+    float nb = floor(clamp(fan_blades, 3.0, 9.0) + 0.5);
+    float spin = time * (1.5 + mids * 4.0);
+    float bladeA = frac((a + spin) / 6.2831 * nb);
+    float gap = smoothstep(0.30, 0.38, bladeA) * smoothstep(0.98, 0.90, bladeA);
+    float fanR = 0.32;
+    float housing = 1.0 - smoothstep(0.005, 0.012, abs(r - fanR));
+    float hub = 1.0 - smoothstep(0.045, 0.05, r);
+
+    /* god rays through smoke (analytic radial shafts) */
+    float smoke = fbm(p * 2.5 + float2(time * 0.08, -time * 0.12)) * (0.4 + smoke_density);
+    float rays = gap * exp(-max(r - fanR, 0.0) * 2.5) * step(fanR, r);
+    rays *= smoke * (0.8 + bass * 1.2 + pulse * 0.6);
+    float inner = step(r, fanR) * gap * (0.8 + bass * 0.6);
+    col = lerp(col, lightC * 1.4, inner);
+    col += lightC * rays * 1.2;
+    col = lerp(col, float3(0.05, 0.05, 0.06), hub + housing * 0.8);
+
+    /* grate in front of fan */
+    float2 gg = frac(fc * 34.0) - 0.5;
+    float grate = (1.0 - smoothstep(0.38, 0.44, max(abs(gg.x), abs(gg.y)))) * step(r, fanR);
+    col = lerp(col, float3(0.08, 0.08, 0.09), (1.0 - grate) * step(r, fanR) * 0.85);
+
+    /* pistons left + right: slam on beat */
+    for (int k = 0; k < 2; k++) {
+        float side = (k == 0) ? -1.0 : 1.0;
+        float px = side * 0.62 * aspect / 1.78;
+        float slam = pow(saturate(1.0 - beat_phase), 6.0);
+        float headY = lerp(-0.05, 0.28, slam);
+        float2 pp = p - float2(px, 0.0);
+        float rod = sdBox(pp - float2(0.0, (headY - 0.5) * 0.5), float2(0.018, (headY + 0.5) * 0.5));
+        float head = sdBox(pp - float2(0.0, headY), float2(0.075, 0.035));
+        float cyl = sdBox(pp - float2(0.0, -0.42), float2(0.06, 0.10));
+        float d = min(rod, min(head, cyl));
+        float brushed = 0.55 + 0.25 * vnoise(float2(pp.x * 200.0, pp.y * 4.0)) + 0.2 * cos(pp.x * 40.0);
+        float3 steel = float3(0.22, 0.25, 0.28) * brushed * 1.6;
+        steel += lightC * 0.25 * saturate(-pp.x * side * 20.0);
+        col = lerp(col, steel, 1.0 - smoothstep(-aa, aa, d));
+        /* impact sparks */
+        float2 sp = pp - float2(0.0, headY + 0.04);
+        float2 sg = floor(float2(sp.x * 60.0, (sp.y + time * 1.5) * 25.0));
+        float spark = step(0.985 - treb * 0.03, hash21(sg + k * 7.0)) * exp(-length(sp) * 12.0) * (pulse + treb);
+        col += float3(1.0, 0.75, 0.3) * spark * 3.0;
+    }
+
+    /* red warning beacon sweep (top-left) */
+    float2 bc = p - float2(-0.75 * aspect / 1.78, -0.42);
+    float ba = atan2(bc.y, bc.x);
+    float sweep = cos(ba - time * 4.0);
+    float beam = smoothstep(0.85, 1.0, sweep) * exp(-length(bc) * 1.5);
+    col += float3(1.0, 0.05, 0.02) * beam * 0.9;
+    col += float3(1.0, 0.1, 0.05) * exp(-length(bc) * 40.0) * (0.6 + 0.4 * sweep);
+
+    /* smoke haze overall */
+    col += lightC * smoke * smoke_density * 0.15;
+
+    /* strobe */
+    float strobe = strobe_amount * kick * step(0.5, kick) * 0.6;
+    col = lerp(col, float3(1.0, 0.98, 0.95), strobe);
+
+    /* grain + vignette */
+    col += (hash21(uv * resolution + frac(time) * 77.0) - 0.5) * (0.05 + treb * 0.04);
+    col *= 1.0 - 0.6 * dot(uv - 0.5, uv - 0.5) * 2.0;
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSIndustrial(vert_in);
+    }
+}

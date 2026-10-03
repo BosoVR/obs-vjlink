@@ -69,7 +69,7 @@ Open `http://localhost:8088` in any browser while OBS is running.
 
 Screen Ring renders editable text on multiple 3D ring carriers around an imported logo. The text defaults to **BOSO**; ring spacing, band height, independent tilt, music-driven speed, white flashes and corruption layers have separate controls. The current GIF-inspired look is still under visual review and is not claimed to match the reference frame for frame.
 
-Open `http://localhost:8088/logo-workshop.html` while OBS is running to turn a PNG, JPG or WebP into a bounded `.vjmesh` once. Adjust the mask and depth, then save the mesh or apply it to the active VJLink Compositor source. OBS stores the selected mesh path with the source so it reloads on restart. The standalone 2D Code Orbit effect remains deferred.
+Open `http://localhost:8088/logo-workshop.html` while OBS is running to turn a PNG, JPG or WebP into a bounded `.vjmesh` once. Adjust the mask and depth, then save the mesh or apply it to the active VJLink Compositor source. OBS stores the selected mesh path with the source so it reloads on restart. The Code Orbit effect (`code_orbit`) wraps random pseudo-code around a sphere, cylinder, roll, tunnel or wave with the selected logo in the middle; with no logo selected the middle stays empty.
 
 ## Effect Catalog (53 Effects)
 

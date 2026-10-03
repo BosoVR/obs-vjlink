@@ -402,7 +402,9 @@ static void generate_arc_panel(struct vjlink_mesh *mesh)
 
 static void generate_cylinder(struct vjlink_mesh *mesh)
 {
-	int slices = 24;
+	/* Halo text rings fill most of the frame width; 24 slices showed
+	 * visible corners and kinked lettering. 128 keeps them round. */
+	int slices = 128;
 	uint32_t nv = (slices + 1) * 2;
 	uint32_t ni = slices * 6;
 

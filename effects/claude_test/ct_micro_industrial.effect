@@ -1,0 +1,205 @@
+/*
+ * VJLink CLAUDE TEST - Micro Industrial
+ * Techwear spec-sheet / micro-HUD: modular grid of cells with barcodes,
+ * hazard stripes, rulers, ticking 7-seg counters, live band meters,
+ * rotating dashed circles, micro "text" lines and dot fields.
+ * Hard cuts only: layout reshuffles every N beats, kick inverts a cell.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+
+uniform float grid_density;   /* 4-32, default 12 */
+uniform float accent_color;   /* 0 Orange 1 Yellow 2 Red 3 Acid */
+uniform float text_density;   /* 0-1, default 0.6 */
+uniform float invert;         /* 0 paper, 1 dark (default) */
+uniform float shuffle_beats;  /* 1-16, default 2 */
+uniform float audio_drive;    /* 0-2, default 1 */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+
+float sdSeg(float2 p, float2 a, float2 b)
+{
+    float2 pa = p - a; float2 ba = b - a;
+    float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-6));
+    return length(pa - ba * h);
+}
+int segMask(int d)
+{
+    if (d == 0) return 63; if (d == 1) return 6; if (d == 2) return 91; if (d == 3) return 79;
+    if (d == 4) return 102; if (d == 5) return 109; if (d == 6) return 125; if (d == 7) return 7;
+    if (d == 8) return 127; return 111;
+}
+float digit7(float2 p, int d)
+{
+    int m = segMask(d);
+    float r = 1e3;
+    if ((m & 1) != 0)  r = min(r, sdSeg(p, float2(0, 0), float2(1, 0)));
+    if ((m & 2) != 0)  r = min(r, sdSeg(p, float2(1, 0), float2(1, 0.5)));
+    if ((m & 4) != 0)  r = min(r, sdSeg(p, float2(1, 0.5), float2(1, 1)));
+    if ((m & 8) != 0)  r = min(r, sdSeg(p, float2(0, 1), float2(1, 1)));
+    if ((m & 16) != 0) r = min(r, sdSeg(p, float2(0, 0.5), float2(0, 1)));
+    if ((m & 32) != 0) r = min(r, sdSeg(p, float2(0, 0), float2(0, 0.5)));
+    if ((m & 64) != 0) r = min(r, sdSeg(p, float2(0, 0.5), float2(1, 0.5)));
+    return r;
+}
+
+float4 PSMicroIndustrial(VertInOut vert_in) : TARGET
+{
+    float2 uv = vert_in.uv;
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
+    float treb = saturate(bands.w * ad);
+    float kick = saturate(kick_onset * ad);
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 res = max(resolution, float2(1.0, 1.0));
+
+    bool dark = invert > 0.5;
+    float3 bg = dark ? float3(0.06, 0.06, 0.07) : float3(0.92, 0.91, 0.88);
+    float3 fg = dark ? float3(0.92, 0.91, 0.88) : float3(0.06, 0.06, 0.07);
+    float3 mid = float3(0.45, 0.46, 0.48);
+    int ac = (int)floor(accent_color + 0.5);
+    float3 acc = float3(1.0, 0.36, 0.0);
+    if (ac == 1) acc = float3(1.0, 0.82, 0.0);
+    if (ac == 2) acc = float3(0.9, 0.1, 0.12);
+    if (ac == 3) acc = float3(0.7, 1.0, 0.05);
+
+    float cols = floor(clamp(grid_density, 4.0, 32.0) + 0.5);
+    float rows = max(2.0, floor(cols / aspect + 0.5));
+    float2 gsz = float2(cols, rows);
+    float2 gq = uv * gsz;
+    float2 cid = floor(gq);
+    float2 f = frac(gq);
+    float2 cellPx = res / gsz;
+    float2 lp = f * cellPx;              /* local pixels */
+    float sb = max(floor(shuffle_beats + 0.5), 1.0);
+    float seed = floor(beat_count / sb);
+    float h = hash21(cid + seed * 3.17);
+    float h2 = hash21(cid * 1.7 + 9.1);
+    int type = (int)floor(h * 9.0);
+
+    float3 col = bg;
+    float m = 0.0;            /* fg mask */
+    float am = 0.0;           /* accent mask */
+    float pad = 6.0;
+    bool inPad = lp.x > pad && lp.y > pad && lp.x < cellPx.x - pad && lp.y < cellPx.y - pad;
+
+    if (inPad) {
+        float2 q = (lp - pad) / (cellPx - 2.0 * pad);   /* 0..1 inside padding */
+        if (type == 1) {
+            /* barcode */
+            float bx = floor(q.x * 48.0);
+            float rate = floor(time * (1.0 + treb * 12.0));
+            float bar = step(0.45, hash21(float2(bx, cid.x + rate * 0.0 + seed + floor(h2 * 4.0 + rate * step(0.7, h2)))));
+            m = bar * step(q.y, 0.78);
+            float2 dp = (q - float2(0.05, 0.84)) / float2(0.06, 0.14);
+            for (int k = 0; k < 6; k++) {
+                float2 dk = dp - float2((float)k * 1.5, 0.0);
+                if (dk.x > -0.2 && dk.x < 1.2 && dk.y > -0.2 && dk.y < 1.2)
+                    m = max(m, 1.0 - smoothstep(0.08, 0.14, digit7(dk, (int)(hash21(cid + (float)k) * 10.0))));
+            }
+        } else if (type == 2) {
+            /* hazard stripes */
+            float st = frac((lp.x + lp.y) / 18.0 + time * (0.5 + bass * 2.0));
+            am = step(st, 0.5);
+        } else if (type == 3) {
+            /* ruler */
+            float tx = frac(q.x * 40.0);
+            float major = step(0.8, frac(q.x * 8.0 + 0.1));
+            float tickH = lerp(0.2, 0.45, step(frac(q.x * 8.0), 0.12));
+            m = step(tx, 0.08) * step(1.0 - tickH, q.y);
+            m = max(m, step(abs(q.y - 0.98), 0.02));
+            am = step(abs(q.x - beat_phase), 0.006);
+        } else if (type == 4) {
+            /* ticking counter */
+            int val = (int)(fmod(time * (2.0 + h2 * 20.0) + h2 * 9999.0, 10000.0));
+            float2 dp = (q - float2(0.05, 0.2)) / float2(0.17, 0.6);
+            for (int k = 0; k < 4; k++) {
+                float2 dk = dp - float2((float)k * 1.4, 0.0);
+                int dv = (k == 0) ? (val / 1000) % 10 : (k == 1) ? (val / 100) % 10 : (k == 2) ? (val / 10) % 10 : val % 10;
+                if (dk.x > -0.2 && dk.x < 1.2 && dk.y > -0.2 && dk.y < 1.2)
+                    m = max(m, 1.0 - smoothstep(0.06, 0.11, digit7(dk, dv)));
+            }
+        } else if (type == 5) {
+            /* live band meters (real audio) */
+            float bi = floor(q.x * 4.0);
+            float bv = bi < 1.0 ? bands.x : (bi < 2.0 ? bands.y : (bi < 3.0 ? bands.z : bands.w));
+            bv = saturate(bv * ad);
+            float seg = step(0.25, frac(q.y * 16.0));
+            float fill = step(1.0 - bv, q.y) * step(frac(q.x * 4.0), 0.75) * seg;
+            m = fill;
+            am = fill * step(q.y, 0.25);
+        } else if (type == 6) {
+            /* rotating dashed circle + crosshair */
+            float2 c = (lp - cellPx * 0.5);
+            float r = length(c);
+            float R = min(cellPx.x, cellPx.y) * 0.35;
+            float dash = step(0.5, frac(atan2(c.y, c.x) / 6.2831 * 24.0 + time * (0.2 + mids)));
+            m = (1.0 - smoothstep(0.8, 1.6, abs(r - R))) * dash;
+            m = max(m, (1.0 - smoothstep(0.5, 1.2, min(abs(c.x), abs(c.y)))) * step(r, R * 0.6));
+            am = 1.0 - smoothstep(2.0, 3.0, r);
+        } else if (type == 7) {
+            /* micro text lines */
+            float line_ = floor(q.y * 9.0);
+            float ly = frac(q.y * 9.0);
+            float wordX = floor(q.x * 22.0);
+            float len = hash21(float2(line_, cid.y + seed)) * 0.9 + 0.1;
+            float on = step(q.x, len) * step(0.25, hash21(float2(wordX, line_ + cid.x)));
+            on *= step(hash21(float2(line_, cid.x)), text_density);
+            float flick = step(0.12 * treb, hash21(float2(line_, floor(time * 20.0))));
+            m = on * step(0.3, ly) * step(ly, 0.7) * step(0.15, frac(q.x * 22.0)) * flick;
+        } else if (type == 8) {
+            /* dot field */
+            float2 dg = frac(lp / 8.0) - 0.5;
+            float dr = 0.15 + 0.25 * saturate(sin(q.x * 3.0 + q.y * 2.0 + time) * 0.5 + 0.5 + bass * 0.4);
+            m = 1.0 - smoothstep(dr - 0.08, dr + 0.08, length(dg));
+        }
+    }
+
+    /* hairline frame + registration crosses */
+    float2 ed = min(lp, cellPx - lp);
+    float frame = step(min(ed.x, ed.y), 0.8);
+    float2 cr = min(f, 1.0 - f) * cellPx;
+    float cross_ = step(cr.x, 0.9) * step(cr.y, 7.0) + step(cr.y, 0.9) * step(cr.x, 7.0);
+    col = lerp(col, mid, frame * 0.5);
+    col = lerp(col, fg, saturate(cross_));
+
+    col = lerp(col, fg, m);
+    col = lerp(col, acc, am);
+
+    /* kick inverts one random cell */
+    float2 invCell = floor(float2(hash21(float2(beat_count, 1.0)), hash21(float2(beat_count, 2.0))) * gsz);
+    if (all(cid == invCell) && kick > 0.3) col = 1.0 - col;
+
+    /* scanning crosshair sweep */
+    float sx = frac((beat_count + beat_phase) / 4.0);
+    float sl = 1.0 - smoothstep(0.5, 1.5, abs(uv.x - sx) * res.x);
+    col = lerp(col, acc, sl * 0.9);
+
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSMicroIndustrial(vert_in);
+    }
+}

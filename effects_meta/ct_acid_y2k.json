@@ -1,0 +1,70 @@
+{
+  "id": "ct_acid_y2k",
+  "name": "CT ACID Y2K",
+  "category": "claude_test",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Melting liquid-chrome blobs, spiky tribal core, op-art moire lines, acid green on black.",
+  "params": [
+    {
+      "name": "chrome_sharpness",
+      "label": "Chrome Sharpness",
+      "type": "float",
+      "default": 0.7,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "acid_mix",
+      "label": "Acid Mix",
+      "type": "float",
+      "default": 0.45,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "spike_count",
+      "label": "Spikes",
+      "type": "float",
+      "default": 6,
+      "min": 0,
+      "max": 12,
+      "step": 1
+    },
+    {
+      "name": "moire_density",
+      "label": "Moire Density",
+      "type": "float",
+      "default": 30,
+      "min": 5,
+      "max": 80,
+      "step": 1
+    },
+    {
+      "name": "melt",
+      "label": "Melt",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Drive",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    }
+  ]
+}

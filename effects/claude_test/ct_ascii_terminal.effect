@@ -1,0 +1,195 @@
+/*
+ * VJLink CLAUDE TEST - ASCII Terminal
+ * Text-mode renderer with bit-packed 5x5 glyphs (no font texture),
+ * luminance ramp " .:*o&8@#", block shades, binary rain and
+ * edge-aware glyphs (| - / \) from a Sobel gradient per cell.
+ * Filter on input source; procedural tunnel field as fallback.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+uniform float     has_input_source;
+
+uniform float cell_size;       /* 4-32 px, default 10 */
+uniform float charset;         /* 0 Ramp 1 Blocks 2 Binary 3 Edge-Aware */
+uniform float color_mode;      /* 0 Phosphor 1 Source 2 CGA 3 Amber */
+uniform float edge_threshold;  /* 0-1, default 0.3 */
+uniform float scramble;        /* 0-1, default 0.2 */
+uniform float audio_drive;     /* 0-2, default 1 */
+
+sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float lum(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+float3 procField(float2 uv, float bass, float mids)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    float r = max(length(p), 0.02);
+    float a = atan2(p.y, p.x);
+    float t = time * (0.8 + mids * 1.5);
+    float tun = 0.5 + 0.5 * sin(0.6 / r * 6.0 - t * 3.0 + a * 3.0);
+    tun *= smoothstep(0.02, 0.25, r);
+    float plasma = 0.5 + 0.5 * sin(p.x * 5.0 + t) * sin(p.y * 4.0 - t * 0.7);
+    float v = saturate(tun * 0.8 + plasma * 0.25 + bass * 0.3 * exp(-r * 3.0));
+    float3 c = 0.5 + 0.5 * cos(6.2831 * (float3(0.0, 0.33, 0.67) + a * 0.16 + t * 0.05));
+    return c * v;
+}
+
+float3 source(float2 uv, float bass, float mids)
+{
+    if (has_input_source > 0.5)
+        return image.Sample(texSampler, saturate(uv)).rgb;
+    return procField(uv, bass, mids);
+}
+
+/* 5x5 bit glyph: bit index a = x + 5*y, y = 0 is the bottom row */
+float glyph(int n, float2 p)
+{
+    p = (p - 0.1) / 0.8;                       /* margin inside cell */
+    if (p.x < 0.0 || p.y < 0.0 || p.x >= 1.0 || p.y >= 1.0) return 0.0;
+    int x = (int)floor(p.x * 5.0);
+    int y = 4 - (int)floor(p.y * 5.0);         /* uv y is down */
+    int a = x + 5 * y;
+    return ((n >> a) & 1) != 0 ? 1.0 : 0.0;
+}
+
+int rampGlyph(float g)
+{
+    if (g < 0.10) return 0;
+    if (g < 0.20) return 4096;       /* .  */
+    if (g < 0.30) return 65600;      /* :  */
+    if (g < 0.40) return 332772;     /* *  */
+    if (g < 0.50) return 15255086;   /* o  */
+    if (g < 0.60) return 23385164;   /* &  */
+    if (g < 0.70) return 15252014;   /* 8  */
+    if (g < 0.80) return 13199452;   /* @  */
+    return 11512810;                 /* #  */
+}
+
+float3 cgaQuant(float3 c)
+{
+    float l = lum(c);
+    if (l < 0.15) return float3(0, 0, 0);
+    if (l > 0.75) return float3(1, 1, 1);
+    return (c.b + c.g > c.r * 1.4) ? float3(0.33, 1.0, 1.0) : float3(1.0, 0.33, 1.0);
+}
+
+float4 PSAscii(VertInOut vert_in) : TARGET
+{
+    float2 uv = vert_in.uv;
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
+    float treb = saturate(bands.w * ad);
+    float kick = saturate(kick_onset * ad);
+    float hat = saturate(hat_onset * ad);
+    int cs = (int)floor(charset + 0.5);
+    int cm = (int)floor(color_mode + 0.5);
+
+    float2 res = max(resolution, float2(1.0, 1.0));
+    float2 cellPx = float2(1.0, 1.25) * max(cell_size, 3.0);
+    float2 px = uv * res;
+    float2 id = floor(px / cellPx);
+    float2 lp = frac(px / cellPx);
+    float2 cuv = (id + 0.5) * cellPx / res;
+
+    float3 sc = source(cuv, bass, mids);
+    float g = saturate(lum(sc) * (1.0 + bass * 0.4));
+
+    int n = rampGlyph(g);
+    float glyphOn = 0.0;
+
+    if (cs == 1) {
+        /* block shades: dither density 0 / 25 / 50 / 75 / 100 % */
+        float2 sub = floor(lp * 4.0);
+        float bayer = frac((sub.x * 2.0 + sub.y * 3.0) * 0.25 + sub.y * 0.5);
+        glyphOn = step(bayer + 0.12, g);
+    } else if (cs == 2) {
+        /* binary rain: columns cascade, brightness gates */
+        float colSpeed = 2.0 + hash21(float2(id.x, 3.0)) * 6.0 * (0.5 + mids);
+        float drop = frac(id.y * 0.05 - time * colSpeed * 0.08 + hash21(float2(id.x, 9.0)));
+        float headGlow = pow(drop, 6.0);
+        int bit = hash21(id + floor(time * (4.0 + treb * 12.0))) > 0.5 ? 4395150 : 15255086;
+        glyphOn = glyph(bit, lp) * step(0.15, g * 0.7 + headGlow * 0.6);
+        g = saturate(g * 0.6 + headGlow);
+    } else {
+        glyphOn = glyph(n, lp);
+        if (cs == 3) {
+            float2 e = cellPx / res;
+            float l = lum(source(cuv - float2(e.x, 0), bass, mids));
+            float r = lum(source(cuv + float2(e.x, 0), bass, mids));
+            float t = lum(source(cuv - float2(0, e.y), bass, mids));
+            float b = lum(source(cuv + float2(0, e.y), bass, mids));
+            float gx = r - l;
+            float gy = b - t;
+            float mag = sqrt(gx * gx + gy * gy);
+            if (mag > edge_threshold * (1.0 - kick * 0.4)) {
+                float ang = atan2(gy, gx);
+                float aa = abs(ang);
+                int en;
+                if (aa < 0.39 || aa > 2.75)  en = 4329604;     /* |  (gradient horizontal) */
+                else if (aa > 1.18 && aa < 1.96) en = 31744;   /* -  */
+                else if (gx * gy > 0.0) en = 17043521;          /* /  */
+                else en = 1118480;                              /* \  */
+                glyphOn = glyph(en, lp);
+                g = max(g, 0.8);
+            }
+        }
+    }
+
+    /* scramble: random glyphs on hits */
+    float scr = scramble * (0.08 + kick * 0.9 + hat * 0.35);
+    if (hash21(id + floor(time * 24.0)) < scr) {
+        int rnd = rampGlyph(0.2 + hash21(id * 1.7 + floor(time * 24.0)) * 0.8);
+        glyphOn = glyph(rnd, lp);
+        g = max(g, 0.6);
+    }
+
+    float3 ink;
+    if (cm == 1)      ink = saturate(sc * 1.5 + 0.08);
+    else if (cm == 2) ink = cgaQuant(sc);
+    else if (cm == 3) ink = float3(1.0, 0.69, 0.0) * (0.45 + g * 0.8);
+    else              ink = float3(0.2, 1.0, 0.3) * (0.45 + g * 0.8);
+    if (cm == 2 && lum(ink) < 0.05) ink = float3(0.33, 1.0, 1.0) * 0.6;
+
+    float3 col = ink * glyphOn;
+    /* phosphor glow + scanline */
+    col += ink * 0.06 * g;
+    col *= 0.88 + 0.12 * sin(px.y * 3.14159);
+
+    /* cursor block blinking on the beat */
+    float2 cur = float2(fmod(beat_count * 3.0, max(floor(res.x / cellPx.x), 1.0)), 1.0);
+    if (all(id == cur) && beat_phase < 0.5) col = ink;
+
+    /* kick inversion */
+    float inv = step(0.65, kick);
+    col = lerp(col, ink * (1.0 - glyphOn) * 0.8, inv);
+
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSAscii(vert_in);
+    }
+}

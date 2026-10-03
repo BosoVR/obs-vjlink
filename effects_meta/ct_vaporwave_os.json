@@ -1,0 +1,76 @@
+{
+  "id": "ct_vaporwave_os",
+  "name": "CT Vaporwave OS",
+  "category": "claude_test",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Pink/teal gradient, checker/marble floor, Greek columns, Win95 windows, dolphin, VHS tears.",
+  "params": [
+    {
+      "name": "window_count",
+      "label": "Windows",
+      "type": "float",
+      "default": 3,
+      "min": 0,
+      "max": 6,
+      "step": 1
+    },
+    {
+      "name": "glitch_amount",
+      "label": "VHS Glitch",
+      "type": "float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "floor_mode",
+      "label": "Floor",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "options": [
+        "Checker",
+        "Marble"
+      ]
+    },
+    {
+      "name": "columns_on",
+      "label": "Columns",
+      "type": "int",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "options": [
+        "Off",
+        "On"
+      ]
+    },
+    {
+      "name": "hue_shift",
+      "label": "Hue Shift",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Drive",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    }
+  ]
+}

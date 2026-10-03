@@ -1,0 +1,124 @@
+/*
+ * VJLink CLAUDE TEST - Hyper Bloom
+ * Light is the subject: orbiting neon orbs and flowing light ribbons with
+ * analytic single-pass bloom (no blur pass), chromatic halation,
+ * anamorphic streaks, ACES tonemap and hyper-saturation.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+
+uniform float bloom_radius;  /* 0.2-3, default 1.0 */
+uniform float exposure;      /* 0.2-4, default 1.2 */
+uniform float saturation;    /* 0.5-2.5, default 1.4 */
+uniform float streak;        /* 0-1, default 0.4 */
+uniform float orb_count;     /* 4-24, default 12 */
+uniform float audio_drive;   /* 0-2, default 1 */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash11(float p) { p = frac(p * 0.1031); p *= p + 33.33; p *= p + p; return frac(p); }
+
+float3 bloomPal(float x)
+{
+    int i = (int)floor(frac(x) * 4.0);
+    if (i == 0) return float3(0.05, 0.40, 1.00);
+    if (i == 1) return float3(1.00, 0.05, 0.75);
+    if (i == 2) return float3(1.00, 0.40, 0.02);
+    return float3(0.10, 1.00, 0.45);
+}
+
+float3 aces(float3 x)
+{
+    return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+}
+
+/* chromatic glow: per channel slightly different radius */
+float3 glow3(float d, float rad)
+{
+    float3 rr = rad * float3(1.0, 1.10, 1.22);
+    float3 q = d / rr;
+    return 1.0 / (1.0 + q * q);
+}
+
+float4 PSHyperBloom(VertInOut vert_in) : TARGET
+{
+    float2 uv = vert_in.uv;
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
+    float treb = saturate(bands.w * ad);
+    float kick = saturate(kick_onset * ad);
+    float pulse = pow(saturate(1.0 - beat_phase), 3.0);
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    float br = max(bloom_radius, 0.05) * (1.0 + bass * 0.5 + kick * 0.4);
+    float t = time * (0.5 + mids * 0.6);
+
+    float3 col = float3(0.01, 0.0, 0.03);
+
+    /* light ribbons */
+    for (int j = 0; j < 3; j++) {
+        float fj = (float)j;
+        float y = sin(p.x * (2.0 + fj * 0.7) + t * (0.8 + fj * 0.3) + fj * 2.0) * (0.18 + fj * 0.04)
+                + sin(p.x * 5.0 - t * 1.3 + fj) * 0.03 * (1.0 + mids * 2.0);
+        float d = abs(p.y - y + (fj - 1.0) * 0.12);
+        float3 c = bloomPal(fj * 0.25 + 0.1 + t * 0.02);
+        col += c * glow3(d, 0.012 * br) * 0.55;
+        col += c * exp(-d * 400.0) * 1.5;   /* hot core */
+    }
+
+    /* orbs */
+    int n = (int)floor(orb_count + 0.5);
+    for (int i = 0; i < 24; i++) {
+        if (i < n) {
+            float fi = (float)i;
+            float ph = fi / max((float)n, 1.0) * 6.2831;
+            float rr = 0.18 + 0.28 * hash11(fi + 1.0);
+            float2 c = float2(cos(ph + t * (0.3 + hash11(fi) * 0.4)) * rr * 1.5,
+                              sin(ph * 2.0 + t * (0.25 + hash11(fi + 5.0) * 0.3)) * rr * 0.8);
+            c *= 1.0 + pulse * 0.08;
+            float2 dv = p - c;
+            float d = length(dv);
+            float size = 0.006 + 0.008 * hash11(fi + 2.0);
+            float3 oc = bloomPal(hash11(fi + 9.0) + t * 0.03);
+            float energy = 0.6 + bass * 0.8 + pulse * 0.4;
+            col += oc * glow3(d, size * 3.0 * br) * 0.35 * energy;
+            col += float3(1.0, 0.95, 0.9) * exp(-d * d / (size * size)) * 1.5 * energy;
+            /* anamorphic streak */
+            float sl = 0.4 + streak * 3.0 + treb * 1.5;
+            col += oc * exp(-abs(dv.y) * 260.0) * exp(-abs(dv.x) * 6.0 / sl) * streak * energy * 0.8;
+        }
+    }
+
+    /* onset core flash */
+    col += float3(1.0, 0.9, 0.95) * exp(-length(p) * 6.0) * saturate(onset_strength * ad) * 0.6;
+
+    col *= exposure * (1.0 + kick * 0.5);
+    col = aces(col);
+    float l = dot(col, float3(0.299, 0.587, 0.114));
+    col = lerp(float3(l, l, l), col, saturation);
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSHyperBloom(vert_in);
+    }
+}

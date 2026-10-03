@@ -1,0 +1,78 @@
+{
+  "id": "ct_micro_industrial",
+  "name": "CT Micro Industrial",
+  "category": "claude_test",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Techwear spec sheet grid: barcodes, hazard stripes, counters, live band meters, micro text.",
+  "params": [
+    {
+      "name": "grid_density",
+      "label": "Grid Density",
+      "type": "float",
+      "default": 12,
+      "min": 4,
+      "max": 32,
+      "step": 1
+    },
+    {
+      "name": "accent_color",
+      "label": "Accent",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "options": [
+        "Orange",
+        "Yellow",
+        "Red",
+        "Acid"
+      ]
+    },
+    {
+      "name": "text_density",
+      "label": "Text Density",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "invert",
+      "label": "Mode",
+      "type": "int",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "options": [
+        "Paper",
+        "Dark"
+      ]
+    },
+    {
+      "name": "shuffle_beats",
+      "label": "Shuffle Beats",
+      "type": "float",
+      "default": 2,
+      "min": 1,
+      "max": 16,
+      "step": 1
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Drive",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    }
+  ]
+}

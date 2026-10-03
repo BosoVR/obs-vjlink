@@ -1,0 +1,258 @@
+/*
+ * VJLink CLAUDE TEST - Computer Vision
+ * Machine-vision HUD: Sobel edges, pseudo-depth (Turbo colormap),
+ * feature points with mesh, tracking boxes with corner brackets that
+ * re-lock on the beat, confidence readouts, scan line.
+ * Filter on input source; procedural "tracked objects" scene as fallback.
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+uniform float     has_input_source;
+
+uniform float cv_mode;         /* 0 Overlay 1 Edges 2 Depth */
+uniform float edge_threshold;  /* 0-1, default 0.25 */
+uniform float box_count;       /* 0-12, default 6 */
+uniform float overlay_color;   /* 0 Green 1 Cyan 2 Magenta 3 Yellow */
+uniform float scan_beats;      /* 0.25-8 beats per sweep, default 2 */
+uniform float audio_drive;     /* 0-2, default 1 */
+
+sampler_state texSampler { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float hash11(float p) { p = frac(p * 0.1031); p *= p + 33.33; p *= p + p; return frac(p); }
+float lum(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+float3 turbo(float x)
+{
+    x = saturate(x);
+    float4 kr = float4(0.13572138, 4.61539260, -42.66032258, 132.13108234);
+    float4 kg = float4(0.09140261, 2.19418839, 4.84296658, -14.18503333);
+    float4 kb = float4(0.10667330, 12.64194608, -60.58204836, 110.36276771);
+    float2 kr2 = float2(-152.94239396, 59.28637943);
+    float2 kg2 = float2(4.27729857, 2.82956604);
+    float2 kb2 = float2(-89.90310912, 27.34824973);
+    float4 v4 = float4(1.0, x, x * x, x * x * x);
+    float2 v2 = v4.zw * v4.z;
+    return saturate(float3(dot(v4, kr) + dot(v2, kr2), dot(v4, kg) + dot(v2, kg2), dot(v4, kb) + dot(v2, kb2)));
+}
+
+/* Procedural scene: shaded "objects" over a perspective floor */
+float3 procScene(float2 uv, float bass)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    float3 c = float3(0.10, 0.11, 0.12);
+    if (p.y > 0.05) {
+        float z = 0.25 / (p.y - 0.0);
+        float2 g = float2(p.x * z, z + time * 0.6);
+        float gl = max(step(0.95, frac(g.x * 2.0)), step(0.95, frac(g.y * 2.0)));
+        c = lerp(float3(0.16, 0.17, 0.18), float3(0.45, 0.47, 0.5), gl * saturate(1.0 / z));
+    }
+    for (int i = 0; i < 4; i++) {
+        float fi = (float)i;
+        float2 ctr = float2(sin(time * (0.3 + fi * 0.1) + fi * 2.0) * 0.6, 0.05 + sin(time * 0.5 + fi) * 0.12);
+        float r = 0.10 + hash11(fi) * 0.08 + bass * 0.02;
+        float d = length((p - ctr) * float2(1.0, 0.75));
+        float sh = saturate(1.0 - d / r);
+        float3 oc = 0.4 + 0.5 * float3(hash11(fi + 1.0), hash11(fi + 2.0), hash11(fi + 3.0));
+        c = lerp(c, oc * (0.4 + sqrt(sh) * 0.8), step(d, r));
+    }
+    return c;
+}
+
+float3 source(float2 uv, float bass)
+{
+    if (has_input_source > 0.5) return image.Sample(texSampler, saturate(uv)).rgb;
+    return procScene(uv, bass);
+}
+
+float sdSeg(float2 p, float2 a, float2 b)
+{
+    float2 pa = p - a; float2 ba = b - a;
+    float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-6));
+    return length(pa - ba * h);
+}
+int segMask(int d)
+{
+    if (d == 0) return 63; if (d == 1) return 6; if (d == 2) return 91; if (d == 3) return 79;
+    if (d == 4) return 102; if (d == 5) return 109; if (d == 6) return 125; if (d == 7) return 7;
+    if (d == 8) return 127; return 111;
+}
+float digit7(float2 p, int d)
+{
+    int m = segMask(d);
+    float r = 1e3;
+    if ((m & 1) != 0)  r = min(r, sdSeg(p, float2(0, 0), float2(1, 0)));
+    if ((m & 2) != 0)  r = min(r, sdSeg(p, float2(1, 0), float2(1, 0.5)));
+    if ((m & 4) != 0)  r = min(r, sdSeg(p, float2(1, 0.5), float2(1, 1)));
+    if ((m & 8) != 0)  r = min(r, sdSeg(p, float2(0, 1), float2(1, 1)));
+    if ((m & 16) != 0) r = min(r, sdSeg(p, float2(0, 0.5), float2(0, 1)));
+    if ((m & 32) != 0) r = min(r, sdSeg(p, float2(0, 0), float2(0, 0.5)));
+    if ((m & 64) != 0) r = min(r, sdSeg(p, float2(0, 0.5), float2(1, 0.5)));
+    return r;
+}
+/* digit cell at origin o (px), size s (px) */
+float drawDigit(float2 sp, float2 o, float2 s, int d)
+{
+    float2 q = (sp - o) / s;
+    if (q.x < -0.3 || q.y < -0.3 || q.x > 1.3 || q.y > 1.3) return 0.0;
+    return 1.0 - smoothstep(0.08, 0.16, digit7(q, d));
+}
+
+float2 featurePt(float2 cid)
+{
+    return cid + 0.2 + 0.6 * float2(hash21(cid), hash21(cid + 5.3)) + 0.08 * sin(time + cid.yx);
+}
+
+float4 PSComputerVision(VertInOut vert_in) : TARGET
+{
+    float2 uv = vert_in.uv;
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
+    float treb = saturate(bands.w * ad);
+    float kick = saturate(kick_onset * ad);
+    float hat = saturate(hat_onset * ad);
+    int md = (int)floor(cv_mode + 0.5);
+    int oc = (int)floor(overlay_color + 0.5);
+    float2 res = max(resolution, float2(1.0, 1.0));
+    float2 sp = uv * res;
+
+    float3 hud = float3(0.0, 1.0, 0.4);
+    if (oc == 1) hud = float3(0.0, 0.85, 1.0);
+    if (oc == 2) hud = float3(1.0, 0.0, 0.6);
+    if (oc == 3) hud = float3(1.0, 0.9, 0.0);
+
+    float3 src = source(uv, bass);
+    float2 e = 1.0 / res;
+    float tl = lum(source(uv + e * float2(-1, -1), bass));
+    float tr = lum(source(uv + e * float2( 1, -1), bass));
+    float bl = lum(source(uv + e * float2(-1,  1), bass));
+    float br = lum(source(uv + e * float2( 1,  1), bass));
+    float l_ = lum(source(uv + e * float2(-1, 0), bass));
+    float r_ = lum(source(uv + e * float2( 1, 0), bass));
+    float t_ = lum(source(uv + e * float2(0, -1), bass));
+    float b_ = lum(source(uv + e * float2(0,  1), bass));
+    float gx = -tl - 2.0 * l_ - bl + tr + 2.0 * r_ + br;
+    float gy = -tl - 2.0 * t_ - tr + bl + 2.0 * b_ + br;
+    float edge = smoothstep(edge_threshold * (1.0 - kick * 0.5), edge_threshold * (1.0 - kick * 0.5) + 0.15, sqrt(gx * gx + gy * gy));
+
+    float3 col;
+    if (md == 1) {
+        col = hud * edge;
+    } else if (md == 2) {
+        float d = (tl + tr + bl + br + l_ + r_ + t_ + b_) / 8.0;
+        d = saturate((d - 0.5) * (1.0 + bass * 1.5) + 0.5);
+        col = turbo(d) * 0.9;
+        col += hud * edge * 0.35;
+    } else {
+        float l = lum(src);
+        col = lerp(float3(l, l, l), src, 0.35) * 0.55;
+        col += hud * edge * 0.55;
+    }
+
+    /* ---- feature points + mesh ---- */
+    float cellPx = 56.0;
+    float2 cg = sp / cellPx;
+    float2 cid = floor(cg);
+    float ptsOn = 0.3 + mids * 0.7;
+    float2 fp = featurePt(cid);
+    float act = step(hash21(cid + floor(beat_count * 0.5)), ptsOn);
+    float pd = length(cg - fp) * cellPx;
+    float ptMask = (1.0 - smoothstep(1.5, 3.0, pd)) * act;
+    ptMask = max(ptMask, (1.0 - smoothstep(0.6, 1.6, abs(pd - 6.0))) * act * 0.6);
+    float2 fr = featurePt(cid + float2(1, 0));
+    float2 fd = featurePt(cid + float2(0, 1));
+    float actR = step(hash21(cid + float2(1, 0) + floor(beat_count * 0.5)), ptsOn);
+    float actD = step(hash21(cid + float2(0, 1) + floor(beat_count * 0.5)), ptsOn);
+    float mesh = 0.0;
+    mesh = max(mesh, (1.0 - smoothstep(0.5, 1.4, sdSeg(cg, fp, fr) * cellPx)) * act * actR);
+    mesh = max(mesh, (1.0 - smoothstep(0.5, 1.4, sdSeg(cg, fp, fd) * cellPx)) * act * actD);
+    col += hud * (ptMask * 0.9 + mesh * 0.22 * (0.5 + mids));
+
+    /* ---- tracking boxes ---- */
+    int nb = (int)floor(box_count + 0.5);
+    float seed = floor(beat_count / 4.0);
+    float lockT = frac((beat_count + beat_phase) / 4.0);
+    for (int i = 0; i < 12; i++) {
+        if (i < nb) {
+            float fi = (float)i + seed * 13.0;
+            float2 c = float2(0.15 + 0.7 * hash11(fi * 1.3), 0.18 + 0.64 * hash11(fi * 2.7));
+            c += float2(sin(time * 0.7 + fi), cos(time * 0.6 + fi * 1.3)) * 0.02;
+            c += (float2(hash11(fi + floor(time * 20.0)), hash11(fi + 3.0 + floor(time * 20.0))) - 0.5) * treb * 0.006;
+            float2 hs = float2(0.05 + 0.07 * hash11(fi + 7.0), 0.07 + 0.09 * hash11(fi + 9.0)) * (1.0 + bass * 0.15);
+            float lockS = lerp(1.7, 1.0, smoothstep(0.0, 0.12, lockT));
+            hs *= lockS;
+            float2 q = abs(uv - c) * res;
+            float2 h = hs * res;
+            float L = min(h.x, h.y) * 0.35;
+            float th = 2.0;
+            float onEdge = max(step(abs(q.x - h.x), th) * step(q.y, h.y + th),
+                               step(abs(q.y - h.y), th) * step(q.x, h.x + th));
+            float corner = step(h.x - L, q.x) * step(h.y - L, q.y);
+            float bracket = onEdge * corner;
+            float thin = max(step(abs(q.x - h.x), 0.6) * step(q.y, h.y), step(abs(q.y - h.y), 0.6) * step(q.x, h.x)) * 0.35;
+            float3 bc = (hash11(fi + 11.0) > 0.7) ? float3(1.0, 0.0, 0.6) : hud;
+            float flash = 1.0 + kick * 1.5 * step(lockT, 0.12);
+            col = lerp(col, bc * flash, saturate(bracket + thin));
+
+            /* label: filled tab above box + ID + confidence digits */
+            float2 lo = (c - hs) * res + float2(0.0, -24.0);
+            float2 lq = sp - lo;
+            if (lq.x > 0.0 && lq.x < 118.0 && lq.y > 0.0 && lq.y < 20.0) {
+                col = lerp(col, bc * 0.85, 0.85);
+                int conf = (int)(80.0 + 19.0 * hash11(fi + floor(time * (2.0 + treb * 20.0))));
+                float dg = 0.0;
+                dg = max(dg, drawDigit(sp, lo + float2(6, 4), float2(7, 12), i % 10));
+                dg = max(dg, drawDigit(sp, lo + float2(56, 4), float2(7, 12), 0));
+                dg = max(dg, (1.0 - smoothstep(1.0, 2.0, length(sp - (lo + float2(68, 16))))));
+                dg = max(dg, drawDigit(sp, lo + float2(74, 4), float2(7, 12), (conf / 10) % 10));
+                dg = max(dg, drawDigit(sp, lo + float2(88, 4), float2(7, 12), conf % 10));
+                col = lerp(col, float3(0.02, 0.02, 0.02), dg);
+            }
+        }
+    }
+
+    /* ---- scan line ---- */
+    float sweep = frac((beat_count + beat_phase) / max(scan_beats, 0.25));
+    float dy = (uv.y - sweep) * res.y;
+    float scan = exp(-abs(dy) * 0.6) + step(0.0, -dy) * exp(dy * 0.02) * 0.12;
+    scan *= 0.8 + (hash21(float2(floor(sp.x / 4.0), floor(time * 30.0))) - 0.5) * treb;
+    col += hud * scan * 0.7;
+
+    /* ---- corner HUD: frame counter digits ---- */
+    float hudD = 0.0;
+    int fc = (int)fmod(time * 60.0, 10000.0);
+    hudD = max(hudD, drawDigit(sp, float2(24, 24), float2(9, 16), (fc / 1000) % 10));
+    hudD = max(hudD, drawDigit(sp, float2(40, 24), float2(9, 16), (fc / 100) % 10));
+    hudD = max(hudD, drawDigit(sp, float2(56, 24), float2(9, 16), (fc / 10) % 10));
+    hudD = max(hudD, drawDigit(sp, float2(72, 24), float2(9, 16), fc % 10));
+    col = lerp(col, hud, hudD * 0.9);
+
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSComputerVision(vert_in);
+    }
+}

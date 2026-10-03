@@ -1,0 +1,70 @@
+{
+  "id": "ct_y2k_bubble",
+  "name": "CT Y2K Bubble",
+  "category": "claude_test",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Translucent candy-plastic chrome bubbles, iridescent rims, HUD orbit rings, lens flare, sparkles.",
+  "params": [
+    {
+      "name": "blob_count",
+      "label": "Blob Count",
+      "type": "float",
+      "default": 6,
+      "min": 3,
+      "max": 10,
+      "step": 1
+    },
+    {
+      "name": "gloss",
+      "label": "Gloss",
+      "type": "float",
+      "default": 0.8,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "translucency",
+      "label": "Translucency",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "iridescence",
+      "label": "Iridescence",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "sparkle",
+      "label": "Sparkle",
+      "type": "float",
+      "default": 0.4,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Drive",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    }
+  ]
+}

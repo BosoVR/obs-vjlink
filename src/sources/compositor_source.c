@@ -89,9 +89,23 @@ static void *vjlink_compositor_create(obs_data_t *settings, obs_source_t *source
 	if (comp->width == 0) comp->width = 1920;
 	if (comp->height == 0) comp->height = 1080;
 
+	/* Nothing runs on OBS start until an effect is chosen in the Web UI.
+	 * The last effect id is still written to the settings while working,
+	 * so clear it here (scene load / OBS start); later update() calls and
+	 * the startup settings replay then see no effect. Per-effect values
+	 * (_vjlink_values_*) are kept and return when the effect is chosen.
+	 * "Restore last effect on OBS start" opts back into the old behavior. */
 	const char *effect = obs_data_get_string(settings, "effect");
-	if (effect && *effect)
-		strncpy(comp->active_effect, effect, sizeof(comp->active_effect) - 1);
+	if (effect && *effect) {
+		if (obs_data_get_bool(settings, "restore_effect_on_start")) {
+			strncpy(comp->active_effect, effect,
+			        sizeof(comp->active_effect) - 1);
+		} else {
+			blog(LOG_INFO, "[VJLink] Startup: not restoring saved effect '%s'",
+			     effect);
+			obs_data_set_string(settings, "effect", "");
+		}
+	}
 
 	/* Update global context */
 	struct vjlink_context *ctx = vjlink_get_context();
@@ -392,6 +406,8 @@ static obs_properties_t *vjlink_compositor_properties(void *data)
 	/* Effect selection (categorized dropdown) */
 	vjlink_props_add_effect_list(props, "effect",
 		obs_module_text("VJLinkCompositor.Effect"));
+	obs_properties_add_bool(props, "restore_effect_on_start",
+		"Restore last effect on OBS start");
 
 	/* Preset selection */
 	vjlink_props_add_preset_list(props, "preset",
@@ -442,6 +458,7 @@ static void vjlink_compositor_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "width", 1920);
 	obs_data_set_default_int(settings, "height", 1080);
 	obs_data_set_default_string(settings, "effect", "");
+	obs_data_set_default_bool(settings, "restore_effect_on_start", false);
 	obs_data_set_default_bool(settings, "transparent_bg", false);
 	obs_data_set_default_string(settings, "logo_mesh_path", "");
 

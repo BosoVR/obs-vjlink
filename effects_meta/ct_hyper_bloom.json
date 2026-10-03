@@ -1,0 +1,70 @@
+{
+  "id": "ct_hyper_bloom",
+  "name": "CT Hyper Bloom",
+  "category": "claude_test",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Neon orbs and light ribbons with analytic bloom, chromatic halation, anamorphic streaks.",
+  "params": [
+    {
+      "name": "bloom_radius",
+      "label": "Bloom Radius",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.2,
+      "max": 3,
+      "step": 0.05
+    },
+    {
+      "name": "exposure",
+      "label": "Exposure",
+      "type": "float",
+      "default": 1.2,
+      "min": 0.2,
+      "max": 4,
+      "step": 0.05
+    },
+    {
+      "name": "saturation",
+      "label": "Saturation",
+      "type": "float",
+      "default": 1.4,
+      "min": 0.5,
+      "max": 2.5,
+      "step": 0.05
+    },
+    {
+      "name": "streak",
+      "label": "Anamorphic Streak",
+      "type": "float",
+      "default": 0.4,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "orb_count",
+      "label": "Orbs",
+      "type": "float",
+      "default": 12,
+      "min": 4,
+      "max": 24,
+      "step": 1
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Drive",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    }
+  ]
+}

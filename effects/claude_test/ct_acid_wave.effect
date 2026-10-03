@@ -1,0 +1,137 @@
+/*
+ * VJLink CLAUDE TEST - Acid Wave
+ * Acid house / 303 rave flyer: wobbling psychedelic stripes, log-polar
+ * checker tunnel, tiled warped smileys, ripple rings, posterized palette.
+ * Mids act like the 303 filter cutoff (warp amount), with a resonant
+ * "squelch" envelope after each beat.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+
+uniform float wave_amp;          /* 0-1, default 0.5 */
+uniform float smiley_density;    /* 0-8, default 3 (0 = one big smiley) */
+uniform float posterize_levels;  /* 2-8, default 4 */
+uniform float squelch;           /* 0-1, default 0.6 */
+uniform float checker_mix;       /* 0-1, default 0.35 */
+uniform float audio_drive;       /* 0-2, default 1 */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float2 rot2(float2 p, float a) { float c = cos(a); float s = sin(a); return float2(c * p.x - s * p.y, s * p.x + c * p.y); }
+
+float3 stripePal(float x)
+{
+    int i = (int)floor(frac(x) * 4.0);
+    if (i == 0) return float3(1.0, 0.15, 0.55);
+    if (i == 1) return float3(0.30, 1.0, 0.20);
+    if (i == 2) return float3(1.0, 0.45, 0.05);
+    return float3(0.10, 0.35, 1.0);
+}
+
+/* smiley in local coords q (-0.5..0.5), returns (mask face, mask ink) */
+float2 smiley(float2 q, float aa)
+{
+    float r = length(q);
+    float face = 1.0 - smoothstep(0.38 - aa, 0.38 + aa, r);
+    float outline = 1.0 - smoothstep(0.022 - aa, 0.022 + aa, abs(r - 0.38));
+    float2 e1 = (q - float2(-0.12, -0.09)) / float2(0.045, 0.085);
+    float2 e2 = (q - float2( 0.12, -0.09)) / float2(0.045, 0.085);
+    float eyes = 1.0 - smoothstep(1.0 - aa * 12.0, 1.0 + aa * 12.0, min(length(e1), length(e2)));
+    float2 m = q - float2(0.0, -0.02);
+    float arc = abs(length(m) - 0.22);
+    float smile = (1.0 - smoothstep(0.03 - aa, 0.03 + aa, arc)) * smoothstep(0.03, 0.08, m.y);
+    return float2(face, saturate(outline + eyes + smile));
+}
+
+float4 PSAcidWave(VertInOut vert_in) : TARGET
+{
+    float2 uv = vert_in.uv;
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad);
+    float treb = saturate(bands.w * ad);
+    float kick = saturate(kick_onset * ad);
+    float hat = saturate(hat_onset * ad);
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    float t = time;
+
+    /* resonant 303 squelch envelope after each beat */
+    float bp = saturate(beat_phase);
+    float sq = squelch * exp(-bp * 4.0) * cos(bp * 22.0);
+    float cutoff = wave_amp * (0.35 + mids * 1.2) + sq * 0.6;
+
+    /* wobbling stripes */
+    float k = 9.0 + mids * 8.0;
+    float wv = p.y * k + sin(p.x * (3.0 + cutoff * 4.0) + t * 1.3) * cutoff * 2.5
+             + sin(p.x * 7.0 - t * 0.9 + p.y * 3.0) * cutoff * 0.8;
+    float palOff = floor(hat * 3.0 + beat_count * 0.0);
+    float3 col = stripePal(wv * 0.25 + t * 0.05 + palOff * 0.25);
+    col *= 0.55 + 0.45 * step(0.5, frac(wv));
+
+    /* log-polar checker tunnel */
+    float r = max(length(p), 1e-3);
+    float a = atan2(p.y, p.x) / 6.2831;
+    float lr = log(r) * 2.0 - t * (0.6 + bass * 1.2) - floor(beat_count) * 0.25;
+    float chk = step(0.5, frac(a * 12.0 + sin(lr * 2.0) * cutoff * 0.3)) == step(0.5, frac(lr)) ? 1.0 : 0.0;
+    float3 chkCol = lerp(float3(0, 0, 0), float3(1.0, 0.88, 0.05), chk);
+    col = lerp(col, chkCol, saturate(checker_mix) * smoothstep(0.05, 0.6, r));
+
+    /* ripple ring on beat */
+    float ring = 1.0 - smoothstep(0.012, 0.025, abs(r - bp * 1.1));
+    col = lerp(col, float3(0, 0, 0), ring * (1.0 - bp));
+
+    /* smileys */
+    float dens = floor(max(smiley_density, 0.0) + 0.5);
+    float2 sp;
+    float2 cid = float2(0, 0);
+    if (dens < 0.5) {
+        sp = p / (0.9 + bass * 0.12 + kick * 0.1);
+    } else {
+        float2 gp = p * dens;
+        gp.y += sin(gp.x * 0.7 + t) * 0.15 * cutoff;
+        cid = floor(gp);
+        sp = frac(gp) - 0.5;
+        sp /= 1.0 + kick * 0.15;
+    }
+    float h = hash21(cid);
+    sp = rot2(sp, (h - 0.5) * 0.8 + sin(t * 0.8 + h * 6.0) * 0.25 + bp * 6.2831 * step(0.8, h));
+    sp.x += sin(sp.y * 8.0 + t * 3.0) * 0.03 * cutoff;        /* melting wobble */
+    sp.y -= max(sp.y, 0.0) * sp.y * cutoff * 0.5;             /* drip stretch */
+    float aa = 1.5 * max(dens, 1.0) / resolution.y;
+    float2 sm = smiley(sp, aa);
+    float show = (dens < 0.5) ? 1.0 : step(0.35, hash21(cid + floor(beat_count / 4.0)));
+    col = lerp(col, float3(1.0, 0.88, 0.05), sm.x * show);
+    col = lerp(col, float3(0, 0, 0), sm.y * show);
+
+    /* posterize to flyer palette */
+    float lv = max(posterize_levels, 2.0);
+    col = floor(col * lv + 0.5) / lv;
+    col += float3(0.3, 1.0, 0.2) * saturate(onset_strength * ad) * 0.08;
+
+    return float4(saturate(col), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSAcidWave(vert_in);
+    }
+}

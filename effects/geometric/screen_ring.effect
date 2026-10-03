@@ -87,6 +87,34 @@ uniform float slat_density = 84.0;
 uniform float signal_flicker = 0.48;
 uniform float bloom_amount = 0.58;
 
+/* Layer audio matrix: every Halo layer selects its own music source.
+ * 0 Off, 1 Bass, 2 Low-Mid, 3 High-Mid, 4 Treble, 5 Overall,
+ * 6 Beat, 7 Kick, 8 Snare, 9 Onset. */
+uniform float layer_audio_master = 1.0;
+uniform float bg_audio_src = 1.0;
+uniform float bg_audio_amt = 0.5;
+uniform float flash_audio_src = 7.0;
+uniform float flash_audio_amt = 0.8;
+uniform float corrupt_audio_src = 9.0;
+uniform float corrupt_audio_amt = 0.9;
+uniform float grain_audio_src = 4.0;
+uniform float grain_audio_amt = 0.7;
+uniform float streak_amount = 0.55;
+uniform float streak_audio_src = 8.0;
+uniform float streak_audio_amt = 0.8;
+uniform float text_audio_src = 6.0;
+uniform float text_audio_amt = 0.5;
+uniform float cut_audio_src = 7.0;
+uniform float cut_audio_amt = 0.35;
+uniform float streak_density = 150.0;
+uniform float streak_darkness = 0.62;
+uniform float streak_coverage = 1.25;
+uniform float white_random = 1.0;
+uniform float ring_view_scale = 1.25;
+uniform float name_gap = 0.45;
+uniform float name_glitch = 0.0;
+uniform float name_letter_width = 0.55;
+
 uniform float ring1_char_0; uniform float ring1_char_1; uniform float ring1_char_2; uniform float ring1_char_3;
 uniform float ring1_char_4; uniform float ring1_char_5; uniform float ring1_char_6; uniform float ring1_char_7;
 uniform float ring1_char_8; uniform float ring1_char_9; uniform float ring1_char_10; uniform float ring1_char_11;
@@ -163,6 +191,52 @@ float noise2(float2 p)
     float d = hash21(i + float2(1.0, 1.0) + noise_seed);
     float2 u = f * f * (3.0 - 2.0 * f);
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float haloLayerAudio(float src, float amt)
+{
+    int s = (int)floor(src + 0.5);
+    float v = 0.0;
+    if (s == 1) v = max(bands.x, bands_raw.x);
+    else if (s == 2) v = max(bands.y, bands_raw.y);
+    else if (s == 3) v = max(bands.z, bands_raw.z);
+    else if (s == 4) v = max(bands.w, bands_raw.w);
+    else if (s == 5) v = rms * 2.0;
+    else if (s == 6) v = pow(saturate(1.0 - beat_phase), 3.0);
+    else if (s == 7) v = kick_onset;
+    else if (s == 8) v = snare_onset;
+    else if (s == 9) v = onset_strength;
+    return saturate(v) * max(amt, 0.0) * max(layer_audio_master, 0.0);
+}
+
+/* Reference frames show fine vertical slats running through smoke and
+ * lettering inside irregular blocks. Returns a multiplier: 1 = untouched,
+ * lower values cut the content into a comb. It never adds brightness, so
+ * it cannot create the rejected bright upward trails. */
+float haloStreakComb(float2 suv, float frame_clock, float drive)
+{
+    if (drive <= 0.001) return 1.0;
+    float cut_clock = floor(frame_clock * 0.25);
+    float2 block = floor(suv * float2(3.0, 2.0));
+    /* Random jump per cut instead of a linear offset: a growing offset
+     * made the regions crawl diagonally from bottom right to top left. */
+    float2 region_jump = float2(hash11(cut_clock * 1.31 + 3.0),
+                                hash11(cut_clock * 2.17 + 9.0)) * 47.0;
+    float region = noise2(block * 0.83 + region_jump);
+    /* Reference: the comb covers most of the frame, not isolated blocks. */
+    float region_on = step(1.0 - saturate(drive) * max(streak_coverage, 0.0), region);
+    /* Slight horizontal shear per block keeps the comb from looking printed. */
+    float shear = (hash21(block + cut_clock) - 0.5) * 3.0;
+    /* About 150 slats across the frame, matching the 600 px reference
+     * (~4 px period); pixel-relative frequency would alias in OBS preview. */
+    float stripe = frac(suv.x * max(streak_density, 8.0) + shear);
+    float duty = lerp(0.62, 0.40, saturate(drive));
+    float comb = step(duty, stripe);
+    float broken = step(0.18, noise2(float2(suv.x * max(streak_density, 8.0),
+                                             suv.y * 34.0 + region_jump.y)));
+    float keep = max(comb, 1.0 - broken);
+    /* Medium contrast like the reference comb, not black gaps. */
+    return lerp(1.0, lerp(1.0 - saturate(streak_darkness), 1.0, keep), region_on);
 }
 
 bool isFallback(float4 s)
@@ -511,6 +585,21 @@ float sampleHaloLaneWord(int lane, float2 cell)
     return halo_font_tex.Sample(texSampler, font_uv).r;
 }
 
+/* Same length rules as sampleHaloLaneWord, as a fraction of the
+ * nine-character reference word width. */
+float haloLaneWordWidth(int lane)
+{
+    int txt = (int)floor(main_text + 0.5);
+    if (lane == 1) txt = (int)floor(ring_text_1 + 0.5);
+    else if (lane == 2) txt = (int)floor(ring_text_2 + 0.5);
+    else if (lane == 3) txt = (int)floor(ring_text_3 + 0.5);
+    else txt = (int)floor(ring_text_4 + 0.5);
+    bool use_custom = ring_text_active > 0.5 && ring_text_mode > 0.5;
+    int len = use_custom ? customRingLength(lane) : 0;
+    if (len <= 0) len = wordLength(txt);
+    return min(1.0, (float)max(len, 1) / 9.0);
+}
+
 float depthTextLayer(float2 uv, int layer, float aspect, float drive)
 {
     float fi = (float)layer;
@@ -609,8 +698,10 @@ float4 PSHaloTextLogoTunnelMesh(VertMeshOut vert_in) : TARGET
     if (mesh_kind > 5.5) {
         /* A real depth-writing dark core hides words on the rear half of
          * the tunnel. Short broken highlights travel over its 3D surface. */
+        float breakup_step = floor(halo_time * 6.0);
         float breakup = noise2(vert_in.local.xy * 9.0 +
-                               float2(halo_time * 0.13, -halo_time * 0.09));
+                               float2(hash11(breakup_step * 1.37),
+                                      hash11(breakup_step * 2.71 + 5.0)) * 53.0);
         clip(breakup - 0.10);
         float3 p = normalize(vert_in.local);
         float radius = length(p.xy);
@@ -658,13 +749,32 @@ float4 PSHaloTextLogoTunnelMesh(VertMeshOut vert_in) : TARGET
         mask = max(mask, fallback_logo * 0.7);
     } else if (mesh_kind < 2.5) {
         int lane = (int)clamp(floor(mesh_text_lane + 0.5), 1.0, 4.0);
+        /* Name Glitch (default off): slice jitter on the lettering. */
+        float name_glitch_on = step(0.5, name_glitch);
         float glitch_frame = step(0.80, hash11(floor(time * 11.0) + noise_seed));
         float jitter = (hash21(float2(floor(vert_in.uv.y * 24.0), floor(time * 18.0))) - 0.5) * glitch_drive * glitch_frame * 0.06;
+        /* Text layer music: hits shove individual slices sideways. */
+        float a_text_j = haloLayerAudio(text_audio_src, text_audio_amt);
+        jitter += (hash21(float2(floor(vert_in.uv.y * 9.0), floor(halo_time * 24.0))) - 0.5) *
+                  step(0.45, a_text_j) * saturate(a_text_j) * 0.05;
+        jitter *= name_glitch_on;
         float text_u = vert_in.uv.x;
-        if (mesh_kind > 2.1)
-            text_u = frac((1.0 - text_u + mesh_text_scroll) *
-                          max(1.0, screen_width * 3.55));
-        float2 cell = float2(text_u - 0.5 + jitter, (vert_in.uv.y - 0.5) * 0.95);
+        float word_cell = 1.0;
+        if (mesh_kind > 2.1) {
+            /* Each repeat cell is sized to the actual name plus Name
+             * Spacing, so short names like BOSO fill the ring instead of
+             * leaving 56 % of every nine-character cell empty. Glyph size
+             * stays set by Ring Text Density and the C ring width; the
+             * count is rounded so the cylinder seam stays invisible. */
+            float ww = haloLaneWordWidth(lane);
+            word_cell = ww * (1.0 + max(name_gap, 0.0));
+            /* Letter Width < 1 condenses the glyphs like the reference serif. */
+            float glyph_reps = screen_width * 3.55 * max(ring_view_scale, 0.3) /
+                               clamp(name_letter_width, 0.2, 2.0);
+            float reps = max(1.0, floor(glyph_reps / max(word_cell, 0.05) + 0.5));
+            text_u = frac((1.0 - text_u + mesh_text_scroll) * reps);
+        }
+        float2 cell = float2((text_u - 0.5) * word_cell + jitter, (vert_in.uv.y - 0.5) * 0.95);
         mask = sampleHaloLaneWord(lane, cell);
     } else {
         float2 p = abs(vert_in.uv - 0.5) * 2.0;
@@ -683,10 +793,20 @@ float4 PSHaloTextLogoTunnelMesh(VertMeshOut vert_in) : TARGET
         float carrier_grain = noise2(vert_in.uv * float2(38.0, 7.0) +
                                      floor(halo_time * 9.0));
         float carrier = 0.006 + carrier_grain * 0.014;
+        float a_text = haloLayerAudio(text_audio_src, text_audio_amt);
+        float2 suv = vert_in.pos.xy / max(resolution, float2(1.0, 1.0));
+        float frame_clock = floor(halo_time * 30.0);
+        float a_streak = haloLayerAudio(streak_audio_src, streak_audio_amt);
+        float comb = haloStreakComb(suv, frame_clock,
+                                    saturate(streak_amount) * (0.55 + a_streak * 1.2));
+        /* Clean lettering unless Name Glitch is switched on. */
+        comb = lerp(1.0, comb, step(0.5, name_glitch));
         float letters = coverage * saturate(mesh_alpha) *
-                        (0.76 + shade * 0.24);
+                        (0.76 + shade * 0.24) * (1.0 + a_text * 0.30);
+        letters = saturate(letters) * comb;
+        carrier *= 1.0 + a_text * 1.5;
         float alpha = lerp(saturate(ring_carrier_opacity), 1.0,
-                           saturate(coverage * mesh_alpha));
+                           saturate(coverage * mesh_alpha * comb));
         return float4((carrier + letters).xxx, alpha);
     }
     clip(coverage - 0.018);
@@ -731,8 +851,26 @@ float4 PSHaloTextLogoTunnel(VertInOut vert_in) : TARGET
         /* The supplied GIF advances at roughly 33 frames/s. Damage cuts
          * need that cadence even though the cleaned backdrop has 16 slices. */
         float frame_clock = floor(halo_t * 30.0);
+
+        /* Per-layer music drives (0..2 range after amount/master). */
+        float a_bg = haloLayerAudio(bg_audio_src, bg_audio_amt);
+        float a_flash = haloLayerAudio(flash_audio_src, flash_audio_amt);
+        float a_corrupt = haloLayerAudio(corrupt_audio_src, corrupt_audio_amt);
+        float a_grain = haloLayerAudio(grain_audio_src, grain_audio_amt);
+        float a_streak = haloLayerAudio(streak_audio_src, streak_audio_amt);
+        float a_cut = haloLayerAudio(cut_audio_src, cut_audio_amt);
+
+        /* Temporal cuts: strong hits jump the backdrop to another moment
+         * of the reference loop for a few frames, or drop it to black. */
+        float cut_slot = floor(frame_clock / 3.0);
+        float cut_roll = hash11(cut_slot * 0.917 + noise_seed * 0.13);
+        float cut_on = step(0.30, a_cut) * step(1.0 - saturate(a_cut) * 0.85, cut_roll);
+        float cut_black = cut_on * step(0.62, hash11(cut_slot * 2.31 + 5.7));
+        float cut_jump = cut_on * (1.0 - cut_black) *
+                         (3.0 + floor(hash11(cut_slot * 1.73) * 10.0));
+
         float damage = halo_damage_tex.Sample(texSampler, uv).r;
-        float atlas_phase = frac(halo_t / 4.79) * 16.0;
+        float atlas_phase = fmod(frac(halo_t / 4.79) * 16.0 + cut_jump, 16.0);
         float motion_frame = floor(atlas_phase);
         float next_frame = fmod(motion_frame + 1.0, 16.0);
         float motion_a = halo_motion_tex.Sample(texSampler,
@@ -747,10 +885,12 @@ float4 PSHaloTextLogoTunnel(VertInOut vert_in) : TARGET
          * upward through the picture and are intentionally absent. */
         float atlas_damage = step(0.67, damage) *
             step(0.82, noise2(uv * float2(19.0, 12.0) +
-                              floor(frame_clock * 0.4)));
+                              float2(hash11(floor(frame_clock * 0.4) * 1.37),
+                                     hash11(floor(frame_clock * 0.4) * 2.71 + 5.0)) * 53.0));
+        /* Reference damage reads as flat horizontal slabs, never squares. */
         float broken_blocks = step(0.62, hash21(float2(
-            floor(uv.x * 13.0) + frame_clock * 0.37,
-            floor(uv.y * 8.0) - frame_clock * 0.19)));
+            floor(uv.x * 5.0) + frame_clock * 0.37,
+            floor(uv.y * 26.0) - frame_clock * 0.19)));
         float atlas_flash = motion * broken_blocks *
             step(0.87, hash11(frame_clock * 0.67 + noise_seed)) * 2.8;
         /* The atlas also contains thin bright trails growing up from the
@@ -776,23 +916,69 @@ float4 PSHaloTextLogoTunnel(VertInOut vert_in) : TARGET
                                atlas_flash * lower_shape_gate);
 
         /* Layer 2: finer, independent white grain and broken scan flecks. */
+        /* Random jump per frame: a fixed per-frame step made the grain
+         * visibly crawl diagonally across the picture. */
         float grain_noise = noise2(uv * float2(212.0, 92.0) +
-                                   float2(frame_clock * 0.31,
-                                          frame_clock * 0.77));
-        float grain_layer = step(0.89, grain_noise) * 0.11 +
-                            step(0.97, grain_noise) * 0.17;
+                                   float2(hash11(frame_clock * 0.731 + 11.0),
+                                          hash11(frame_clock * 1.379 + 23.0)) * 97.0);
+        float grain_threshold = 0.89 - a_grain * 0.07;
+        float grain_layer = step(grain_threshold, grain_noise) * 0.11 +
+                            step(0.97 - a_grain * 0.04, grain_noise) * 0.17;
+
+        /* Layer: smoke/damage texture. Music lifts the ceiling so the
+         * organic grey breathes with the selected band. */
+        float base_ceiling = 0.30 + a_bg * 0.22;
         float base_texture = min((visible_damage * 0.20 +
                                   visible_motion * 1.62) *
-                                 (0.40 + smoke * 1.8), 0.30);
-        float white_shape = step(0.14,
-            max(visible_motion, visible_damage * 0.70));
+                                 (0.40 + smoke * 1.8) * (1.0 + a_bg * 0.9),
+                                 base_ceiling);
+
+        /* Layer: white flashes. Sampling the shapes at the backdrop's own
+         * UV made them light up in the same places every 4.79 s loop. Each
+         * tick now picks a random atlas slice, mirror and offset, and
+         * independent screen regions switch on and off on their own. */
         float white_tick = floor(halo_t * 9.0);
-        float white_on = step(saturate(0.82 - background_white * 0.46),
-                              hash11(white_tick * 17.47 + noise_seed));
+        float2 wuv = uv;
+        /* White Flash Randomness: 0 = shapes at the backdrop position (old,
+         * static), 1 = every tick fully re-placed. */
+        float wrand = step(hash11(white_tick * 9.13 + noise_seed), saturate(white_random));
+        if (wrand > 0.5 && hash11(white_tick * 3.11 + noise_seed) > 0.5) wuv.x = 1.0 - wuv.x;
+        wuv.x = frac(wuv.x + hash11(white_tick * 5.37 + 1.0) * wrand);
+        wuv.y += (hash11(white_tick * 2.93 + 4.0) - 0.5) * 0.36 * wrand;
+        float wslice = lerp(motion_frame, floor(hash11(white_tick * 7.71 + 2.0) * 16.0), wrand);
+        float wmotion = halo_motion_tex.Sample(texSampler,
+            float2(wuv.x, (wslice + saturate(wuv.y) * 0.96 + 0.02) / 16.0)).r;
+        float wdamage = halo_damage_tex.Sample(texSampler, saturate(wuv)).r;
+        float white_shape = step(0.14 - a_flash * 0.05,
+                                 max(wmotion, wdamage * 0.70));
+        /* Lower edge stays free of bright shapes (rejected upward trails). */
+        white_shape *= 1.0 - lower_gate * 0.85;
+        float2 wseed = float2(hash11(white_tick * 0.731 + noise_seed),
+                              hash11(white_tick * 1.917 + noise_seed)) * 61.0;
+        float white_region = noise2(uv * float2(3.2, 2.4) + wseed);
+        float white_density = saturate(background_white * 0.40 +
+            step(0.35, a_flash) * saturate(a_flash) * 0.38);
+        float white_on = step(1.0 - white_density, white_region) *
+                         step(0.001, background_white);
+
+        /* Layer: hard data corruption. Silence keeps the accepted level;
+         * onsets add density on top of it. */
+        float corrupt = data_corruption_amount * (1.0 + a_corrupt * 1.0);
+        float corrupt_extra = step(0.40, a_corrupt) *
+            step(0.58, hash21(float2(floor(uv.x * 95.0) + frame_clock * 0.53,
+                                     floor(uv.y * 5.0) - frame_clock * 0.31))) *
+            step(0.45, visible_motion + visible_damage * 0.5) * 0.55;
+
         float shade = saturate(base_texture +
                                white_shape * white_on +
-                               hard_layer * data_corruption_amount +
-                               grain_layer * grain_glitch_amount);
+                               hard_layer * corrupt +
+                               corrupt_extra * data_corruption_amount +
+                               grain_layer * grain_glitch_amount * (1.0 + a_grain * 1.2));
+
+        /* Layer: vertical slat comb from the reference frames. */
+        shade *= haloStreakComb(uv, frame_clock,
+                                saturate(streak_amount) * (0.55 + a_streak * 1.2));
+        shade *= 1.0 - cut_black * 0.88;
         return float4(shade.xxx, 1.0);
     }
 

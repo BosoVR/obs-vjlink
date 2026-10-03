@@ -12,7 +12,7 @@ extern "C" {
 #endif
 
 /* Maximum number of custom parameters per effect */
-#define VJLINK_MAX_PARAMS 112
+#define VJLINK_MAX_PARAMS 160
 
 /* Maximum registered effects */
 #define VJLINK_MAX_REGISTERED_EFFECTS 128

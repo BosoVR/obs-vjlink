@@ -1,0 +1,79 @@
+{
+  "id": "ct_industrial",
+  "name": "CT Industrial",
+  "category": "claude_test",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Warehouse machinery: fan god rays through smoke, slamming pistons, concrete/rust, beacon, sparks.",
+  "params": [
+    {
+      "name": "strobe_amount",
+      "label": "Strobe",
+      "type": "float",
+      "default": 0.4,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "smoke_density",
+      "label": "Smoke",
+      "type": "float",
+      "default": 0.45,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "light_temp",
+      "label": "Light Temp",
+      "type": "float",
+      "default": 0.2,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "rust",
+      "label": "Rust",
+      "type": "float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "shake_amount",
+      "label": "Shake",
+      "type": "float",
+      "default": 0.35,
+      "min": 0,
+      "max": 1,
+      "step": 0.05
+    },
+    {
+      "name": "fan_blades",
+      "label": "Fan Blades",
+      "type": "float",
+      "default": 5,
+      "min": 3,
+      "max": 9,
+      "step": 1
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Drive",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0,
+      "max": 2.0,
+      "step": 0.05
+    }
+  ]
+}
