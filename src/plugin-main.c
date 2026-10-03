@@ -21,8 +21,8 @@ extern struct obs_source_info vjlink_videowall_source_info;
 
 bool obs_module_load(void)
 {
-	blog(LOG_INFO, "[VJLink] Loading OBS-VJLink v%s",
-	     "1.4.0");
+	blog(LOG_INFO, "[VJLink] Loading OBS-VJLink v%s (build %s %s)",
+	     "1.5.0", __DATE__, __TIME__);
 
 	/* Initialize global context */
 	if (!vjlink_context_init()) {
