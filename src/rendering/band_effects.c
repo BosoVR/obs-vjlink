@@ -368,41 +368,10 @@ gs_texture_t *vjlink_band_effects_render(struct vjlink_band_effects *bfx,
 	if (!any_active)
 		return input_tex;
 
-	/* Copy input to composite_target as base layer.
-	 * If input_tex is NULL (transparent_bg mode), start with
-	 * a transparent base so only the flash overlays show. */
-	gs_effect_t *default_effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
-	gs_eparam_t *img = gs_effect_get_param_by_name(default_effect, "image");
-
-	gs_texrender_reset(bfx->composite_target);
-	if (!gs_texrender_begin(bfx->composite_target, bfx->width, bfx->height))
-		return input_tex;
-
-	{
-		struct vec4 clear_color;
-		vec4_zero(&clear_color);
-		gs_clear(GS_CLEAR_COLOR, &clear_color, 0.0f, 0);
-
-		if (input_tex) {
-			gs_ortho(0.0f, (float)bfx->width, 0.0f, (float)bfx->height,
-			         -1.0f, 1.0f);
-			gs_matrix_identity();
-
-			gs_effect_set_texture(img, input_tex);
-			while (gs_effect_loop(default_effect, "Draw")) {
-				gs_draw_sprite(input_tex, 0, bfx->width, bfx->height);
-			}
-		}
-	}
-	gs_texrender_end(bfx->composite_target);
-
-	/* Ping-pong: composite_target has current result,
-	 * composite_target2 is the spare buffer.
-	 * After each band blend, swap them. */
-	gs_texrender_t *src_buf = bfx->composite_target;
-	gs_texrender_t *dst_buf = bfx->composite_target2;
-
-	/* Render each active band effect and blend onto composite, in user-defined Z order. */
+	/* Render every active band effect into its own target first, in
+	 * the user-defined Z order. */
+	int active[VJLINK_NUM_BANDS];
+	int active_count = 0;
 	for (int oi = 0; oi < VJLINK_NUM_BANDS; oi++) {
 		int i = bfx->render_order[oi];
 		if (i < 0 || i >= VJLINK_NUM_BANDS) i = oi; /* defensive */
@@ -411,54 +380,59 @@ gs_texture_t *vjlink_band_effects_render(struct vjlink_band_effects *bfx,
 		    (!is_continuous_visual_slot(slot) &&
 		     slot->current_activation <= 0.001f))
 			continue;
-
-		/* Render the effect to its own render target */
 		render_band_slot(bfx, slot, input_tex);
+		active[active_count++] = i;
+	}
+	if (active_count == 0)
+		return input_tex;
 
-		gs_texture_t *band_tex = gs_texrender_get_texture(slot->render_target);
+	/* Then ONE composite pass: base + every band blended on top.
+	 * The old ping-pong copied the whole composite again per band with
+	 * OBS' default SRCALPHA blend, which multiplied RGB by alpha on every
+	 * copy (transparent output got darker with each active band) and
+	 * cost an extra full-screen pass per band. If input_tex is NULL
+	 * (transparent_bg mode) the base stays transparent so only the
+	 * flash overlays show. */
+	gs_effect_t *default_effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+	gs_eparam_t *img = gs_effect_get_param_by_name(default_effect, "image");
+
+	gs_texrender_reset(bfx->composite_target);
+	if (!gs_texrender_begin(bfx->composite_target, bfx->width, bfx->height))
+		return input_tex;
+
+	struct vec4 clear_color;
+	vec4_zero(&clear_color);
+	gs_clear(GS_CLEAR_COLOR, &clear_color, 0.0f, 0);
+	gs_ortho(0.0f, (float)bfx->width, 0.0f, (float)bfx->height,
+	         -1.0f, 1.0f);
+	gs_matrix_identity();
+
+	if (input_tex) {
+		gs_blend_state_push();
+		gs_enable_blending(false);
+		gs_effect_set_texture(img, input_tex);
+		while (gs_effect_loop(default_effect, "Draw")) {
+			gs_draw_sprite(input_tex, 0, bfx->width, bfx->height);
+		}
+		gs_blend_state_pop();
+	}
+
+	for (int k = 0; k < active_count; k++) {
+		struct vjlink_band_slot *slot = &bfx->slots[active[k]];
+		gs_texture_t *band_tex =
+			gs_texrender_get_texture(slot->render_target);
 		if (!band_tex)
 			continue;
 
-		gs_texture_t *comp_tex = gs_texrender_get_texture(src_buf);
-		if (!comp_tex)
-			continue;
-
-		/* Blend band effect onto dst_buf */
-		gs_texrender_reset(dst_buf);
-		if (!gs_texrender_begin(dst_buf, bfx->width, bfx->height))
-			continue;
-
-		{
-			struct vec4 clear_color;
-			vec4_zero(&clear_color);
-			gs_clear(GS_CLEAR_COLOR, &clear_color, 0.0f, 0);
-			gs_ortho(0.0f, (float)bfx->width, 0.0f, (float)bfx->height,
-			         -1.0f, 1.0f);
-			gs_matrix_identity();
-
-			/* Draw current composite as base */
-			gs_effect_set_texture(img, comp_tex);
-			while (gs_effect_loop(default_effect, "Draw")) {
-				gs_draw_sprite(comp_tex, 0, bfx->width, bfx->height);
-			}
-
-			/* Blend band effect on top with activation-scaled alpha */
-			apply_band_blend_mode(slot->blend_mode);
-
-			gs_effect_set_texture(img, band_tex);
-			while (gs_effect_loop(default_effect, "Draw")) {
-				gs_draw_sprite(band_tex, 0, bfx->width, bfx->height);
-			}
-
-			gs_blend_state_pop();
+		/* Blend band effect on top with activation-scaled alpha */
+		apply_band_blend_mode(slot->blend_mode);
+		gs_effect_set_texture(img, band_tex);
+		while (gs_effect_loop(default_effect, "Draw")) {
+			gs_draw_sprite(band_tex, 0, bfx->width, bfx->height);
 		}
-		gs_texrender_end(dst_buf);
-
-		/* Swap: dst becomes src for next band */
-		gs_texrender_t *tmp = src_buf;
-		src_buf = dst_buf;
-		dst_buf = tmp;
+		gs_blend_state_pop();
 	}
 
-	return gs_texrender_get_texture(src_buf);
+	gs_texrender_end(bfx->composite_target);
+	return gs_texrender_get_texture(bfx->composite_target);
 }

@@ -69,35 +69,50 @@ void vjlink_media_layer_set(struct vjlink_media_layers *ml, int index,
 
 	struct vjlink_media_layer *layer = &ml->layers[index];
 
+	if (!path)
+		path = "";
+
 	/*
-	 * Called from the WebSocket/HTTP threads: all image/texture
-	 * operations MUST run inside the graphics context. Entering it
-	 * also serializes against the render thread, which reads
-	 * layer->image.texture every frame.
+	 * Called from the WebSocket/HTTP threads. Decoding (a large GIF can
+	 * take hundreds of ms) runs WITHOUT the graphics lock - holding it
+	 * froze the whole OBS output meanwhile. Only the texture upload and
+	 * the swap run inside the graphics context, which also serializes
+	 * against the render thread reading layer->image every frame.
 	 */
-	obs_enter_graphics();
+	bool changed = !layer->loaded || strcmp(layer->path, path) != 0;
+	gs_image_file_t fresh;
+	bool have_fresh = false;
 
-	if (layer->loaded && strcmp(layer->path, path) != 0) {
-		gs_image_file_free(&layer->image);
-		layer->loaded = false;
-	}
-
-	/* Load new image/GIF */
-	if (path && path[0] && !layer->loaded) {
-		strncpy(layer->path, path, sizeof(layer->path) - 1);
-		gs_image_file_init(&layer->image, path);
-
-		if (layer->image.loaded) {
-			gs_image_file_init_texture(&layer->image);
-			layer->loaded = true;
-			layer->enabled = true;
-			blog(LOG_INFO, "[VJLink] Media layer %d loaded: %s", index, path);
-		} else {
+	if (changed && path[0]) {
+		memset(&fresh, 0, sizeof(fresh));
+		gs_image_file_init(&fresh, path);
+		have_fresh = fresh.loaded;
+		if (!have_fresh) {
+			gs_image_file_free(&fresh);
 			blog(LOG_WARNING, "[VJLink] Failed to load media: %s", path);
 		}
 	}
 
-	obs_leave_graphics();
+	if (changed) {
+		obs_enter_graphics();
+		if (layer->loaded) {
+			gs_image_file_free(&layer->image);
+			layer->loaded = false;
+		}
+		if (have_fresh) {
+			layer->image = fresh;
+			gs_image_file_init_texture(&layer->image);
+			layer->loaded = true;
+			layer->enabled = true;
+		}
+		obs_leave_graphics();
+
+		strncpy(layer->path, path, sizeof(layer->path) - 1);
+		layer->path[sizeof(layer->path) - 1] = '\0';
+		if (have_fresh)
+			blog(LOG_INFO, "[VJLink] Media layer %d loaded: %s",
+			     index, path);
+	}
 
 	layer->trigger_mode = trigger_mode;
 	layer->trigger_band = (trigger_band >= 0 && trigger_band < VJLINK_NUM_BANDS)

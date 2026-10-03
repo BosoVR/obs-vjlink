@@ -5384,6 +5384,7 @@ function startRandomParam(paramName, min, max, step, bandIdx) {
   if (bandIdx === undefined) bandIdx = activeBandIndex;
   const key = (bandIdx >= 0 ? bandIdx : 'main') + ':' + paramName;
   if (randomIntervals[key]) return; /* already running */
+  if (!(step > 0)) step = (max - min) / 100 || 0.01; /* step 0 gave NaN */
   randomIntervals[key] = setInterval(() => {
     const range = max - min;
     const isInt = step >= 1;
@@ -6405,9 +6406,8 @@ function renderBandParams(bandIndex) {
   }
 
   activeBandIndex = bandIndex;
-  /* Don't stop random intervals — they keep running in the background */
-  /* Stop random intervals from main params */
-  Object.keys(randomIntervals).forEach(k => stopRandomParam(k));
+  /* Random intervals (main and other bands) keep running in the
+   * background; the old stop loop here built wrong keys and did nothing */
 
   const params = getParamsForMode(slot.effect, true);
   const name = effectNames[slot.effect] || slot.effect;

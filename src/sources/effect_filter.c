@@ -387,10 +387,19 @@ static void vjlink_effect_filter_video_render(void *data, gs_effect_t *obs_effec
 	gs_enable_framebuffer_srgb(true);
 	gs_effect_set_texture_srgb(filter->cached_passthrough_image, output_tex);
 
+	/* Many shaders write alpha = max(r,g,b). With OBS' default
+	 * SRCALPHA blend the dark areas were always see-through, so the
+	 * "Transparent Background" checkbox had no effect when turned off. */
+	gs_blend_state_push();
+	if (!filter->transparent_bg) {
+		gs_enable_blending(false);
+	}
+
 	while (gs_effect_loop(pass_through, "Draw")) {
 		gs_draw_sprite(output_tex, 0, width, height);
 	}
 
+	gs_blend_state_pop();
 	gs_enable_framebuffer_srgb(prev_srgb);
 }
 

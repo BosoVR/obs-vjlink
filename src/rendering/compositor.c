@@ -993,10 +993,16 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 					gs_effect_get_param_by_name(default_effect, "image");
 			gs_effect_set_texture(comp->cached_default_image, prev_output);
 
+			/* Plain copy: with OBS' default SRCALPHA blend the
+			 * feedback frame was stored as RGB * alpha, so trails
+			 * and prev_tex effects read a darkened previous frame */
+			gs_blend_state_push();
+			gs_enable_blending(false);
 			while (gs_effect_loop(default_effect, "Draw")) {
 				gs_draw_sprite(prev_output, 0,
 				               comp->width, comp->height);
 			}
+			gs_blend_state_pop();
 
 			gs_texrender_end(current_fb);
 		}

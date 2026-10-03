@@ -201,3 +201,15 @@ Alle `pow()`-Aufrufe mit möglicherweise negativer Basis (NaN-Gefahr → schwarz
 | Screen Ring: Der Regler „Beat Pulse“ wurde gelesen, aber nie auf das 3D-Logo angewendet | Er skaliert jetzt den Logo-Bounce (Default 0,68 = wie bisher) |
 | Die 3D-Mesh-Rotation ignorierte das SPEED-Makro und verlor nach Stunden Laufzeit an Genauigkeit | Folgt der Effektuhr; Dauerrotation wird in doppelter Genauigkeit gerechnet |
 | Compiler-Warnungen (ungenutzte Variablen) | Entfernt |
+
+## Runde 6: noch mehr Fixes
+
+| Problem | Fix |
+|---------|-----|
+| Band-Effekte: Pro aktivem Band wurde das komplette Bild noch einmal mit OBS-Standard-Blending umkopiert → RGB wurde jedes Mal mit Alpha multipliziert (transparente Ausgabe wurde mit jedem aktiven Band dunkler) und jedes Band kostete einen zusätzlichen Vollbild-Durchgang | Alle Band-Effekte werden zuerst gerendert, dann in **einem** Durchgang auf die Basis geblendet |
+| Feedback-Puffer (Trails, `prev_tex`-Effekte) wurde mit OBS-Standard-Blending kopiert → das „vorige Bild“ war abgedunkelt | Kopie ohne Blending |
+| Effekt-Filter: „Transparent Background“ AUS hatte keine Wirkung – dunkle Bereiche waren trotzdem durchsichtig | Bei AUS wird deckend gezeichnet |
+| Logo laden (OBS-Dialog oder Web-UI) dekodierte PNG/GIF auf dem Grafik-Thread → kurzer Hänger der gesamten OBS-Ausgabe | Dekodieren im Hintergrund-Thread, nur der Textur-Upload läuft auf dem Grafik-Thread |
+| Media-Layer setzen: Dekodieren lief unter der Grafik-Sperre → gleicher Hänger, bei großen GIFs deutlich spürbar | Dekodieren ohne Sperre, nur Upload und Tausch unter der Sperre |
+| OSC: `GetTickCount()` (≈15,6 ms Auflösung unter Windows) + „seit letztem Senden“-Logik → 30 Hz kamen als ~15–20 Hz an | Hochauflösende Uhr und fester Sendeplan |
+| Web-UI: RND mit Schrittweite 0 erzeugte `NaN`; eine wirkungslose Stop-Schleife beim Öffnen eines Band-Tabs | Abgesichert bzw. entfernt |

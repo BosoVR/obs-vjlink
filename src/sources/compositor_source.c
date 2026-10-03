@@ -14,6 +14,7 @@
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <util/platform.h>
+#include <util/threading.h>
 #include <stdio.h>
 
 /*
@@ -52,6 +53,16 @@ struct vjlink_compositor_data {
 	bool                       logo_needs_load;
 	bool                       logo_needs_load2;
 	bool                       logo_needs_load3;
+
+	/* Logo decoding runs on a worker thread (decoding a big PNG/GIF on
+	 * the graphics thread stalled the whole OBS output) */
+	pthread_t                  logo_worker;
+	bool                       logo_worker_busy;     /* result pending */
+	bool                       logo_worker_threaded; /* needs a join */
+	volatile bool              logo_worker_done;
+	int                        logo_worker_slot;
+	char                       logo_worker_path[512];
+	gs_image_file_t            logo_worker_img;
 
 	/* Media layers and source triggers */
 	struct vjlink_media_layers    media_layers;
@@ -151,7 +162,13 @@ static void vjlink_compositor_destroy(void *data)
 	ctx->active_media_layers = NULL;
 	ctx->active_source_triggers = NULL;
 
+	if (comp->logo_worker_threaded) {
+		pthread_join(comp->logo_worker, NULL);
+		comp->logo_worker_threaded = false;
+	}
+
 	obs_enter_graphics();
+	gs_image_file_free(&comp->logo_worker_img);
 	if (comp->logo_loaded) {
 		gs_image_file_free(&comp->logo_image);
 		comp->logo_loaded = false;
@@ -415,6 +432,17 @@ static void vjlink_compositor_defaults(obs_data_t *settings)
 	vjlink_props_set_effect_param_defaults(settings);
 }
 
+/* Decodes comp->logo_worker_path off the graphics thread; the texture
+ * is created on the graphics thread when logo_worker_done is seen */
+static void *logo_decode_thread(void *data)
+{
+	struct vjlink_compositor_data *comp = data;
+	os_set_thread_name("vjlink-logo-decode");
+	gs_image_file_init(&comp->logo_worker_img, comp->logo_worker_path);
+	os_atomic_set_bool(&comp->logo_worker_done, true);
+	return NULL;
+}
+
 static void vjlink_compositor_tick(void *data, float seconds)
 {
 	struct vjlink_compositor_data *comp = data;
@@ -502,27 +530,65 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		gs_texture_t **ctx_tex[3] = {
 			&ctx->logo_texture, &ctx->logo_texture2, &ctx->logo_texture3
 		};
-		for (int li = 0; li < 3; li++) {
-			if (*needs_load2[li]) {
+		/* Hand over a finished background decode */
+		if (comp->logo_worker_busy &&
+		    os_atomic_load_bool(&comp->logo_worker_done)) {
+			if (comp->logo_worker_threaded) {
+				pthread_join(comp->logo_worker, NULL);
+				comp->logo_worker_threaded = false;
+			}
+			comp->logo_worker_busy = false;
+			int li = comp->logo_worker_slot;
+			/* Path changed again meanwhile: drop this result */
+			bool stale = *needs_load2[li] ||
+				strcmp(paths[li], comp->logo_worker_path) != 0;
+			if (stale || !comp->logo_worker_img.loaded) {
+				if (!stale)
+					blog(LOG_WARNING,
+					     "[VJLink] Failed to load logo %d: %s",
+					     li + 1, paths[li]);
+				gs_image_file_free(&comp->logo_worker_img);
+			} else {
+				if (*loaded[li]) {
+					gs_image_file_free(images[li]);
+					*ctx_tex[li] = NULL;
+				}
+				*images[li] = comp->logo_worker_img;
+				gs_image_file_init_texture(images[li]);
+				*loaded[li] = true;
+				blog(LOG_INFO, "[VJLink] Logo %d loaded: %s",
+				     li + 1, paths[li]);
+			}
+			memset(&comp->logo_worker_img, 0,
+			       sizeof(comp->logo_worker_img));
+		}
+
+		for (int li = 0; li < 3 && !comp->logo_worker_busy; li++) {
+			if (!*needs_load2[li])
+				continue;
+			*needs_load2[li] = false;
+			if (!paths[li][0]) {
+				/* Logo removed */
 				if (*loaded[li]) {
 					gs_image_file_free(images[li]);
 					*loaded[li] = false;
 					*ctx_tex[li] = NULL;
 				}
-				*needs_load2[li] = false;
-				if (paths[li][0]) {
-					gs_image_file_init(images[li], paths[li]);
-					if (images[li]->loaded) {
-						gs_image_file_init_texture(images[li]);
-						*loaded[li] = true;
-						blog(LOG_INFO, "[VJLink] Logo %d loaded: %s",
-						     li + 1, paths[li]);
-					} else {
-						blog(LOG_WARNING, "[VJLink] Failed to load logo %d: %s",
-						     li + 1, paths[li]);
-					}
-				}
+				continue;
 			}
+			comp->logo_worker_slot = li;
+			strncpy(comp->logo_worker_path, paths[li],
+			        sizeof(comp->logo_worker_path) - 1);
+			comp->logo_worker_path[sizeof(comp->logo_worker_path) - 1] = '\0';
+			memset(&comp->logo_worker_img, 0,
+			       sizeof(comp->logo_worker_img));
+			os_atomic_set_bool(&comp->logo_worker_done, false);
+			comp->logo_worker_busy = true;
+			if (pthread_create(&comp->logo_worker, NULL,
+			                   logo_decode_thread, comp) == 0)
+				comp->logo_worker_threaded = true;
+			else
+				logo_decode_thread(comp); /* fallback: inline */
 		}
 	}
 
