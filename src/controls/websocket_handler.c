@@ -1687,90 +1687,100 @@ static void handle_set_transparent_bg(obs_data_t *request_data,
 
 /* --- Init / Shutdown --- */
 
+static int g_request_count = 0;
+
+/* Counts what was really registered so the log identifies the build */
+static void register_request(const char *type, ws_request_cb_fn cb,
+                             void *priv)
+{
+	if (vendor_request_register(g_vendor, type, cb, priv))
+		g_request_count++;
+}
+
 static void register_all_requests(void)
 {
-	vendor_request_register(g_vendor, "SetPreset",
-	                        handle_set_preset, NULL);
-	vendor_request_register(g_vendor, "SetParam",
-	                        handle_set_param, NULL);
-	vendor_request_register(g_vendor, "SetParams",
-	                        handle_set_params, NULL);
-	vendor_request_register(g_vendor, "PrewarmEffects",
-	                        handle_prewarm_effects, NULL);
-	vendor_request_register(g_vendor, "SetBandParams",
-	                        handle_set_band_params, NULL);
-	vendor_request_register(g_vendor, "SetLogoMesh",
-	                        handle_set_logo_mesh, NULL);
-	vendor_request_register(g_vendor, "NextPreset",
-	                        handle_next_preset, NULL);
-	vendor_request_register(g_vendor, "PrevPreset",
-	                        handle_prev_preset, NULL);
-	vendor_request_register(g_vendor, "TapBPM",
-	                        handle_tap_bpm, NULL);
-	vendor_request_register(g_vendor, "Blackout",
-	                        handle_blackout, NULL);
-	vendor_request_register(g_vendor, "GetState",
-	                        handle_get_state, NULL);
-	vendor_request_register(g_vendor, "GetFullState",
-	                        handle_get_full_state, NULL);
-	vendor_request_register(g_vendor, "SetFullState",
-	                        handle_set_full_state, NULL);
-	vendor_request_register(g_vendor, "SaveState",
-	                        handle_save_state, NULL);
-	vendor_request_register(g_vendor, "LoadState",
-	                        handle_load_state, NULL);
-	vendor_request_register(g_vendor, "ListProfiles",
-	                        handle_list_profiles, NULL);
-	vendor_request_register(g_vendor, "SaveProfileV2",
-	                        handle_save_profile_v2, NULL);
-	vendor_request_register(g_vendor, "LoadProfileV2",
-	                        handle_load_profile_v2, NULL);
-	vendor_request_register(g_vendor, "DeleteProfileV2",
-	                        handle_delete_profile_v2, NULL);
-	vendor_request_register(g_vendor, "SetBandEffect",
-	                        handle_set_band_effect, NULL);
-	vendor_request_register(g_vendor, "GetBandEffects",
-	                        handle_get_band_effects, NULL);
-	vendor_request_register(g_vendor, "SetSourceTrigger",
-	                        handle_set_source_trigger, NULL);
-	vendor_request_register(g_vendor, "GetSourceTriggers",
-	                        handle_get_source_triggers, NULL);
-	vendor_request_register(g_vendor, "SetMediaLayer",
-	                        handle_set_media_layer, NULL);
-	vendor_request_register(g_vendor, "GetMediaLayers",
-	                        handle_get_media_layers, NULL);
-	vendor_request_register(g_vendor, "SetEffect",
-	                        handle_set_effect_direct, NULL);
-	vendor_request_register(g_vendor, "GetSceneSources",
-	                        handle_get_scene_sources, NULL);
-	vendor_request_register(g_vendor, "SetSensitivity",
-	                        handle_set_sensitivity, NULL);
-	vendor_request_register(g_vendor, "SetAudioControls",
-	                        handle_set_audio_controls, NULL);
-	vendor_request_register(g_vendor, "SetAudioResponse",
-	                        handle_set_audio_response, NULL);
-	vendor_request_register(g_vendor, "SetChain",
-	                        handle_set_chain, NULL);
-	vendor_request_register(g_vendor, "SetOscConfig",
-	                        handle_set_osc_config, NULL);
-	vendor_request_register(g_vendor, "SetQuality",
-	                        handle_set_quality, NULL);
-	vendor_request_register(g_vendor, "SetPalette",
-	                        handle_set_palette, NULL);
-	vendor_request_register(g_vendor, "SetMacros",
-	                        handle_set_macros, NULL);
-	vendor_request_register(g_vendor, "SetPadState",
-	                        handle_set_pad_state, NULL);
-	vendor_request_register(g_vendor, "SetLogo",
-	                        handle_set_logo, NULL);
-	vendor_request_register(g_vendor, "SetTransparentBg",
-	                        handle_set_transparent_bg, NULL);
-	vendor_request_register(g_vendor, "SetDebugOverlay",
-	                        handle_set_debug_overlay, NULL);
-	vendor_request_register(g_vendor, "SetBandParam",
-	                        handle_set_band_param, NULL);
-	vendor_request_register(g_vendor, "SetBandOrder",
-	                        handle_set_band_order, NULL);
+	register_request("SetPreset",
+	                 handle_set_preset, NULL);
+	register_request("SetParam",
+	                 handle_set_param, NULL);
+	register_request("SetParams",
+	                 handle_set_params, NULL);
+	register_request("PrewarmEffects",
+	                 handle_prewarm_effects, NULL);
+	register_request("SetBandParams",
+	                 handle_set_band_params, NULL);
+	register_request("SetLogoMesh",
+	                 handle_set_logo_mesh, NULL);
+	register_request("NextPreset",
+	                 handle_next_preset, NULL);
+	register_request("PrevPreset",
+	                 handle_prev_preset, NULL);
+	register_request("TapBPM",
+	                 handle_tap_bpm, NULL);
+	register_request("Blackout",
+	                 handle_blackout, NULL);
+	register_request("GetState",
+	                 handle_get_state, NULL);
+	register_request("GetFullState",
+	                 handle_get_full_state, NULL);
+	register_request("SetFullState",
+	                 handle_set_full_state, NULL);
+	register_request("SaveState",
+	                 handle_save_state, NULL);
+	register_request("LoadState",
+	                 handle_load_state, NULL);
+	register_request("ListProfiles",
+	                 handle_list_profiles, NULL);
+	register_request("SaveProfileV2",
+	                 handle_save_profile_v2, NULL);
+	register_request("LoadProfileV2",
+	                 handle_load_profile_v2, NULL);
+	register_request("DeleteProfileV2",
+	                 handle_delete_profile_v2, NULL);
+	register_request("SetBandEffect",
+	                 handle_set_band_effect, NULL);
+	register_request("GetBandEffects",
+	                 handle_get_band_effects, NULL);
+	register_request("SetSourceTrigger",
+	                 handle_set_source_trigger, NULL);
+	register_request("GetSourceTriggers",
+	                 handle_get_source_triggers, NULL);
+	register_request("SetMediaLayer",
+	                 handle_set_media_layer, NULL);
+	register_request("GetMediaLayers",
+	                 handle_get_media_layers, NULL);
+	register_request("SetEffect",
+	                 handle_set_effect_direct, NULL);
+	register_request("GetSceneSources",
+	                 handle_get_scene_sources, NULL);
+	register_request("SetSensitivity",
+	                 handle_set_sensitivity, NULL);
+	register_request("SetAudioControls",
+	                 handle_set_audio_controls, NULL);
+	register_request("SetAudioResponse",
+	                 handle_set_audio_response, NULL);
+	register_request("SetChain",
+	                 handle_set_chain, NULL);
+	register_request("SetOscConfig",
+	                 handle_set_osc_config, NULL);
+	register_request("SetQuality",
+	                 handle_set_quality, NULL);
+	register_request("SetPalette",
+	                 handle_set_palette, NULL);
+	register_request("SetMacros",
+	                 handle_set_macros, NULL);
+	register_request("SetPadState",
+	                 handle_set_pad_state, NULL);
+	register_request("SetLogo",
+	                 handle_set_logo, NULL);
+	register_request("SetTransparentBg",
+	                 handle_set_transparent_bg, NULL);
+	register_request("SetDebugOverlay",
+	                 handle_set_debug_overlay, NULL);
+	register_request("SetBandParam",
+	                 handle_set_band_param, NULL);
+	register_request("SetBandOrder",
+	                 handle_set_band_order, NULL);
 }
 
 void vjlink_websocket_init(void)
@@ -1787,11 +1797,13 @@ void vjlink_websocket_init(void)
 		return;
 	}
 
+	g_request_count = 0;
 	register_all_requests();
 	g_ws_available = true;
 
 	blog(LOG_INFO,
-	     "[VJLink] WebSocket vendor registered");
+	     "[VJLink] WebSocket vendor registered (%d request types)",
+	     g_request_count);
 }
 
 /* Called after all OBS modules have loaded (from plugin post-load event) */
@@ -1808,11 +1820,13 @@ void vjlink_websocket_late_init(void)
 		return;
 	}
 
+	g_request_count = 0;
 	register_all_requests();
 	g_ws_available = true;
 
 	blog(LOG_INFO,
-	     "[VJLink] WebSocket vendor registered late");
+	     "[VJLink] WebSocket vendor registered late (%d request types)",
+	     g_request_count);
 }
 
 void vjlink_websocket_shutdown(void)
