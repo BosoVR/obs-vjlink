@@ -213,3 +213,15 @@ Alle `pow()`-Aufrufe mit möglicherweise negativer Basis (NaN-Gefahr → schwarz
 | Media-Layer setzen: Dekodieren lief unter der Grafik-Sperre → gleicher Hänger, bei großen GIFs deutlich spürbar | Dekodieren ohne Sperre, nur Upload und Tausch unter der Sperre |
 | OSC: `GetTickCount()` (≈15,6 ms Auflösung unter Windows) + „seit letztem Senden“-Logik → 30 Hz kamen als ~15–20 Hz an | Hochauflösende Uhr und fester Sendeplan |
 | Web-UI: RND mit Schrittweite 0 erzeugte `NaN`; eine wirkungslose Stop-Schleife beim Öffnen eines Band-Tabs | Abgesichert bzw. entfernt |
+
+## Merge mit `master` (3D Halo / Logo-Workshop)
+
+`master` hat parallel ähnliche Fixes bekommen. Beim Zusammenführen gilt:
+
+- **TapBPM:** Die Mailbox aus `master` wird übernommen, aber nur die Audio-Engine liest sie, die gerade die Analyse steuert.
+- **Shader-Fehler:** Die Retry-Sperre bleibt `compile_failed` mit Neuversuch über Hot-Reload. `load_attempted` wird zusätzlich gesetzt.
+- **Param-Queue:** Bleibt `vjlink_queue_param` mit Zusammenfassen und Quantize-Hold, nutzt aber den Struct-Typ aus `master`. Der Strobe-Limiter aus `master` wirkt auf alle Wege, auch auf `SetBandParams` und die OBS-Regler (`requested_param_values`).
+- **OBS-Regler:** Effektwerte werden zusätzlich aus dem verschachtelten Objekt `_vjlink_values_<effekt>` gelesen. Die effektspezifischen Keys `ep_<effekt>.<param>` haben Vorrang.
+- **Web-UI:** Die Batch-Requests senden jetzt den aktiven Chain-Slot mit (`getActiveChainBackendIndex`).
+- **Fehlende Includes:** `strobe_limiter.h` wird jetzt in `compositor.c` und `band_effects.c` eingebunden. `vjlink_strobe_reapply_requested` war vorher implizit deklariert.
+- **Tests:** `tests/core_regressions.c` und `tests/web_ui_regressions.test.js` laufen durch.

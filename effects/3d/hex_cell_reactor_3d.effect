@@ -77,16 +77,18 @@ float3 palette_color(float t, int pid)
 float2 hex_coords(float2 st, out float2 cell_id)
 {
     float2 s = float2(1.0, 1.7320508); /* sqrt(3) */
-    float4 h = floor(st / s.xyxy) + 0.5; /* candidate cells A and B rows */
-    float2 h1 = h.xy;
-    float2 h2 = h.zw;
+    float2 half_s = s * 0.5;
 
-    float2 a = frac(st / s.xyxx) - 0.5;
-    float2 b = frac(st / s.xyxx + 0.5) - 0.5;
-    float2 g = dot(a, a) < dot(b, b) ? a : b;
+    /* Two interleaved rectangular grids form the triangular lattice of
+     * hex centers. Keep every operation float2 so OBS' HLSL compiler does
+     * not need an illegal float2/float4 conversion. */
+    float2 a = frac(st / s) * s - half_s;
+    float2 b = frac((st - half_s) / s) * s - half_s;
+    bool use_a = dot(a, a) < dot(b, b);
 
-    cell_id = (dot(a, a) < dot(b, b)) ? h1 : h2;
-    return g;
+    cell_id = use_a ? floor(st / s) + 0.5
+                    : floor((st - half_s) / s) + 1.0;
+    return use_a ? a : b;
 }
 
 float4 PHexReactor(VertInOut vert_in) : TARGET

@@ -216,6 +216,12 @@ static void handle_set_param(obs_data_t *request_data,
 
 	const char *param = obs_data_get_string(request_data, "param");
 	double value = obs_data_get_double(request_data, "value");
+	int chain_index = obs_data_has_user_value(request_data, "chain_index")
+		? (int)obs_data_get_int(request_data, "chain_index") : 0;
+	if (chain_index < 0)
+		chain_index = 0;
+	if (chain_index >= VJLINK_MAX_CHAIN)
+		chain_index = VJLINK_MAX_CHAIN - 1;
 
 	if (param && *param) {
 		/*
@@ -223,20 +229,11 @@ static void handle_set_param(obs_data_t *request_data,
 		 * Can't call gs_effect_set_* from the websocket thread.
 		 * Optional "chain_index" targets a stacked layer (default 0).
 		 */
-		int chain_index = 0;
-		if (obs_data_has_user_value(request_data, "chain_index"))
-			chain_index = (int)obs_data_get_int(request_data,
-			                                    "chain_index");
-		if (chain_index < 0 || chain_index >= VJLINK_MAX_CHAIN) {
-			obs_data_set_bool(response_data, "success", false);
-			obs_data_set_string(response_data, "error",
-			                    "chain_index out of range");
-			return;
-		}
 		/* A manual value takes over from a preset animation */
 		vjlink_animator_release_param(chain_index, param);
 		bool queued = vjlink_queue_param(chain_index, param, (float)value);
 		obs_data_set_bool(response_data, "success", queued);
+		obs_data_set_int(response_data, "chain_index", chain_index);
 		if (!queued)
 			obs_data_set_string(response_data, "error",
 			                    "Param queue full");
@@ -1451,6 +1448,7 @@ static void handle_set_macros(obs_data_t *request_data,
 		/* Hz cap for flash_rate/strobe_rate params. 0 = limiter OFF */
 		double v = obs_data_get_double(request_data, "strobe_rate_limit");
 		ctx->strobe_rate_limit_hz = (float)(v < 0 ? 0 : (v > 40 ? 40 : v));
+		ctx->strobe_rate_limit_pending = true;
 	}
 	/* Keep the safety settings in the persisted backend state; they
 	 * were reset to defaults on every OBS restart before. */
@@ -1518,6 +1516,7 @@ static void handle_set_band_param(obs_data_t *request_data,
 
 	for (uint32_t i = 0; i < slot->entry->param_count; i++) {
 		if (strcmp(slot->entry->params[i].name, param) == 0) {
+			slot->requested_param_values[i][0] = (float)value;
 			slot->param_values[i][0] =
 				vjlink_strobe_limit_rate(param, (float)value);
 			obs_data_set_bool(response_data, "success", true);
@@ -1558,8 +1557,10 @@ static void handle_set_band_params(obs_data_t *request_data,
 		const char *param = obs_data_get_string(e, "param");
 		for (uint32_t k = 0; param && k < slot->entry->param_count; k++) {
 			if (strcmp(slot->entry->params[k].name, param) == 0) {
-				slot->param_values[k][0] = vjlink_strobe_limit_rate(
-					param, (float)obs_data_get_double(e, "value"));
+				float v = (float)obs_data_get_double(e, "value");
+				slot->requested_param_values[k][0] = v;
+				slot->param_values[k][0] =
+					vjlink_strobe_limit_rate(param, v);
 				matched++;
 				break;
 			}
@@ -1643,6 +1644,34 @@ static void handle_set_debug_overlay(obs_data_t *request_data,
 	obs_data_set_bool(response_data, "success", true);
 }
 
+static void handle_set_logo_mesh(obs_data_t *request_data,
+                                 obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	const char *path = obs_data_get_string(request_data, "path");
+	if (!path || strlen(path) >= 512) {
+		obs_data_set_bool(response_data, "success", false);
+		return;
+	}
+	/* Accept only the workshop's bounded binary format. The full mesh is
+	 * validated before replacing the graphics resource on the render thread. */
+	if (path[0]) {
+		FILE *file = os_fopen(path, "rb");
+		char magic[8] = {0};
+		bool valid = file && fread(magic, 1, 8, file) == 8 &&
+		             memcmp(magic, "VJMESH1\0", 8) == 0;
+		if (file) fclose(file);
+		if (!valid) {
+			obs_data_set_bool(response_data, "success", false);
+			return;
+		}
+	}
+	struct vjlink_context *ctx = vjlink_get_context();
+	memcpy(ctx->pending_logo_mesh_path, path, strlen(path) + 1);
+	ctx->logo_mesh_pending = true;
+	obs_data_set_bool(response_data, "success", true);
+}
+
 static void handle_set_transparent_bg(obs_data_t *request_data,
                                        obs_data_t *response_data, void *priv)
 {
@@ -1670,6 +1699,8 @@ static void register_all_requests(void)
 	                        handle_prewarm_effects, NULL);
 	vendor_request_register(g_vendor, "SetBandParams",
 	                        handle_set_band_params, NULL);
+	vendor_request_register(g_vendor, "SetLogoMesh",
+	                        handle_set_logo_mesh, NULL);
 	vendor_request_register(g_vendor, "NextPreset",
 	                        handle_next_preset, NULL);
 	vendor_request_register(g_vendor, "PrevPreset",

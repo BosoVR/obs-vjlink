@@ -1,6 +1,5 @@
 #include "hotkey_manager.h"
 #include "vjlink_context.h"
-#include "audio/bpm_detector.h"
 #include "presets/preset_manager.h"
 #include <obs-module.h>
 #include <util/platform.h>
@@ -93,12 +92,10 @@ void vjlink_tap_beat(void)
 		if (bpm >= 30.0f && bpm <= 300.0f) {
 			struct vjlink_context *ctx = vjlink_get_context();
 
-			/* Relock the actual detector so the tapped tempo and
-			 * phase survive instead of being overwritten on the
-			 * next FFT hop by auto-correlation. */
-			if (ctx->active_bpm_detector)
-				vjlink_bpm_detector_manual_tap(
-					ctx->active_bpm_detector, bpm);
+			/* The audio thread owns the detector. Publish the newest tap
+			 * through a lock-free mailbox so no detector pointer crosses
+			 * thread or lifetime boundaries. */
+			vjlink_manual_bpm_publish(&ctx->manual_bpm_mailbox, bpm);
 
 			ctx->bpm = bpm;
 			ctx->beat_confidence = 1.0f;

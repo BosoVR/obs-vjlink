@@ -436,7 +436,6 @@ static void process_hop(struct vjlink_audio_engine *engine)
 			if (octx->audio_owner && now - octx->audio_last_ns < 500000000ULL)
 				return;
 			octx->audio_owner = engine;
-			octx->active_bpm_detector = engine->bpm;
 			blog(LOG_INFO, "[VJLink] Audio engine %p now drives the analysis",
 			     (void *)engine);
 		}
@@ -527,6 +526,22 @@ void vjlink_audio_engine_process(struct vjlink_audio_engine *engine,
 {
 	if (!engine || !data || frames == 0 || channels == 0)
 		return;
+
+	/* Manual tempo (TapBPM / SetBPM) arrives through a mailbox and is
+	 * applied here on the audio thread, by the engine that drives the
+	 * analysis (or any engine while none does yet). */
+	{
+		struct vjlink_context *ctx = vjlink_get_context();
+		float manual_bpm = 0.0f;
+		if (engine->bpm &&
+		    (ctx->audio_owner == engine || ctx->audio_owner == NULL) &&
+		    vjlink_manual_bpm_consume(&ctx->manual_bpm_mailbox, &manual_bpm)) {
+			vjlink_bpm_detector_manual_tap(engine->bpm, manual_bpm);
+			ctx->bpm = manual_bpm;
+			ctx->beat_confidence = 1.0f;
+			ctx->beat_phase = 0.0f;
+		}
+	}
 
 	/* Compute RMS over incoming frames */
 	{

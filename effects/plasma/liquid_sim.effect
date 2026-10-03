@@ -12,6 +12,7 @@ uniform float4    bands;
 uniform float4    bands_raw;
 uniform float     beat_phase;
 uniform float     beat_1_4;
+uniform float     beat_1_8;
 uniform float     kick_onset;
 uniform float     onset_strength;
 uniform float     palette_id;

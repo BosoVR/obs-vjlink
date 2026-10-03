@@ -51,18 +51,22 @@ set(VJLINK_SOURCES
     src/plugin-main.c
     src/vjlink_context.c
     src/state/vjlink_state.c
+    src/state/state_recovery.c
     # Audio
     src/audio/audio_engine.c
+    src/audio/manual_bpm_mailbox.c
     src/audio/audio_texture.c
     src/audio/bpm_detector.c
     src/audio/kissfft/kiss_fft.c
     # Rendering
     src/rendering/effect_system.c
+    src/rendering/effect_load_guard.c
     src/rendering/compositor.c
     src/rendering/engine3d.c
     src/rendering/particles.c
     src/rendering/band_effects.c
     src/rendering/media_layer.c
+    src/rendering/strobe_limiter.c
     # Sources
     src/sources/audio_filter.c
     src/sources/compositor_source.c
@@ -70,6 +74,7 @@ set(VJLINK_SOURCES
     src/sources/videowall_source.c
     # Controls
     src/controls/hotkey_manager.c
+    src/controls/pending_param_queue.c
     src/controls/websocket_handler.c
     src/controls/source_trigger.c
     src/controls/http_server.c
@@ -86,7 +91,9 @@ set(VJLINK_SOURCES
 set(VJLINK_HEADERS
     src/vjlink_context.h
     src/state/vjlink_state.h
+    src/state/state_recovery.h
     src/audio/audio_engine.h
+    src/audio/manual_bpm_mailbox.h
     src/audio/audio_texture.h
     src/audio/bpm_detector.h
     src/audio/kissfft/kiss_fft.h
@@ -96,11 +103,13 @@ set(VJLINK_HEADERS
     src/rendering/particles.h
     src/rendering/band_effects.h
     src/rendering/media_layer.h
+    src/rendering/strobe_limiter.h
     src/sources/audio_filter.h
     src/sources/compositor_source.h
     src/sources/effect_filter.h
     src/sources/videowall_source.h
     src/controls/hotkey_manager.h
+    src/controls/pending_param_queue.h
     src/controls/websocket_handler.h
     src/controls/source_trigger.h
     src/controls/http_server.h
@@ -230,6 +239,10 @@ install(DIRECTORY effects_meta/
     DESTINATION "data/obs-plugins/obs-vjlink/effects_meta"
 )
 
+install(DIRECTORY web-ui/
+    DESTINATION "data/obs-plugins/obs-vjlink/web-ui"
+)
+
 install(DIRECTORY presets/
     DESTINATION "data/obs-plugins/obs-vjlink/presets"
 )
@@ -237,5 +250,10 @@ install(DIRECTORY presets/
 install(DIRECTORY data/
     DESTINATION "data/obs-plugins/obs-vjlink"
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
 
 include(CPack)

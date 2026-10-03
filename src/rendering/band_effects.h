@@ -29,6 +29,7 @@ struct vjlink_band_slot {
 
 	/* Custom parameter values for this band's effect */
 	float                      param_values[VJLINK_MAX_PARAMS][4];
+	float                      requested_param_values[VJLINK_MAX_PARAMS][4];
 };
 
 /* Band effects system: 4 slots, one per audio band */
@@ -74,6 +75,9 @@ void vjlink_band_effects_clear_slot(struct vjlink_band_effects *bfx, int band);
  * Layer 0 is rendered first (bottom), last is on top. */
 void vjlink_band_effects_set_order(struct vjlink_band_effects *bfx,
                                     const int order[VJLINK_NUM_BANDS]);
+
+/* Clamp already-active flash/strobe parameters in all band slots. */
+void vjlink_band_effects_apply_strobe_rate_limit(struct vjlink_band_effects *bfx);
 
 /* Update activation values based on current audio (call per frame) */
 void vjlink_band_effects_update(struct vjlink_band_effects *bfx);

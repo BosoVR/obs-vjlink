@@ -69,13 +69,8 @@ static void vjlink_audio_filter_destroy(void *data)
 	if (!filter)
 		return;
 
-	/* Detach the BPM detector before destroying the engine */
 	struct vjlink_context *ctx = vjlink_get_context();
-	if (ctx->active_bpm_detector &&
-	    ctx->active_bpm_detector == vjlink_audio_engine_get_bpm_detector(filter->engine))
-		ctx->active_bpm_detector = NULL;
-
-	/* Null out engine pointer first to prevent filter_audio from using it */
+	/* OBS stops callbacks for a filter before destroy; detach its engine. */
 	struct vjlink_audio_engine *engine = filter->engine;
 	filter->engine = NULL;
 

@@ -1,7 +1,12 @@
 # Build output
 build/
+build-*/
 cmake-build-*/
 out/
+deployment-backup/
+halo-frame-study/
+tools/__pycache__/
+*.pyc
 *.obj
 *.lib
 *.exp
@@ -27,3 +32,4 @@ desktop.ini
 *.tmp
 *.log
 *.bak
+.worktrees/

@@ -9,8 +9,12 @@ uniform texture2d image;
 uniform texture2d logo_tex;
 uniform texture2d logo_tex2;
 uniform texture2d logo_tex3;
+uniform texture2d halo_font_tex;
+uniform texture2d halo_damage_tex;
+uniform texture2d halo_motion_tex;
 uniform float2    resolution;
 uniform float     time;
+uniform float     halo_time;
 uniform float4    bands;
 uniform float4    bands_raw;
 uniform float     beat_phase;
@@ -51,9 +55,15 @@ uniform float text_thickness;
 uniform float noise_seed;
 uniform float mesh_kind;
 uniform float mesh_text_lane;
+uniform float mesh_text_scroll = 0.0;
 uniform float mesh_alpha;
 uniform float mesh_scene_mix;
+uniform float baked_logo_active;
 uniform float true3d_mode;
+uniform float data_corruption_amount;
+uniform float grain_glitch_amount;
+uniform float background_white;
+uniform float ring_carrier_opacity;
 uniform float screen_count;
 uniform float screen_width;
 uniform float screen_height;
@@ -324,12 +334,42 @@ int customRingCharAt(int ring, int pos)
 
 int customRingLength(int ring)
 {
-    int len = 0;
-    for (int i = 0; i < 12; i++) {
-        if (customRingCharAt(ring, i) > 0) len = i + 1;
-        else break;
+    /* Read the selected lane directly. Calling customRingCharAt from a
+     * 12-step loop expands its full 48-way selector twelve times in fxc. */
+    if (ring == 1) {
+        if (ring1_char_11 > 0.0) return 12; if (ring1_char_10 > 0.0) return 11;
+        if (ring1_char_9 > 0.0) return 10; if (ring1_char_8 > 0.0) return 9;
+        if (ring1_char_7 > 0.0) return 8; if (ring1_char_6 > 0.0) return 7;
+        if (ring1_char_5 > 0.0) return 6; if (ring1_char_4 > 0.0) return 5;
+        if (ring1_char_3 > 0.0) return 4; if (ring1_char_2 > 0.0) return 3;
+        if (ring1_char_1 > 0.0) return 2; if (ring1_char_0 > 0.0) return 1;
+        return 0;
     }
-    return len;
+    if (ring == 2) {
+        if (ring2_char_11 > 0.0) return 12; if (ring2_char_10 > 0.0) return 11;
+        if (ring2_char_9 > 0.0) return 10; if (ring2_char_8 > 0.0) return 9;
+        if (ring2_char_7 > 0.0) return 8; if (ring2_char_6 > 0.0) return 7;
+        if (ring2_char_5 > 0.0) return 6; if (ring2_char_4 > 0.0) return 5;
+        if (ring2_char_3 > 0.0) return 4; if (ring2_char_2 > 0.0) return 3;
+        if (ring2_char_1 > 0.0) return 2; if (ring2_char_0 > 0.0) return 1;
+        return 0;
+    }
+    if (ring == 3) {
+        if (ring3_char_11 > 0.0) return 12; if (ring3_char_10 > 0.0) return 11;
+        if (ring3_char_9 > 0.0) return 10; if (ring3_char_8 > 0.0) return 9;
+        if (ring3_char_7 > 0.0) return 8; if (ring3_char_6 > 0.0) return 7;
+        if (ring3_char_5 > 0.0) return 6; if (ring3_char_4 > 0.0) return 5;
+        if (ring3_char_3 > 0.0) return 4; if (ring3_char_2 > 0.0) return 3;
+        if (ring3_char_1 > 0.0) return 2; if (ring3_char_0 > 0.0) return 1;
+        return 0;
+    }
+    if (ring4_char_11 > 0.0) return 12; if (ring4_char_10 > 0.0) return 11;
+    if (ring4_char_9 > 0.0) return 10; if (ring4_char_8 > 0.0) return 9;
+    if (ring4_char_7 > 0.0) return 8; if (ring4_char_6 > 0.0) return 7;
+    if (ring4_char_5 > 0.0) return 6; if (ring4_char_4 > 0.0) return 5;
+    if (ring4_char_3 > 0.0) return 4; if (ring4_char_2 > 0.0) return 3;
+    if (ring4_char_1 > 0.0) return 2; if (ring4_char_0 > 0.0) return 1;
+    return 0;
 }
 
 float sampleCustomRingWord(int ring, float2 cell)
@@ -391,7 +431,9 @@ float ringTextMask(float2 p, int ring_index, float drive)
         word = sampleCustomRingWord(ring_lane, float2(cell_x, cell_y));
     }
 
-    if (word <= 0.0) {
+    /* Empty pixels inside a custom glyph must stay empty; falling back to
+     * preset text there draws a second word behind the chosen text. */
+    if (!(ring_text_active > 0.5 && ring_text_mode > 0.5)) {
         int txt = (int)floor(main_text + 0.5);
         if (lane == 0) txt = (int)floor(ring_text_1 + 0.5);
         else if (lane == 1) txt = (int)floor(ring_text_2 + 0.5);
@@ -406,13 +448,22 @@ float ringTextMask(float2 p, int ring_index, float drive)
 
 float barcodeMask(float2 uv, float drive)
 {
-    float cols = lerp(18.0, 110.0, saturate(barcode_columns));
+    bool spatial_halo = true3d_mode > 0.5;
+    float cols = spatial_halo
+        ? lerp(60.0, 130.0, saturate(barcode_columns))
+        : lerp(18.0, 110.0, saturate(barcode_columns));
     float id = floor(uv.x * cols);
-    float h = hash11(id + floor(time * (8.0 + drive * 20.0)) + noise_seed);
-    float bars = step(0.68 - drive * 0.14, h);
-    float width = step(frac(uv.x * cols), 0.24 + h * 0.18);
+    float barcode_clock = (true3d_mode > 0.5) ? halo_time : time;
+    float h = hash11(id + floor(barcode_clock * (8.0 + drive * 20.0)) + noise_seed);
+    float bars = step((spatial_halo ? 0.80 : 0.68) - drive * 0.14, h);
+    float width = step(frac(uv.x * cols),
+        spatial_halo ? 0.10 + h * 0.08 : 0.24 + h * 0.18);
     float vertical = smoothstep(0.95, 0.15, abs(uv.y - 0.5) * (1.1 + h));
-    return bars * width * vertical * barcode_columns;
+    float breaks = spatial_halo
+        ? step(0.48, hash21(float2(id,
+            floor(uv.y * 64.0) + floor(barcode_clock * 6.0))))
+        : 1.0;
+    return bars * width * vertical * breaks * barcode_columns;
 }
 
 float2 rot2(float2 p, float a)
@@ -424,18 +475,40 @@ float2 rot2(float2 p, float a)
 
 float sampleHaloLaneWord(int lane, float2 cell)
 {
-    float word = 0.0;
-    if (ring_text_active > 0.5 && ring_text_mode > 0.5)
-        word = sampleCustomRingWord(lane, cell);
-    if (word <= 0.0) {
-        int txt = (int)floor(main_text + 0.5);
-        if (lane == 1) txt = (int)floor(ring_text_1 + 0.5);
-        else if (lane == 2) txt = (int)floor(ring_text_2 + 0.5);
-        else if (lane == 3) txt = (int)floor(ring_text_3 + 0.5);
-        else txt = (int)floor(ring_text_4 + 0.5);
-        word = sampleWord(txt, cell);
+    int txt = (int)floor(main_text + 0.5);
+    if (lane == 1) txt = (int)floor(ring_text_1 + 0.5);
+    else if (lane == 2) txt = (int)floor(ring_text_2 + 0.5);
+    else if (lane == 3) txt = (int)floor(ring_text_3 + 0.5);
+    else txt = (int)floor(ring_text_4 + 0.5);
+
+    bool use_custom = ring_text_active > 0.5 && ring_text_mode > 0.5;
+    int len = use_custom ? customRingLength(lane) : 0;
+    if (len <= 0) {
+        use_custom = false;
+        len = wordLength(txt);
     }
-    return word;
+
+    /* Keep glyph width close to the nine-character GIF reference.
+     * Short editable names such as BOSO should be a compact word, not
+     * four oversized letters stretched across the whole 3D panel. */
+    float word_width = min(1.0, (float)len / 9.0);
+    float char_w = 1.0 / (float)max(len, 1);
+    float x = cell.x / max(word_width, 0.001) + 0.5;
+    if (x < 0.0 || x >= 1.0)
+        return 0.0;
+    int idx = (int)floor(x / char_w);
+    if (idx < 0 || idx >= len)
+        return 0.0;
+
+    float local_x = frac(x / char_w);
+    int letter = use_custom ? customRingCharAt(lane, idx) : wordLetter(txt, idx);
+    if (letter <= 0 || cell.y <= -0.5 || cell.y >= 0.5)
+        return 0.0;
+    /* Static high-resolution serif atlas, indexed by the same character
+     * codes as the freely editable four text lanes. */
+    float2 font_uv = float2(((float)letter + local_x) / 39.0,
+                            saturate(cell.y + 0.5));
+    return halo_font_tex.Sample(texSampler, font_uv).r;
 }
 
 float depthTextLayer(float2 uv, int layer, float aspect, float drive)
@@ -461,13 +534,10 @@ float depthTextLayer(float2 uv, int layer, float aspect, float drive)
     float2 cell = float2(q.x / max(scale * 2.25, 0.001),
                          q.y / max(scale * 0.54, 0.001));
     int lane = (layer - (layer / 4) * 4) + 1;
-    float blur = depth_blur * (0.010 + pow(abs(z - 0.45), 1.15) * 0.075);
-
-    float word = sampleHaloLaneWord(lane, cell) * 0.42;
-    word += sampleHaloLaneWord(lane, cell + float2( blur, 0.0)) * 0.15;
-    word += sampleHaloLaneWord(lane, cell - float2( blur, 0.0)) * 0.15;
-    word += sampleHaloLaneWord(lane, cell + float2(0.0,  blur)) * 0.14;
-    word += sampleHaloLaneWord(lane, cell - float2(0.0,  blur)) * 0.14;
+    /* Keep glyph decoding to one call per layer. Repeating this call for a
+     * blur kernel causes the D3D compiler to inline the full glyph table for
+     * every tap and can block OBS' render thread during effect creation. */
+    float word = sampleHaloLaneWord(lane, cell);
 
     float plane = smoothstep(0.62, 0.48, max(abs(cell.x), abs(cell.y) * 1.25));
     float focus = 1.0 - saturate(abs(z - 0.42) * (1.15 + depth_blur));
@@ -479,8 +549,8 @@ float depthTextLayer(float2 uv, int layer, float aspect, float drive)
 float volumetricTextMask(float2 uv, float aspect, float drive)
 {
     float mask = 0.0;
-    int max_layers = (quality < 0.5) ? 4 : 6;
-    for (int i = 0; i < 6; i++) {
+    int max_layers = (quality < 0.5) ? 1 : 2;
+    for (int i = 0; i < 2; i++) {
         if (i >= max_layers)
             break;
         mask += depthTextLayer(uv, i, aspect, drive);
@@ -536,6 +606,29 @@ float boxIntersect(float3 ro, float3 rd, float3 b)
 
 float4 PSHaloTextLogoTunnelMesh(VertMeshOut vert_in) : TARGET
 {
+    if (mesh_kind > 5.5) {
+        /* A real depth-writing dark core hides words on the rear half of
+         * the tunnel. Short broken highlights travel over its 3D surface. */
+        float breakup = noise2(vert_in.local.xy * 9.0 +
+                               float2(halo_time * 0.13, -halo_time * 0.09));
+        clip(breakup - 0.10);
+        float3 p = normalize(vert_in.local);
+        float radius = length(p.xy);
+        float crescent = smoothstep(0.42, 0.54, radius) *
+                         (1.0 - smoothstep(0.79, 0.90, radius)) *
+                         (1.0 - smoothstep(0.08, 0.34, p.x));
+        float fragments = step(0.43, noise2(p.xy * 12.0 +
+            float2(floor(halo_time * 8.0) * 0.41, noise_seed)));
+        float phase = fmod(max(halo_time, 0.0), 4.79);
+        float flash = smoothstep(0.85, 1.15, phase) *
+                      (1.0 - smoothstep(1.85, 2.15, phase));
+        flash += 0.20 * smoothstep(2.70, 2.95, phase) *
+                 (1.0 - smoothstep(3.35, 3.65, phase));
+        float lit = crescent * fragments * smoothstep(0.10, 0.28, p.z) *
+                    saturate(flash) * 0.86;
+        return float4(0.012 + lit, 0.012 + lit, 0.012 + lit,
+                      saturate(mesh_alpha));
+    }
     float bass = max(bands.x, bands_raw.x);
     float beat = pow(saturate(1.0 - beat_phase), 3.0);
     float hit = max(max(kick_onset, snare_onset * 0.55), beat * bass);
@@ -547,7 +640,15 @@ float4 PSHaloTextLogoTunnelMesh(VertMeshOut vert_in) : TARGET
     shade += pow(saturate(1.0 - saturate(abs(n.z))), 1.5) * 0.35;
 
     float mask = 0.0;
-    if (mesh_kind < 1.5) {
+    if (mesh_kind > 4.5) {
+        float chip = noise2(vert_in.uv * float2(29.0, 9.0) +
+                            floor(time * 4.0) * 0.37 + noise_seed);
+        float tear = hash21(float2(floor(vert_in.uv.x * 60.0),
+                                   floor(time * 10.0)));
+        mask = step(0.17, chip) * step(0.06, tear);
+    } else if (mesh_kind > 3.5) {
+        mask = 1.0;
+    } else if (mesh_kind < 1.5) {
         float4 l = sampleLogo(center_logo_slot, vert_in.uv);
         float lum = dot(l.rgb, float3(0.299, 0.587, 0.114));
         if (!isFallback(l))
@@ -557,18 +658,14 @@ float4 PSHaloTextLogoTunnelMesh(VertMeshOut vert_in) : TARGET
         mask = max(mask, fallback_logo * 0.7);
     } else if (mesh_kind < 2.5) {
         int lane = (int)clamp(floor(mesh_text_lane + 0.5), 1.0, 4.0);
-        float jitter = (hash21(float2(floor(vert_in.uv.y * 24.0), floor(time * 18.0))) - 0.5) * glitch_drive * 0.12;
-        float2 cell = float2(vert_in.uv.x - 0.5 + jitter, (vert_in.uv.y - 0.5) * 0.95);
-        if (ring_text_active > 0.5 && ring_text_mode > 0.5)
-            mask = sampleCustomRingWord(lane, cell);
-        if (mask <= 0.0) {
-            int txt = (int)floor(main_text + 0.5);
-            if (lane == 1) txt = (int)floor(ring_text_1 + 0.5);
-            else if (lane == 2) txt = (int)floor(ring_text_2 + 0.5);
-            else if (lane == 3) txt = (int)floor(ring_text_3 + 0.5);
-            else txt = (int)floor(ring_text_4 + 0.5);
-            mask = sampleWord(txt, cell);
-        }
+        float glitch_frame = step(0.80, hash11(floor(time * 11.0) + noise_seed));
+        float jitter = (hash21(float2(floor(vert_in.uv.y * 24.0), floor(time * 18.0))) - 0.5) * glitch_drive * glitch_frame * 0.06;
+        float text_u = vert_in.uv.x;
+        if (mesh_kind > 2.1)
+            text_u = frac((1.0 - text_u + mesh_text_scroll) *
+                          max(1.0, screen_width * 3.55));
+        float2 cell = float2(text_u - 0.5 + jitter, (vert_in.uv.y - 0.5) * 0.95);
+        mask = sampleHaloLaneWord(lane, cell);
     } else {
         float2 p = abs(vert_in.uv - 0.5) * 2.0;
         float edge = smoothstep(1.0, 0.92, max(p.x, p.y));
@@ -578,16 +675,36 @@ float4 PSHaloTextLogoTunnelMesh(VertMeshOut vert_in) : TARGET
         mask = edge * (0.22 + scan_bg * 0.13 + scratch * 0.22 + haze * 0.16);
     }
 
-    float scan = sin(vert_in.uv.y * resolution.y * 1.4) * 0.5 + 0.5;
-    float white = mask * (0.92 + hit * beat_pulse * 0.55) * (0.65 + shade);
-    white *= lerp(1.0, 0.58 + scan * 0.72, saturate(scanlines));
-    white = saturate((white - 0.35) * max(mono_contrast, 0.1) + 0.35);
-    white = smoothstep(0.18, 0.78, white);
-    clip(white - 0.018);
+    float scan = sin(vert_in.uv.y * resolution.y * 0.55) * 0.5 + 0.5;
+    float coverage = saturate(mask);
+    if (mesh_kind > 2.1 && mesh_kind < 2.5) {
+        /* The letters stay fully attached to the 3D carrier. Its dark
+         * surface can be made translucent without fading the letters. */
+        float carrier_grain = noise2(vert_in.uv * float2(38.0, 7.0) +
+                                     floor(halo_time * 9.0));
+        float carrier = 0.006 + carrier_grain * 0.014;
+        float letters = coverage * saturate(mesh_alpha) *
+                        (0.76 + shade * 0.24);
+        float alpha = lerp(saturate(ring_carrier_opacity), 1.0,
+                           saturate(coverage * mesh_alpha));
+        return float4((carrier + letters).xxx, alpha);
+    }
+    clip(coverage - 0.018);
+    float white = saturate((0.84 + shade * 0.20) *
+                           (0.90 + hit * beat_pulse * 0.16));
+    white *= lerp(1.0, 0.82 + scan * 0.18, saturate(scanlines) * 0.5);
+    if (mesh_kind > 3.5 && mesh_kind < 4.5) {
+        /* The workshop mesh has real front, back and side normals. Keep
+         * the face bright but shade the extruded contour so a small logo
+         * does not collapse into a flat white silhouette. */
+        float face = saturate(abs(n.z));
+        float front = saturate(n.z * 0.5 + 0.5);
+        white *= lerp(0.28, 1.0, face) * lerp(0.70, 1.0, front);
+    }
 
     float inv = (invert > 0.5) ? 1.0 : 0.0;
     white = lerp(white, 1.0 - white, inv);
-    return float4(float3(white, white, white), white * saturate(mesh_alpha));
+    return float4(float3(white, white, white), coverage * saturate(mesh_alpha));
 }
 
 float4 PSHaloTextLogoTunnel(VertInOut vert_in) : TARGET
@@ -606,6 +723,79 @@ float4 PSHaloTextLogoTunnel(VertInOut vert_in) : TARGET
     uv.x += tear * tear_on;
     uv = saturate(uv);
 
+    /* The spatial Halo scene draws its typography as depth-tested meshes.
+     * Keep this pass to a dark, damaged backdrop: drawing the old raycast
+     * cylinders here makes the result read as a flat barcode ring. */
+    if (true3d_mode > 0.5) {
+        float halo_t = halo_time;
+        /* The supplied GIF advances at roughly 33 frames/s. Damage cuts
+         * need that cadence even though the cleaned backdrop has 16 slices. */
+        float frame_clock = floor(halo_t * 30.0);
+        float damage = halo_damage_tex.Sample(texSampler, uv).r;
+        float atlas_phase = frac(halo_t / 4.79) * 16.0;
+        float motion_frame = floor(atlas_phase);
+        float next_frame = fmod(motion_frame + 1.0, 16.0);
+        float motion_a = halo_motion_tex.Sample(texSampler,
+            float2(uv.x, (motion_frame + uv.y * 0.96 + 0.02) / 16.0)).r;
+        float motion_b = halo_motion_tex.Sample(texSampler,
+            float2(uv.x, (next_frame + uv.y * 0.96 + 0.02) / 16.0)).r;
+        float motion_blend = smoothstep(0.08, 0.92, frac(atlas_phase));
+        float motion = lerp(motion_a, motion_b, motion_blend);
+
+        /* Layer 1: retain irregular reference-derived damage. The old
+         * procedural vertical stripe bursts looked like lines growing
+         * upward through the picture and are intentionally absent. */
+        float atlas_damage = step(0.67, damage) *
+            step(0.82, noise2(uv * float2(19.0, 12.0) +
+                              floor(frame_clock * 0.4)));
+        float broken_blocks = step(0.62, hash21(float2(
+            floor(uv.x * 13.0) + frame_clock * 0.37,
+            floor(uv.y * 8.0) - frame_clock * 0.19)));
+        float atlas_flash = motion * broken_blocks *
+            step(0.87, hash11(frame_clock * 0.67 + noise_seed)) * 2.8;
+        /* The atlas also contains thin bright trails growing up from the
+         * bottom edge. Retain broad reference damage there, but require
+         * horizontal support on both sides to reject those trails. */
+        float lower_gate = smoothstep(0.70, 0.82, uv.y);
+        float2 left_uv = float2(max(0.0, uv.x - 0.018), uv.y);
+        float2 right_uv = float2(min(1.0, uv.x + 0.018), uv.y);
+        float left_support = max(
+            halo_motion_tex.Sample(texSampler,
+                float2(left_uv.x, (motion_frame + left_uv.y * 0.96 + 0.02) / 16.0)).r,
+            halo_damage_tex.Sample(texSampler, left_uv).r * 0.70);
+        float right_support = max(
+            halo_motion_tex.Sample(texSampler,
+                float2(right_uv.x, (motion_frame + right_uv.y * 0.96 + 0.02) / 16.0)).r,
+            halo_damage_tex.Sample(texSampler, right_uv).r * 0.70);
+        float broad_lower_shape = step(0.13,
+            min(left_support, right_support));
+        float lower_shape_gate = lerp(1.0, broad_lower_shape, lower_gate);
+        float visible_motion = motion * lower_shape_gate;
+        float visible_damage = damage * lower_shape_gate;
+        float hard_layer = max(atlas_damage * 0.12,
+                               atlas_flash * lower_shape_gate);
+
+        /* Layer 2: finer, independent white grain and broken scan flecks. */
+        float grain_noise = noise2(uv * float2(212.0, 92.0) +
+                                   float2(frame_clock * 0.31,
+                                          frame_clock * 0.77));
+        float grain_layer = step(0.89, grain_noise) * 0.11 +
+                            step(0.97, grain_noise) * 0.17;
+        float base_texture = min((visible_damage * 0.20 +
+                                  visible_motion * 1.62) *
+                                 (0.40 + smoke * 1.8), 0.30);
+        float white_shape = step(0.14,
+            max(visible_motion, visible_damage * 0.70));
+        float white_tick = floor(halo_t * 9.0);
+        float white_on = step(saturate(0.82 - background_white * 0.46),
+                              hash11(white_tick * 17.47 + noise_seed));
+        float shade = saturate(base_texture +
+                               white_shape * white_on +
+                               hard_layer * data_corruption_amount +
+                               grain_layer * grain_glitch_amount);
+        return float4(shade.xxx, 1.0);
+    }
+
     float aspect = resolution.x / max(resolution.y, 1.0);
     float2 p = (uv - 0.5) * 2.0;
     p.x *= aspect;
@@ -621,6 +811,11 @@ float4 PSHaloTextLogoTunnel(VertInOut vert_in) : TARGET
     float best_t = 1e6;
     float band_mask = 0.0;
     float band_shade = 0.0;
+    float2 best_cell = float2(0.0, 0.0);
+    int best_lane = 1;
+    float best_edge = 0.0;
+    float best_depth_light = 0.0;
+    float best_scan_back = 0.0;
     float screens_f = clamp(screen_count, 1.0, 5.0);
     int screens = (int)floor(screens_f + 0.5);
     float base_radius = max(screen_gap, 0.15) * (0.82 + ring_radius * 0.55);
@@ -674,23 +869,22 @@ float4 PSHaloTextLogoTunnel(VertInOut vert_in) : TARGET
             (frac(angle01 * repeat_count + jitter) - 0.5) / text_scale,
             y_norm / text_scale);
 
-        float word = 0.0;
-        if (ring_text_active > 0.5 && ring_text_mode > 0.5)
-            word = sampleCustomRingWord(lane, cell);
-        if (word <= 0.0) {
-            int txt = (int)floor(main_text + 0.5);
-            if (lane == 1) txt = (int)floor(ring_text_1 + 0.5);
-            else if (lane == 2) txt = (int)floor(ring_text_2 + 0.5);
-            else if (lane == 3) txt = (int)floor(ring_text_3 + 0.5);
-            else txt = (int)floor(ring_text_4 + 0.5);
-            word = sampleWord(txt, cell);
-        }
-
         float depth_light = 0.56 + 0.44 * saturate((hitp.z / max(depth_scale, 0.001) + radius) / max(radius * 2.0, 0.01));
         float scan_back = 0.06 + 0.12 * (sin(cell.x * 80.0 + time * 0.6) * 0.5 + 0.5);
         best_t = t;
-        band_mask = max(word, edge * (0.26 + scan_back)) * edge;
-        band_shade = depth_light;
+        best_cell = cell;
+        best_lane = lane;
+        best_edge = edge;
+        best_depth_light = depth_light;
+        best_scan_back = scan_back;
+    }
+
+    /* Decode text only for the nearest visible screen instead of once per
+     * statically unrolled geometry iteration. */
+    if (best_t < 1e5) {
+        float word = sampleHaloLaneWord(best_lane, best_cell);
+        band_mask = max(word, best_edge * (0.26 + best_scan_back)) * best_edge;
+        band_shade = best_depth_light;
     }
 
     float ls = max(logo_size, 0.05) * (0.70 + hit * beat_pulse * 0.08);
@@ -702,83 +896,34 @@ float4 PSHaloTextLogoTunnel(VertInOut vert_in) : TARGET
     logo_ro = rotZ3(rotY3(rotX3(logo_ro, -rx), -ry), -rz);
     logo_rd = rotZ3(rotY3(rotX3(logo_rd, -rx), -ry), -rz);
 
-    /* Extruded-logo slab: manual AABB so we get entry AND exit. */
-    float3 bext = float3(ls * 0.58, ls * 0.44,
-                         0.20 + hit * beat_pulse * 0.08);
-    float3 inv_r = 1.0 / max(abs(logo_rd), float3(1e-4, 1e-4, 1e-4)) *
-                   sign(logo_rd);
-    float3 ta_s = (-bext - logo_ro) * inv_r;
-    float3 tb_s = ( bext - logo_ro) * inv_r;
-    float3 tn_s = min(ta_s, tb_s);
-    float3 tf_s = max(ta_s, tb_s);
-    float bt_near = max(max(tn_s.x, tn_s.y), tn_s.z);
-    float bt_far  = min(min(tf_s.x, tf_s.y), tf_s.z);
-    bool box_ok = (bt_far >= max(bt_near, 0.0)) && (bt_near < best_t);
-
+    float logo_depth = 0.20 + hit * beat_pulse * 0.08;
+    float box_t = boxIntersect(logo_ro, logo_rd,
+                               float3(ls * 0.58, ls * 0.44, logo_depth));
     float logo_mask = 0.0;
     float logo_shade = 0.0;
-    if (box_ok) {
-        float3 entry = logo_ro + logo_rd * max(bt_near, 0.0);
-        float ddx_e = bext.x - abs(entry.x);
-        float ddy_e = bext.y - abs(entry.y);
-        float ddz_e = bext.z - abs(entry.z);
-        bool frontal = (ddz_e <= ddx_e && ddz_e <= ddy_e);
-
-        /* March the slab: first covered sample = surface, earlier
-         * uncovered travel builds the extrusion wall silhouette. */
-        const int LSTEPS = 12;
-        float t0m = max(bt_near, 0.0);
-        float span_m = max(bt_far - t0m, 0.0);
-        float first_t = -1.0;
-        float2 first_uv = float2(0.5, 0.5);
-        float wall_acc = 0.0;
-
-        for (int si = 0; si < LSTEPS; si++) {
-            float tt = t0m + span_m * ((float)si + 0.5) / (float)LSTEPS;
-            float3 qm = logo_ro + logo_rd * tt;
-            float2 luq = qm.xy / max(ls, 0.001) + 0.5;
-            if (abs(luq.x - 0.5) > 0.55 || abs(luq.y - 0.5) > 0.55)
-                continue;
-
-            float cov = 0.0;
-            float4 lq = sampleLogo(center_logo_slot, saturate(luq));
-            if (!isFallback(lq)) {
-                float lq_lum = dot(lq.rgb, float3(0.299, 0.587, 0.114));
-                cov = smoothstep(0.08, 0.45, max(lq.a, lq_lum));
-            }
-            float2 lpq = luq - 0.5;
-            float fl = smoothstep(0.46, 0.38, length(lpq)) -
-                       smoothstep(0.18, 0.24, length(lpq));
-            fl = max(fl, smoothstep(0.06, 0.03, abs(lpq.x)) *
-                         smoothstep(0.36, 0.18, abs(lpq.y)) * 0.7);
-            cov = max(cov, fl);
-
-            if (cov > 0.02) {
-                wall_acc = max(wall_acc, cov);
-                if (first_t < 0.0) {
-                    first_t = tt;
-                    first_uv = luq;
-                }
-            }
-        }
-
-        if (wall_acc > 0.01) {
-            float2 lp = first_uv - 0.5;
-            float rim = pow(saturate(1.0 - max(abs(lp.x), abs(lp.y)) * 2.0), 0.7);
-            if (frontal && first_t >= 0.0) {
-                /* Front/back face: crisp logo, back slightly dimmer */
-                logo_mask = max(smoothstep(0.05, 0.25, wall_acc), wall_acc);
-                logo_shade = 0.78 + rim * 0.20;
-                if (entry.z < 0.0) logo_shade *= 0.84;
-            } else {
-                /* Extrusion wall: darker glyph-shaped silhouette */
-                logo_mask = wall_acc * 0.92;
-                logo_shade = 0.34 + 0.14 * rim;
-            }
-        }
+    if (baked_logo_active < 0.5 && box_t > 0.0 && box_t < best_t) {
+        float3 hp = logo_ro + logo_rd * box_t;
+        float2 luv = hp.xy / max(ls, 0.001) + 0.5;
+        float4 l = sampleLogo(center_logo_slot, saturate(luv));
+        float lum = dot(l.rgb, float3(0.299, 0.587, 0.114));
+        if (!isFallback(l))
+            logo_mask = smoothstep(0.08, 0.45, max(l.a, lum));
+        float2 lp = luv - 0.5;
+        float fallback_logo = smoothstep(0.46, 0.38, length(lp)) -
+                              smoothstep(0.18, 0.24, length(lp));
+        fallback_logo = max(fallback_logo,
+                            smoothstep(0.06, 0.03, abs(lp.x)) *
+                            smoothstep(0.36, 0.18, abs(lp.y)) * 0.7);
+        logo_mask = max(logo_mask, fallback_logo);
+        float side_depth = saturate(abs(hp.z) / max(logo_depth, 0.001));
+        float rim = pow(saturate(1.0 - max(abs(lp.x), abs(lp.y)) * 2.0), 0.7);
+        logo_shade = 0.72 + side_depth * 0.28 + rim * 0.20;
     }
 
-    float depth_text = volumetricTextMask(uv, aspect, glitch_drive + hit);
+    /* Reuse the visible ring mask for the depth haze. A second procedural
+     * glyph decode here multiplies compile time without adding new geometry. */
+    float depth_pulse = 0.72 + 0.28 * sin(time * 0.23 + length(p) * 8.0);
+    float depth_text = saturate(band_mask * volumetric_text * depth_pulse);
     float slits = slitScanMask(uv, glitch_drive + bands.z + bands.w);
 
     float scan = sin(uv.y * resolution.y * 3.14159) * 0.5 + 0.5;

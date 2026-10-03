@@ -121,19 +121,25 @@ void vjlink_props_param_key(char *out, size_t out_size, const char *effect_id,
 }
 
 /* Resolve the key holding a user value; NULL-terminated out = none */
-static bool resolve_param_key(obs_data_t *settings, const char *effect_id,
-                              const char *param, const char *suffix,
-                              bool legacy_ok, char *out, size_t out_size)
+/* Finds the stored value for one param component. Order: the
+ * per-effect key ("ep_<effect>.<param>"), the legacy flat key ("ep_<param>",
+ * only when it belonged to this effect), then the nested per-effect object
+ * "_vjlink_values_<effect>" written by the VJLink tooling. Returns the data
+ * object holding the key (or NULL) and the key in out. */
+static obs_data_t *resolve_param_key(obs_data_t *settings, obs_data_t *nested,
+                                     const char *effect_id, const char *param,
+                                     const char *suffix, bool legacy_ok,
+                                     char *out, size_t out_size)
 {
 	vjlink_props_param_key(out, out_size, effect_id, param, suffix);
 	if (obs_data_has_user_value(settings, out))
-		return true;
-	if (legacy_ok) {
-		snprintf(out, out_size, "ep_%s%s", param, suffix ? suffix : "");
-		if (obs_data_has_user_value(settings, out))
-			return true;
-	}
-	return false;
+		return settings;
+	snprintf(out, out_size, "ep_%s%s", param, suffix ? suffix : "");
+	if (legacy_ok && obs_data_has_user_value(settings, out))
+		return settings;
+	if (nested && obs_data_has_user_value(nested, out))
+		return nested;
+	return NULL;
 }
 
 void vjlink_props_read_effect_params(obs_data_t *settings,
@@ -146,30 +152,41 @@ void vjlink_props_read_effect_params(obs_data_t *settings,
 	const char *stored = obs_data_get_string(settings, "effect");
 	bool legacy_ok = stored && strcmp(stored, entry->id) == 0;
 	char key[192];
+	char nested_key[128];
+	snprintf(nested_key, sizeof(nested_key), "_vjlink_values_%s", entry->id);
+	obs_data_t *nested = obs_data_get_obj(settings, nested_key);
+	obs_data_t *src;
 
 	for (uint32_t i = 0; i < entry->param_count; i++) {
 		const struct vjlink_param_def *p = &entry->params[i];
 
 		switch (p->type) {
 		case VJLINK_PARAM_FLOAT:
-			if (resolve_param_key(settings, entry->id, p->name, "",
-			                      legacy_ok, key, sizeof(key)))
-				values[i][0] = (float)obs_data_get_double(settings, key);
+			if ((src = resolve_param_key(settings, nested, entry->id,
+			                             p->name, "", legacy_ok,
+			                             key, sizeof(key))))
+				values[i][0] = (float)obs_data_get_double(src, key);
 			break;
 		case VJLINK_PARAM_INT:
-			if (resolve_param_key(settings, entry->id, p->name, "",
-			                      legacy_ok, key, sizeof(key)))
-				values[i][0] = (float)obs_data_get_int(settings, key);
+			if ((src = resolve_param_key(settings, nested, entry->id,
+			                             p->name, "", legacy_ok,
+			                             key, sizeof(key))))
+				values[i][0] = (float)obs_data_get_int(src, key);
 			break;
 		case VJLINK_PARAM_BOOL:
-			if (resolve_param_key(settings, entry->id, p->name, "",
-			                      legacy_ok, key, sizeof(key)))
-				values[i][0] = obs_data_get_bool(settings, key) ? 1.0f : 0.0f;
+			if ((src = resolve_param_key(settings, nested, entry->id,
+			                             p->name, "", legacy_ok,
+			                             key, sizeof(key))))
+				/* The nested object stores bools as numbers */
+				values[i][0] = (src == nested
+					? obs_data_get_double(src, key) > 0.5
+					: obs_data_get_bool(src, key)) ? 1.0f : 0.0f;
 			break;
 		case VJLINK_PARAM_COLOR:
-			if (resolve_param_key(settings, entry->id, p->name, "",
-			                      legacy_ok, key, sizeof(key))) {
-				long long col = obs_data_get_int(settings, key);
+			if ((src = resolve_param_key(settings, nested, entry->id,
+			                             p->name, "", legacy_ok,
+			                             key, sizeof(key)))) {
+				long long col = obs_data_get_int(src, key);
 				values[i][0] = ((col >>  0) & 0xFF) / 255.0f;
 				values[i][1] = ((col >>  8) & 0xFF) / 255.0f;
 				values[i][2] = ((col >> 16) & 0xFF) / 255.0f;
@@ -179,23 +196,30 @@ void vjlink_props_read_effect_params(obs_data_t *settings,
 		case VJLINK_PARAM_VEC2: {
 			const char *sfx[2] = {"_x", "_y"};
 			for (int c = 0; c < 2; c++) {
-				if (resolve_param_key(settings, entry->id, p->name,
-				                      sfx[c], legacy_ok, key, sizeof(key)))
-					values[i][c] = (float)obs_data_get_double(settings, key);
+				if ((src = resolve_param_key(settings, nested,
+				                             entry->id, p->name,
+				                             sfx[c], legacy_ok,
+				                             key, sizeof(key))))
+					values[i][c] = (float)obs_data_get_double(src, key);
 			}
 			break;
 		}
 		case VJLINK_PARAM_VEC4: {
 			const char *sfx[4] = {"_0", "_1", "_2", "_3"};
 			for (int c = 0; c < 4; c++) {
-				if (resolve_param_key(settings, entry->id, p->name,
-				                      sfx[c], legacy_ok, key, sizeof(key)))
-					values[i][c] = (float)obs_data_get_double(settings, key);
+				if ((src = resolve_param_key(settings, nested,
+				                             entry->id, p->name,
+				                             sfx[c], legacy_ok,
+				                             key, sizeof(key))))
+					values[i][c] = (float)obs_data_get_double(src, key);
 			}
 			break;
 		}
 		}
 	}
+
+	if (nested)
+		obs_data_release(nested);
 }
 
 void vjlink_props_set_effect_param_defaults(obs_data_t *settings)

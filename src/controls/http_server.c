@@ -1,5 +1,8 @@
 #include "http_server.h"
+#include "vjlink_context.h"
 #include <obs-module.h>
+#include <util/platform.h>
+#include <util/bmem.h>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -25,6 +28,9 @@ typedef int socket_t;
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <stdint.h>
+#include <math.h>
+#include <errno.h>
 
 /*
  * Mini HTTP server - serves static files from the plugin data directory.
@@ -36,6 +42,120 @@ static socket_t g_listen_sock = INVALID_SOCK;
 static pthread_t g_server_thread;
 static uint16_t g_port = 0;
 static char g_webui_path[512] = {0};
+
+#define MAX_LOGO_MESH_BYTES (16u + 50000u * 32u + 150000u * 4u)
+
+struct logo_source_choice {
+	obs_source_t *first;
+	obs_source_t *active;
+	size_t total_count;
+	size_t active_count;
+};
+
+struct logo_apply_task {
+	const char *path;
+	bool success;
+};
+
+static bool find_logo_compositor(void *data, obs_source_t *source)
+{
+	struct logo_source_choice *choice = data;
+	if (strcmp(obs_source_get_id(source), "vjlink_compositor_source") != 0)
+		return true;
+	choice->total_count++;
+	if (!choice->first)
+		choice->first = obs_source_get_ref(source);
+	if (obs_source_active(source) || obs_source_showing(source)) {
+		choice->active_count++;
+		if (!choice->active)
+			choice->active = obs_source_get_ref(source);
+	}
+	return true;
+}
+
+static void apply_logo_to_source(void *data)
+{
+	struct logo_apply_task *task = data;
+	struct logo_source_choice choice = {0};
+	obs_enum_sources(find_logo_compositor, &choice);
+	obs_source_t *source = choice.active_count == 1 ? choice.active :
+	                       choice.total_count == 1 ? choice.first : NULL;
+	if (source) {
+		obs_data_t *settings = obs_source_get_settings(source);
+		if (settings) {
+			obs_data_set_string(settings, "logo_mesh_path", task->path);
+			obs_source_update(source, settings);
+			obs_data_release(settings);
+			task->success = true;
+		}
+	}
+	if (choice.first) obs_source_release(choice.first);
+	if (choice.active) obs_source_release(choice.active);
+}
+
+static bool ascii_header_equal(const char *a, const char *b, size_t length)
+{
+	for (size_t i = 0; i < length; ++i) {
+		char ca = a[i], cb = b[i];
+		if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+		if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+		if (ca != cb) return false;
+	}
+	return true;
+}
+
+static bool read_header(const char *begin, const char *end,
+	                    const char *name, char *value, size_t capacity)
+{
+	size_t name_len = strlen(name);
+	const char *line = begin;
+	while (line < end) {
+		const char *line_end = strstr(line, "\r\n");
+		if (!line_end || line_end > end) break;
+		if ((size_t)(line_end - line) > name_len &&
+		    line[name_len] == ':' &&
+		    ascii_header_equal(line, name, name_len)) {
+			const char *start = line + name_len + 1;
+			while (start < line_end && (*start == ' ' || *start == '\t')) start++;
+			size_t length = (size_t)(line_end - start);
+			while (length && (start[length - 1] == ' ' ||
+			                  start[length - 1] == '\t')) length--;
+			if (length >= capacity) return false;
+			memcpy(value, start, length);
+			value[length] = '\0';
+			return true;
+		}
+		line = line_end + 2;
+	}
+	return false;
+}
+
+static bool valid_logo_mesh(const uint8_t *data, size_t length)
+{
+	if (length < 16 || memcmp(data, "VJMESH1\0", 8) != 0)
+		return false;
+	uint32_t vertex_count, index_count;
+	memcpy(&vertex_count, data + 8, 4);
+	memcpy(&index_count, data + 12, 4);
+	if (!vertex_count || vertex_count > 50000 || !index_count ||
+	    index_count > 150000 || index_count % 3)
+		return false;
+	size_t expected = 16u + (size_t)vertex_count * 32u +
+	                  (size_t)index_count * 4u;
+	if (length != expected) return false;
+	for (size_t i = 0; i < (size_t)vertex_count * 8u; ++i) {
+		float value;
+		memcpy(&value, data + 16u + i * 4u, 4);
+		if (!isfinite(value) || fabsf(value) > 10.0f) return false;
+	}
+	const uint8_t *index_data = data + 16u + (size_t)vertex_count * 32u;
+	for (size_t i = 0; i < index_count; ++i) {
+		uint32_t index;
+		memcpy(&index, index_data + i * 4u, 4);
+		if (index >= vertex_count) return false;
+	}
+	return true;
+}
 
 /* MIME type lookup */
 static const char *get_mime_type(const char *path)
@@ -136,13 +256,163 @@ static void serve_file(socket_t client, const char *filepath)
 	free(data);
 }
 
+static void send_upload_error(socket_t client, int status,
+	                          const char *status_text, const char *message)
+{
+	obs_data_t *json = obs_data_create();
+	obs_data_set_bool(json, "success", false);
+	obs_data_set_string(json, "error", message);
+	const char *body = obs_data_get_json(json);
+	send_response(client, status, status_text, "application/json",
+	              body, strlen(body));
+	obs_data_release(json);
+}
+
+static void handle_mesh_upload(socket_t client, char *header,
+	                           size_t received, size_t capacity)
+{
+	char *header_end = strstr(header, "\r\n\r\n");
+	while (!header_end && received + 1 < capacity) {
+		int count = recv(client, header + received,
+		                 (int)(capacity - received - 1), 0);
+		if (count <= 0) break;
+		received += (size_t)count;
+		header[received] = '\0';
+		header_end = strstr(header, "\r\n\r\n");
+	}
+	if (!header_end) {
+		send_upload_error(client, 400, "Bad Request", "HTTP header incomplete");
+		return;
+	}
+	char origin[128], type[64], length_text[32];
+	if (!read_header(header, header_end, "Origin", origin, sizeof(origin)) ||
+	    !read_header(header, header_end, "Content-Type", type, sizeof(type)) ||
+	    !read_header(header, header_end, "Content-Length", length_text,
+	                 sizeof(length_text))) {
+		send_upload_error(client, 400, "Bad Request", "Required upload header missing");
+		return;
+	}
+	char allowed_localhost[64], allowed_loopback[64];
+	snprintf(allowed_localhost, sizeof(allowed_localhost),
+	         "http://localhost:%u", g_port);
+	snprintf(allowed_loopback, sizeof(allowed_loopback),
+	         "http://127.0.0.1:%u", g_port);
+	if ((strcmp(origin, allowed_localhost) != 0 &&
+	     strcmp(origin, allowed_loopback) != 0) ||
+	    strcmp(type, "application/octet-stream") != 0) {
+		send_upload_error(client, 403, "Forbidden", "Upload origin or type rejected");
+		return;
+	}
+	errno = 0;
+	char *end = NULL;
+	unsigned long long parsed = strtoull(length_text, &end, 10);
+	if (errno || !end || *end || parsed < 16 ||
+	    parsed > MAX_LOGO_MESH_BYTES) {
+		send_upload_error(client, 413, "Content Too Large", "Invalid mesh length");
+		return;
+	}
+	size_t length = (size_t)parsed;
+	uint8_t *bytes = malloc(length);
+	if (!bytes) {
+		send_upload_error(client, 500, "Internal Server Error", "Out of memory");
+		return;
+	}
+	char *body = header_end + 4;
+	size_t initial = received - (size_t)(body - header);
+	if (initial > length) {
+		free(bytes);
+		send_upload_error(client, 400, "Bad Request", "Extra upload bytes");
+		return;
+	}
+	memcpy(bytes, body, initial);
+	size_t filled = initial;
+	while (filled < length) {
+		int chunk = (int)(length - filled);
+		if (chunk > 8192) chunk = 8192;
+		int count = recv(client, (char *)bytes + filled, chunk, 0);
+		if (count <= 0) break;
+		filled += (size_t)count;
+	}
+	if (filled != length || !valid_logo_mesh(bytes, length)) {
+		free(bytes);
+		send_upload_error(client, 400, "Bad Request", "Invalid VJMESH1 data");
+		return;
+	}
+	char *directory = obs_module_config_path("logos");
+#ifndef NDEBUG
+	/* Local debug builds can keep runtime fixtures inside a writable test
+	 * workspace without changing the production plugin-config location. */
+	const char *test_directory = getenv("VJLINK_TEST_LOGO_DIR");
+	if (test_directory && *test_directory) {
+		if (directory) bfree(directory);
+		directory = bstrdup(test_directory);
+	}
+#endif
+	if (!directory || (os_mkdirs(directory) != MKDIR_SUCCESS &&
+	                   !os_file_exists(directory))) {
+		free(bytes);
+		if (directory) bfree(directory);
+		send_upload_error(client, 500, "Internal Server Error", "Logo directory unavailable");
+		return;
+	}
+	char path[512], temp_path[520];
+	int used = snprintf(path, sizeof(path), "%s/logo-%llu.vjmesh",
+	                    directory, (unsigned long long)os_gettime_ns());
+	bfree(directory);
+	if (used <= 0 || (size_t)used >= sizeof(path)) {
+		free(bytes);
+		send_upload_error(client, 500, "Internal Server Error", "Logo path too long");
+		return;
+	}
+	snprintf(temp_path, sizeof(temp_path), "%s.tmp", path);
+	FILE *file = fopen(temp_path, "wb");
+	bool written = file && fwrite(bytes, 1, length, file) == length;
+	if (file && fclose(file) != 0) written = false;
+	free(bytes);
+	if (!written || os_rename(temp_path, path) != 0) {
+		remove(temp_path);
+		send_upload_error(client, 500, "Internal Server Error", "Logo file could not be saved");
+		return;
+	}
+	struct logo_apply_task task = { .path = path, .success = false };
+	obs_queue_task(OBS_TASK_UI, apply_logo_to_source, &task, true);
+	if (!task.success) {
+		remove(path);
+		send_upload_error(client, 409, "Conflict",
+		                  "Add one active VJLink Compositor source in OBS");
+		return;
+	}
+	obs_data_t *json = obs_data_create();
+	obs_data_set_bool(json, "success", true);
+	obs_data_set_string(json, "path", path);
+	const char *response = obs_data_get_json(json);
+	send_response(client, 200, "OK", "application/json",
+	              response, strlen(response));
+	obs_data_release(json);
+}
+
 /* Parse HTTP request and serve file */
 static void handle_client(socket_t client)
 {
 	char buf[4096];
+	/* A stalled local upload must not monopolize the single server thread. */
+#ifdef _WIN32
+	DWORD timeout_ms = 10000;
+	setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+	           (const char *)&timeout_ms, sizeof(timeout_ms));
+#else
+	struct timeval timeout = {10, 0};
+	setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+	           (const char *)&timeout, sizeof(timeout));
+#endif
 	int received = recv(client, buf, sizeof(buf) - 1, 0);
 	if (received <= 0) return;
 	buf[received] = '\0';
+	if (strncmp(buf, "POST /api/logo-mesh HTTP/1.",
+	            sizeof("POST /api/logo-mesh HTTP/1.") - 1) == 0) {
+		handle_mesh_upload(client, buf, (size_t)received, sizeof(buf));
+		return;
+	}
 
 	/* Parse method and path from first line: "GET /path HTTP/1.1" */
 	if (strncmp(buf, "GET ", 4) != 0) {

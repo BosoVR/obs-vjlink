@@ -5,6 +5,8 @@
 #include <util/threading.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include "audio/manual_bpm_mailbox.h"
+#include "controls/pending_param_queue.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -14,7 +16,6 @@ extern "C" {
 struct vjlink_band_effects;
 struct vjlink_source_triggers;
 struct vjlink_media_layers;
-struct vjlink_bpm_detector;
 
 /* Audio texture dimensions */
 #define VJLINK_AUDIO_TEX_WIDTH  512
@@ -166,6 +167,10 @@ struct vjlink_context {
     volatile bool    logo_pending;
     volatile bool    logo_pending2;
     volatile bool    logo_pending3;
+	/* Baked 3D logo, copied to the graphics thread by the compositor source. */
+	char             pending_logo_mesh_path[512];
+	char             logo_mesh_path[512];
+	volatile bool    logo_mesh_pending;
 
     /* WebSocket -> transparent bg override */
     bool             pending_transparent_bg;
@@ -176,9 +181,8 @@ struct vjlink_context {
     struct vjlink_source_triggers *active_source_triggers;
     struct vjlink_media_layers    *active_media_layers;
 
-    /* Active BPM detector (set by the audio analyzer filter) so
-     * TapBPM can relock detection tempo/phase. May be NULL. */
-    struct vjlink_bpm_detector    *active_bpm_detector;
+    /* Control-thread -> audio-thread TapBPM handoff. */
+    struct vjlink_manual_bpm_mailbox manual_bpm_mailbox;
 
     /* WebSocket -> Compositor effect override */
     char             pending_effect[64];
@@ -227,6 +231,7 @@ struct vjlink_context {
     float            macro_color;           /* 0..1 — Performance macro: hue/saturation shift */
     float            strobe_safety_max;     /* 0..1 — Max strobe brightness, 1.0 = no limit */
     float            strobe_rate_limit_hz;  /* 0 = OFF. >0 caps flash_rate/strobe_rate params */
+    volatile bool    strobe_rate_limit_pending; /* apply cap to already-active params */
 
     float            pad_trigger;           /* 0..1 momentary pad signal for shader overlays */
     float            pad_velocity;          /* 0..1 pad pressure/velocity */
@@ -236,12 +241,8 @@ struct vjlink_context {
      * thread). Guarded by `mutex` together with pending_chain*, use
      * vjlink_queue_param() to add entries. */
 #define VJLINK_MAX_PENDING_PARAMS 128
-    struct {
-        char  name[64];
-        float value;
-        int   chain_index;
-    } pending_params[VJLINK_MAX_PENDING_PARAMS];
-    volatile int     pending_param_count;
+    struct vjlink_pending_param pending_params[VJLINK_MAX_PENDING_PARAMS];
+    volatile int     pending_param_count; /* written under mutex */
 
     /* Last shader compile error (for UI display) */
     char             last_error[512];

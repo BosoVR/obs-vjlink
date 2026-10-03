@@ -39,11 +39,13 @@ struct vjlink_compositor_data {
 	char                       active_effect[64];
 	bool                       needs_effect_update;
 	bool                       needs_band_update;
+	uint32_t                   startup_source_update_frames;
 
 	/* Logo images (up to 3) */
 	char                       logo_path[512];
 	char                       logo_path2[512];
 	char                       logo_path3[512];
+	char                       logo_mesh_path[512];
 	gs_image_file_t            logo_image;
 	gs_image_file_t            logo_image2;
 	gs_image_file_t            logo_image3;
@@ -98,6 +100,21 @@ struct vjlink_compositor_data {
 	bool                       band_applied_valid[VJLINK_NUM_BANDS];
 };
 
+static void reapply_source_settings_on_ui(void *data)
+{
+	obs_source_t *source = data;
+	obs_data_t *settings = obs_source_get_settings(source);
+	if (settings) {
+		/* Use the same OBS host update path as SetInputSettings. A direct
+		 * call to our update callback during the first render was too early
+		 * and left the restored Halo invisible until a later host update. */
+		obs_source_update(source, settings);
+		obs_data_release(settings);
+		blog(LOG_INFO, "[VJLink] Reapplied startup source settings through OBS");
+	}
+	obs_source_release(source);
+}
+
 static const char *vjlink_compositor_name(void *unused)
 {
 	UNUSED_PARAMETER(unused);
@@ -125,6 +142,14 @@ static void *vjlink_compositor_create(obs_data_t *settings, obs_source_t *source
 	struct vjlink_context *ctx = vjlink_get_context();
 	ctx->compositor_width = comp->width;
 	ctx->compositor_height = comp->height;
+	const char *logo_mesh = obs_data_get_string(settings, "logo_mesh_path");
+	if (logo_mesh && *logo_mesh) {
+		strncpy(comp->logo_mesh_path, logo_mesh,
+		        sizeof(comp->logo_mesh_path) - 1);
+		strncpy(ctx->pending_logo_mesh_path, comp->logo_mesh_path,
+		        sizeof(ctx->pending_logo_mesh_path) - 1);
+		ctx->logo_mesh_pending = true;
+	}
 
 	comp->needs_effect_update = true;
 
@@ -236,6 +261,18 @@ static void vjlink_compositor_update(void *data, obs_data_t *settings)
 			}
 		}
 	}
+	const char *logo_mesh = obs_data_get_string(settings, "logo_mesh_path");
+	if (!logo_mesh) logo_mesh = "";
+	if (strcmp(logo_mesh, comp->logo_mesh_path) != 0) {
+		strncpy(comp->logo_mesh_path, logo_mesh,
+		        sizeof(comp->logo_mesh_path) - 1);
+		comp->logo_mesh_path[sizeof(comp->logo_mesh_path) - 1] = '\0';
+		struct vjlink_context *ctx = vjlink_get_context();
+		strncpy(ctx->pending_logo_mesh_path, comp->logo_mesh_path,
+		        sizeof(ctx->pending_logo_mesh_path) - 1);
+		ctx->pending_logo_mesh_path[sizeof(ctx->pending_logo_mesh_path) - 1] = '\0';
+		ctx->logo_mesh_pending = true;
+	}
 
 	/* Transparent background toggle */
 	bool tbg = obs_data_get_bool(settings, "transparent_bg");
@@ -288,9 +325,20 @@ static void vjlink_compositor_update(void *data, obs_data_t *settings)
 	if (comp->renderer && comp->renderer->chain_length > 0 &&
 	    !comp->needs_effect_update) {
 		struct vjlink_effect_node *node = &comp->renderer->chain[0];
-		if (node->entry)
+		if (node->entry) {
+			/* Requested values are the source of truth; the strobe
+			 * limiter derives the rendered value from them */
 			vjlink_props_read_effect_params(settings, node->entry,
-				node->param_values);
+				node->requested_param_values);
+			for (uint32_t i = 0; i < node->entry->param_count; i++) {
+				memcpy(node->param_values[i],
+				       node->requested_param_values[i],
+				       sizeof(float) * 4);
+				node->param_values[i][0] = vjlink_strobe_limit_rate(
+					node->entry->params[i].name,
+					node->requested_param_values[i][0]);
+			}
+		}
 	}
 
 	/* Mark band effects for update */
@@ -352,6 +400,8 @@ static obs_properties_t *vjlink_compositor_properties(void *data)
 		OBS_PATH_FILE,
 		"Image Files (*.png *.jpg *.jpeg *.gif *.bmp);;All Files (*.*)",
 		NULL);
+	obs_properties_add_path(props, "logo_mesh_path", "3D Logo Datei",
+		OBS_PATH_FILE, "VJLink 3D Logo (*.vjmesh)", NULL);
 
 	/* Effect selection (categorized dropdown). Rebuild the param
 	 * sliders when the selection changes. */
@@ -416,6 +466,7 @@ static void vjlink_compositor_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "height", 1080);
 	obs_data_set_default_string(settings, "effect", "");
 	obs_data_set_default_bool(settings, "transparent_bg", false);
+	obs_data_set_default_string(settings, "logo_mesh_path", "");
 
 	/* Band effect defaults */
 	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
@@ -510,6 +561,7 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		comp->needs_resize = false;
 		comp->needs_effect_update = true;
 		comp->needs_band_update = true;
+		comp->startup_source_update_frames = 3;
 
 		/* Set context pointer to band effects */
 		ctx->active_band_fx = &comp->renderer->band_fx;
@@ -616,6 +668,11 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 	}
 
 	/* Check for WebSocket logo override (3 slots) */
+	if (ctx->logo_mesh_pending) {
+		ctx->logo_mesh_pending = false;
+		memcpy(ctx->logo_mesh_path, ctx->pending_logo_mesh_path,
+		       sizeof(ctx->logo_mesh_path));
+	}
 	{
 		char *comp_paths[3] = { comp->logo_path, comp->logo_path2, comp->logo_path3 };
 		char *pend_paths[3] = {
@@ -724,6 +781,13 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 				vjlink_compositor_chain_clear(comp->renderer);
 			}
 			comp->needs_effect_update = false;
+			/* Keep OBS source settings in sync with selections made through
+			 * the VJLink UI. Otherwise a cleared effect returns on restart. */
+			obs_data_t *settings = obs_source_get_settings(comp->source);
+			if (settings) {
+				obs_data_set_string(settings, "effect", comp->active_effect);
+				obs_data_release(settings);
+			}
 		}
 	}
 
@@ -783,6 +847,12 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 			comp->active_effect[0] = '\0';
 		pthread_mutex_unlock(&ctx->mutex);
 		comp->needs_effect_update = false;
+		/* Keep the OBS source setting in sync with the UI selection */
+		obs_data_t *settings = obs_source_get_settings(comp->source);
+		if (settings) {
+			obs_data_set_string(settings, "effect", comp->active_effect);
+			obs_data_release(settings);
+		}
 	}
 
 	/* Update effect selection if changed via OBS properties */
@@ -846,6 +916,14 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 	/* Preset animations drive their params once per rendered frame */
 	if (do_render && comp->renderer)
 		vjlink_animator_apply(comp->renderer);
+
+	/* A newly enabled/lowered limiter must also clamp rates that were
+	 * already active before the SetMacros request arrived. */
+	if (ctx->strobe_rate_limit_pending && comp->renderer) {
+		ctx->strobe_rate_limit_pending = false;
+		vjlink_compositor_apply_strobe_rate_limit(comp->renderer);
+		vjlink_band_effects_apply_strobe_rate_limit(&comp->renderer->band_fx);
+	}
 
 	/* Update per-band effect assignments */
 	if (comp->needs_band_update && comp->renderer) {
@@ -985,24 +1063,21 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 			if (do_render)
 				ctx->compositor_output = comp->renderer->wall_output;
 		} else {
-			/* No output from compositor.
-			 * When transparent_bg is on: don't draw anything — OBS
-			 * treats us as fully transparent, sources below show through.
-			 * When transparent_bg is off: draw opaque black to behave
-			 * like a normal black canvas. */
-			if (!comp->renderer->transparent_bg) {
-				gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
-				gs_eparam_t *cp = gs_effect_get_param_by_name(solid, "color");
-				struct vec4 black;
-				vec4_set(&black, 0.0f, 0.0f, 0.0f, 1.0f);
-				gs_effect_set_vec4(cp, &black);
-				while (gs_effect_loop(solid, "Solid")) {
-					gs_draw_sprite(NULL, 0, comp->width, comp->height);
-				}
-			}
-			/* else: draw nothing — fully transparent via OBS compositing */
+			/* An empty effect/band chain with no media must be inert.
+			 * The opaque-canvas preference applies to an actual rendered
+			 * effect, not to a source with nothing selected. */
 			ctx->compositor_output = NULL;
 		}
+	}
+
+	/* (Source triggers are updated in video_tick) */
+	if (comp->startup_source_update_frames > 0 &&
+	    --comp->startup_source_update_frames == 0 &&
+	    strcmp(comp->active_effect, "screen_ring") == 0) {
+		obs_source_t *source = obs_source_get_ref(comp->source);
+		if (source)
+			obs_queue_task(OBS_TASK_UI, reapply_source_settings_on_ui,
+			               source, false);
 	}
 }
 

@@ -34,7 +34,7 @@ uniform float fog_glow;        /* haze around beams (default 0.7) */
 uniform float flicker_amount;  /* scanner dropout intensity (default 0.35) */
 uniform float snap_on_beat;    /* re-aim beams on kick (default 0.6) */
 uniform float origin_x;        /* rig position X (default 0.5) */
-uniform float origin_y;        /* rig position Y (default 1.25) */
+uniform float origin_y;        /* rig position Y (default -0.25, overhead) */
 uniform float intensity;       /* master gain (default 1.0) */
 
 sampler_state texSampler {
@@ -154,7 +154,7 @@ float4 PLaserFan(VertInOut vert_in) : TARGET
         float energy_i = alive * (0.55 + 0.45 * macro_energy) *
                          (0.7 + beat_env * 0.5 + kick_gate * 0.4);
 
-        float3 bc = palette_color(fract(fi * 0.61803 + time * 0.04),
+        float3 bc = palette_color(frac(fi * 0.61803 + time * 0.04),
                                   (int)palette_id);
 
         col_core += bc * c * energy_i;

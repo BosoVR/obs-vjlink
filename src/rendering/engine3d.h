@@ -24,6 +24,7 @@ enum vjlink_mesh_type {
 	VJLINK_MESH_PLANE,
 	VJLINK_MESH_CYLINDER,
 	VJLINK_MESH_ICOSPHERE,
+	VJLINK_MESH_ARC_PANEL,
 	VJLINK_MESH_COUNT
 };
 
@@ -85,6 +86,8 @@ struct vjlink_engine3d {
 	struct vjlink_camera camera;
 	struct vjlink_light  light;
 	struct vjlink_mesh   meshes[VJLINK_MESH_COUNT];
+	struct vjlink_mesh   custom_logo;
+	char custom_logo_path[512];
 	bool initialized;
 };
 
@@ -113,6 +116,10 @@ void vjlink_engine3d_create_meshes(struct vjlink_engine3d *engine);
 /* Get mesh for drawing */
 struct vjlink_mesh *vjlink_engine3d_get_mesh(struct vjlink_engine3d *engine,
                                              enum vjlink_mesh_type type);
+
+/* Load the bounded, prebuilt VJMESH1 logo format on the graphics thread. */
+bool vjlink_engine3d_load_logo_mesh(struct vjlink_engine3d *engine,
+                                    const char *path);
 
 /* Draw a mesh with current effect (must bind effect first) */
 void vjlink_mesh_draw(struct vjlink_mesh *mesh);
