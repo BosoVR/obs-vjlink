@@ -5,13 +5,14 @@
 #include <graphics/graphics.h>
 #include <graphics/effect.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* Maximum number of custom parameters per effect */
-#define VJLINK_MAX_PARAMS 96
+#define VJLINK_MAX_PARAMS 112
 
 /* Maximum registered effects */
 #define VJLINK_MAX_REGISTERED_EFFECTS 128
@@ -53,6 +54,7 @@ struct vjlink_effect_entry {
 	char             effect_path[512];
 	gs_effect_t     *effect;          /* compiled OBS effect */
 	bool             loaded;
+	bool             load_attempted;  /* suppress per-frame retries after failure */
 	bool             hidden;          /* true = not shown in UI dropdowns */
 	time_t           file_mtime;      /* last modification time for hot-reload */
 
@@ -109,11 +111,17 @@ struct vjlink_effect_node {
 	struct vjlink_effect_entry *entry;  /* pointer into registry */
 	gs_texrender_t         *output;     /* this node's render target */
 	bool                    enabled;
+	uint64_t                activated_at_ns; /* monotonic effect-local clock */
+	uint64_t                halo_ring_last_ns;
+	float                   halo_ring_phase;
 	float                   blend_alpha;
 	enum vjlink_blend_mode  blend_mode;
 
 	/* Current parameter values */
 	float                   param_values[VJLINK_MAX_PARAMS][4];
+	/* Unclamped user values, used to restore full rates when the optional
+	 * strobe limiter is switched off again. */
+	float                   requested_param_values[VJLINK_MAX_PARAMS][4];
 };
 
 /* Effect system interface */

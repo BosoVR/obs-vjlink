@@ -5,6 +5,7 @@
 #include "audio/audio_texture.h"
 #include <obs-module.h>
 #include <graphics/matrix4.h>
+#include <util/platform.h>
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -246,13 +247,20 @@ bool vjlink_compositor_chain_add(struct vjlink_compositor *comp,
 	strncpy(node->effect_id, effect_id, sizeof(node->effect_id) - 1);
 	node->entry = entry;
 	node->enabled = true;
+	node->activated_at_ns = os_gettime_ns();
+	node->halo_ring_last_ns = 0;
+	node->halo_ring_phase = 0.0f;
 	node->blend_alpha = blend_alpha;
 	node->blend_mode = blend_mode;
 
 	/* Set default parameter values */
 	for (uint32_t i = 0; i < entry->param_count; i++) {
-		memcpy(node->param_values[i], entry->params[i].default_val,
+		memcpy(node->requested_param_values[i], entry->params[i].default_val,
 		       sizeof(float) * 4);
+		memcpy(node->param_values[i], node->requested_param_values[i],
+		       sizeof(float) * 4);
+		node->param_values[i][0] = vjlink_strobe_limit_rate(
+			entry->params[i].name, node->requested_param_values[i][0]);
 	}
 
 	comp->chain_length++;
@@ -295,9 +303,20 @@ void vjlink_compositor_set_chain_param(struct vjlink_compositor *comp,
 		     param_name);
 		return;
 	}
+	/* This command is consumed on the render thread after earlier queued
+	 * text edits. It synchronizes the effect-local animation clock without
+	 * rebuilding the node and losing those edits. */
+	if (strcmp(param_name, "halo_clock_reset") == 0 &&
+	    strcmp(node->entry->id, "screen_ring") == 0) {
+		node->activated_at_ns = os_gettime_ns();
+		node->halo_ring_last_ns = 0;
+		node->halo_ring_phase = 0.0f;
+		return;
+	}
 
 	for (uint32_t i = 0; i < node->entry->param_count; i++) {
 		if (strcmp(node->entry->params[i].name, param_name) == 0) {
+			node->requested_param_values[i][0] = value;
 			node->param_values[i][0] = vjlink_strobe_limit_rate(param_name, value);
 			blog(LOG_DEBUG, "[VJLink] SetParam '%s'=%.3f OK (idx=%u)",
 			     param_name, value, i);
@@ -308,6 +327,25 @@ void vjlink_compositor_set_chain_param(struct vjlink_compositor *comp,
 	blog(LOG_DEBUG, "[VJLink] SetParam '%s'=%.3f NO MATCH in '%s' "
 	     "(param_count=%u)",
 	     param_name, value, node->entry->id, node->entry->param_count);
+}
+
+void vjlink_compositor_apply_strobe_rate_limit(struct vjlink_compositor *comp)
+{
+	if (!comp)
+		return;
+	for (uint32_t chain_index = 0; chain_index < comp->chain_length;
+	     chain_index++) {
+		struct vjlink_effect_node *node = &comp->chain[chain_index];
+		if (!node->entry)
+			continue;
+		for (uint32_t i = 0; i < node->entry->param_count; i++) {
+			vjlink_strobe_reapply_requested(
+				vjlink_get_context()->strobe_rate_limit_hz,
+				node->entry->params[i].name,
+				node->requested_param_values[i][0],
+				&node->param_values[i][0]);
+		}
+	}
 }
 
 static float clampf_local(float v, float lo, float hi)
@@ -349,6 +387,68 @@ static void set_effect_float_by_name(struct vjlink_effect_entry *entry,
 		gs_effect_set_float(param, value);
 }
 
+static float halo_reference_exposure(float local_time)
+{
+	/* Typography exposure follows the visible words in the reference. A
+	 * center-pixel luminance curve undercounted frames where smoke covered
+	 * the middle while bright words remained visible elsewhere. */
+	static const float levels[16] = {
+		0.35f, 0.30f, 0.50f, 0.78f,
+		0.94f, 1.00f, 0.90f, 0.82f,
+		0.93f, 0.91f, 0.98f, 0.88f,
+		0.82f, 0.84f, 1.05f, 1.25f,
+	};
+	float phase = fmodf(fmaxf(local_time, 0.0f), 4.79f) *
+	              (16.0f / 4.79f);
+	int first = (int)floorf(phase);
+	if (first > 15) first = 15;
+	int second = (first + 1) % 16;
+	float blend = phase - (float)first;
+	return levels[first] + (levels[second] - levels[first]) * blend;
+}
+
+static float halo_reference_roll(float local_time)
+{
+	/* Frame study of HALO SCREEN.gif: the text axis changes sign several
+	 * times during a loop. This is an offset to the user's static tilt. */
+	static const float seconds[] = {
+		0.000f, 0.455f, 0.970f, 1.566f, 1.870f, 2.314f,
+		2.759f, 3.365f, 4.113f, 4.406f, 4.790f,
+	};
+	static const float degrees[] = {
+		8.0f, 10.0f, 10.0f, -16.0f, -5.0f, 13.0f,
+		9.0f, 6.0f, -10.0f, -5.0f, 8.0f,
+	};
+	float phase = fmodf(fmaxf(local_time, 0.0f), 4.79f);
+	for (size_t i = 1; i < sizeof(seconds) / sizeof(seconds[0]); ++i) {
+		if (phase > seconds[i]) continue;
+		float blend = (phase - seconds[i - 1]) /
+		              (seconds[i] - seconds[i - 1]);
+		blend = blend * blend * (3.0f - 2.0f * blend);
+		return degrees[i - 1] +
+		       (degrees[i] - degrees[i - 1]) * blend;
+	}
+	return degrees[0];
+}
+
+static float halo_random_signed(uint32_t seed)
+{
+	seed ^= seed >> 16;
+	seed *= 0x7feb352dU;
+	seed ^= seed >> 15;
+	seed *= 0x846ca68bU;
+	seed ^= seed >> 16;
+	return ((float)(seed & 0x00ffffffU) / 8388607.5f) - 1.0f;
+}
+
+static void halo_rotate_plane_position(float *x, float *y,
+                                       float cosine, float sine)
+{
+	float original_x = *x;
+	*x = original_x * cosine - *y * sine;
+	*y = original_x * sine + *y * cosine;
+}
+
 static void bind_chain_audio_activation(struct vjlink_effect_entry *entry)
 {
 	if (!entry || !entry->p_band_activation)
@@ -386,17 +486,21 @@ static void draw_fullscreen_effect_draw(struct vjlink_effect_entry *entry,
 	}
 }
 
-static void draw_mesh_object(struct vjlink_effect_entry *entry,
+static void draw_mesh_object(struct vjlink_effect_node *node,
                              struct vjlink_mesh *mesh,
+                             gs_texture_t *input_tex,
+                             gs_texture_t *prev_tex,
+                             uint32_t width, uint32_t height,
+                             bool has_real_input,
                              float kind, float lane, float alpha,
+                             float text_scroll,
                              float x, float y, float z,
                              float sx, float sy, float sz,
                              float rx, float ry, float rz)
 {
+	struct vjlink_effect_entry *entry = node ? node->entry : NULL;
 	if (!entry || !entry->effect || !mesh)
 		return;
-
-	bind_mesh_controls(entry, kind, lane, alpha);
 
 	gs_matrix_push();
 	gs_matrix_identity();
@@ -405,6 +509,28 @@ static void draw_mesh_object(struct vjlink_effect_entry *entry,
 	gs_matrix_rotaa4f(0.0f, 1.0f, 0.0f, ry);
 	gs_matrix_rotaa4f(0.0f, 0.0f, 1.0f, rz);
 	gs_matrix_scale3f(sx, sy, sz);
+
+	/* gs_effect_loop clears every effect parameter when the fullscreen
+	 * technique ends. Rebind after the object's matrix is active so the
+	 * mesh pass receives textures, controls and the correct ViewProj. */
+	vjlink_effect_bind_uniforms(entry, input_tex, prev_tex, width, height);
+	if (entry->p_has_input)
+		gs_effect_set_float(entry->p_has_input,
+		                    has_real_input ? 1.0f : 0.0f);
+	vjlink_effect_bind_custom_params(entry,
+		(const float (*)[4])node->param_values);
+	bind_chain_audio_activation(entry);
+	if (strcmp(entry->id, "screen_ring") == 0) {
+		uint64_t now_ns = os_gettime_ns();
+		float local_time = node->activated_at_ns &&
+		                   now_ns >= node->activated_at_ns
+			? (float)((double)(now_ns - node->activated_at_ns) *
+			          0.000000001)
+			: vjlink_get_context()->elapsed_time;
+		set_effect_float_by_name(entry, "halo_time", local_time);
+	}
+	bind_mesh_controls(entry, kind, lane, alpha);
+	set_effect_float_by_name(entry, "mesh_text_scroll", text_scroll);
 
 	while (gs_effect_loop(entry->effect, "DrawMesh")) {
 		vjlink_mesh_draw(mesh);
@@ -454,6 +580,14 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 	bind_chain_audio_activation(node->entry);
 
 	bool is_screen_ring = strcmp(node->entry->id, "screen_ring") == 0;
+	struct vjlink_context *ctx = vjlink_get_context();
+	uint64_t now_ns = os_gettime_ns();
+	float halo_time = node->activated_at_ns && now_ns >= node->activated_at_ns
+		? (float)((double)(now_ns - node->activated_at_ns) * 0.000000001)
+		: ctx->elapsed_time;
+	if (strcmp(comp->engine3d->custom_logo_path, ctx->logo_mesh_path) != 0)
+		vjlink_engine3d_load_logo_mesh(comp->engine3d, ctx->logo_mesh_path);
+	bool baked_logo = comp->engine3d->custom_logo.created;
 
 	/* No-black safety: draw the shader's proven fullscreen path first.
 	 * If a GPU/driver rejects the mesh pass, the user still sees a usable
@@ -461,12 +595,19 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 	gs_blend_state_push();
 	gs_enable_blending(false);
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
-	set_effect_float_by_name(node->entry, "true3d_mode", 0.0f);
+	set_effect_float_by_name(node->entry, "true3d_mode",
+	                         is_screen_ring ? 1.0f : 0.0f);
+	set_effect_float_by_name(node->entry, "halo_time", halo_time);
 	set_effect_float_by_name(node->entry, "mesh_scene_mix", is_screen_ring ? 1.0f : 0.0f);
-	draw_fullscreen_effect_draw(node->entry, comp->width, comp->height);
+	set_effect_float_by_name(node->entry, "baked_logo_active", baked_logo ? 1.0f : 0.0f);
+	if (is_screen_ring || !baked_logo)
+		draw_fullscreen_effect_draw(node->entry, comp->width, comp->height);
 	gs_blend_state_pop();
+	/* The fullscreen backdrop can write z even when it only supplies color.
+	 * Start the spatial scene with a fresh depth buffer so its text and logo
+	 * can pass LEQUAL and occlude one another by actual camera distance. */
+	gs_clear(GS_CLEAR_DEPTH, &clear_color, 1.0f, 0);
 
-	struct vjlink_context *ctx = vjlink_get_context();
 	float beat = powf(clampf_local(1.0f - ctx->beat_phase, 0.0f, 1.0f), 3.0f);
 	float hit = fmaxf(fmaxf(ctx->kick_onset, ctx->snare_onset * 0.55f),
 	                  beat * ctx->bands[0]);
@@ -487,28 +628,158 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 
 	struct vjlink_mesh *cube = vjlink_engine3d_get_mesh(comp->engine3d,
 	                                                    VJLINK_MESH_CUBE);
+	struct vjlink_mesh *logo_mesh = baked_logo
+		? &comp->engine3d->custom_logo : cube;
+	float logo_mesh_kind = baked_logo ? 4.0f : 1.0f;
 
 	if (is_screen_ring) {
+		/* Each line of type is attached to a separate dark 3D ring. Draw
+		 * back to front so nearer carrier bands naturally hide farther ones. */
+		struct vjlink_mesh *text_ring = vjlink_engine3d_get_mesh(
+			comp->engine3d, VJLINK_MESH_CYLINDER);
+		int count = (int)clampf_local(
+			node_param_value(node, "screen_count", 3.0f), 1.0f, 5.0f);
+		float orbit = node_param_value(node, "screen_orbit_speed", 1.33f);
+		int audio_band = (int)node_param_value(node, "ring_audio_band", 5.0f);
+		float audio_level = 0.0f;
+		if (audio_band >= 1 && audio_band <= 4)
+			audio_level = ctx->bands[audio_band - 1];
+		else if (audio_band == 5)
+			audio_level = ctx->rms * 2.0f;
+		float audio_response = node_param_value(
+			node, "ring_audio_response", 0.65f);
+		float elapsed = node->halo_ring_last_ns &&
+		                now_ns >= node->halo_ring_last_ns
+			? (float)((double)(now_ns - node->halo_ring_last_ns) *
+			          0.000000001)
+			: 0.0f;
+		node->halo_ring_last_ns = now_ns;
+		node->halo_ring_phase += orbit *
+			(1.0f + audio_response *
+			 clampf_local(audio_level, 0.0f, 1.0f) * 2.0f) *
+			clampf_local(elapsed, 0.0f, 0.10f);
+		if (fabsf(node->halo_ring_phase) > 6.2831853f)
+			node->halo_ring_phase = fmodf(node->halo_ring_phase,
+			                               6.2831853f);
+		float ring_phase = node->halo_ring_phase;
+		float swing = node_param_value(node, "screen_swing", 0.28f);
+		bool random_tilt = node_param_value(node,
+			"ring_tilt_random", 0.0f) > 0.5f;
+		bool beat_jump = node_param_value(node,
+			"ring_tilt_style", 0.0f) > 0.5f;
+		float spread = node_param_value(node, "screen_spacing", 0.34f);
+		float depth_spread = node_param_value(node, "screen_depth", 1.05f);
+		float text_scale = node_param_value(node, "screen_text_scale", 1.0f);
+		float ring_size = node_param_value(node, "screen_gap", 1.18f);
+		float tilt = node_param_value(node, "screen_tilt", 25.0f);
+		float t = halo_time;
+		float exposure = halo_reference_exposure(t);
+		float roll_motion = halo_reference_roll(t) *
+		                    clampf_local(swing / 0.28f, 0.0f, 2.5f);
+		float vertical_control = node_param_value(
+			node, "screen_y_motion", 0.42f);
+		float vertical_sweep =
+			(0.22f * sinf(t * 0.62f) + 0.10f * sinf(t * 1.11f)) *
+			(vertical_control / 0.42f);
+		float group_y = -0.05f + vertical_sweep * 0.48f;
+		float ring_band_height = node_param_value(
+			node, "screen_height", 0.48f);
+		float ring_height = (0.16f + ring_band_height * 0.25f) *
+		                    text_scale;
+		float ring_diameter = 4.35f + ring_size * 0.38f;
+		/* The rings share the logo's center. Each farther ring must have a
+		 * visibly smaller projected radius; depth alone let their carrier
+		 * bands collapse into one dark shape. Pair controls affect both
+		 * depth and radius without shifting any center. */
+		const char *gap_params[] = {
+			"ring_gap_12", "ring_gap_23", "ring_gap_34", "ring_gap_45"};
+		float base_gap = 0.45f + depth_spread * 0.12f + spread * 0.50f;
+		float radius_step = clampf_local(0.92f - spread * 0.24f,
+			0.58f, 0.94f);
+		for (int layer = count - 1; layer >= 0; --layer) {
+			float depth = (float)layer;
+			float centered = depth - (float)(count - 1) * 0.5f;
+			float y = group_y;
+			float distance = 4.90f;
+			float radius_scale = 1.0f;
+			for (int gap = 0; gap < layer; ++gap) {
+				float pair_spacing = clampf_local(node_param_value(
+					node, gap_params[gap], 1.0f), 0.4f, 2.0f);
+				distance += base_gap * pair_spacing;
+				radius_scale *= powf(radius_step, pair_spacing);
+			}
+			float z = -distance;
+			float diameter = ring_diameter * radius_scale;
+			float pitch = 0.19f + ((layer % 2) ? 0.08f : -0.08f) +
+			              sinf(t * (0.51f + depth * 0.08f) +
+			                   depth * 1.7f) * swing * 0.35f;
+			float text_scroll =
+				(ring_phase * (0.80f + depth * 0.13f) +
+				 depth * 1.13f) / 6.2831853f;
+			float roll = (-(tilt - 25.0f) * 0.72f - 5.0f +
+			              roll_motion * (0.62f + depth * 0.17f) +
+			              sinf(t * (0.74f + depth * 0.09f) +
+			                   depth * 2.1f) * swing * 26.0f +
+			              centered * 5.0f) * VJLINK_DEG_TO_RAD;
+			if (random_tilt) {
+				uint32_t step = beat_jump ? ctx->beat_count :
+				                (uint32_t)floorf(t * 0.82f);
+				float blend = beat_jump ? 0.0f :
+				              t * 0.82f - floorf(t * 0.82f);
+				blend = blend * blend * (3.0f - 2.0f * blend);
+				uint32_t seed = (uint32_t)(layer + 1) * 0x9e3779b9U;
+				float target_roll = halo_random_signed(seed ^
+					(step * 0x85ebca6bU));
+				float target_pitch = halo_random_signed(seed ^
+					(step * 0xc2b2ae35U) ^ 0x27d4eb2dU);
+				if (!beat_jump) {
+					target_roll += (halo_random_signed(seed ^
+						((step + 1) * 0x85ebca6bU)) -
+						target_roll) * blend;
+					target_pitch += (halo_random_signed(seed ^
+						((step + 1) * 0xc2b2ae35U) ^
+						0x27d4eb2dU) - target_pitch) * blend;
+				}
+				roll = (-(tilt - 25.0f) * 0.38f - 5.0f +
+				        target_roll * swing * 55.0f) *
+				       VJLINK_DEG_TO_RAD;
+				pitch = target_pitch * swing * 0.72f;
+			}
+			float alpha = exposure * powf(0.89f, depth);
+			draw_mesh_object(node, text_ring, input_tex, prev_tex,
+			                 comp->width, comp->height, has_real_input,
+			                 2.2f, (float)((layer % 4) + 1), alpha,
+			                 text_scroll,
+			                 0.0f, y, z,
+			                 diameter, ring_height, diameter,
+			                 pitch, 0.0f, roll);
+		}
+
 		float logo_size = node_param_value(node, "logo_size", 0.42f);
 		float pulse = node_param_value(node, "beat_pulse", 0.68f);
-		float logo_spin_x = node_param_value(node, "logo_spin_x", 0.08f);
 		float logo_spin_y = node_param_value(node, "logo_spin_y", 0.28f);
-		float logo_spin_z = node_param_value(node, "logo_spin_z", 0.03f);
-
-		draw_mesh_object(node->entry, cube, 1.0f, 0.0f, 1.0f,
-		                 0.0f, 0.0f, 2.45f - bounce * 0.35f,
-		                 logo_size * 2.0f * (1.0f + bounce * 0.18f),
-		                 logo_size * 2.0f * (1.0f + bounce * 0.18f),
-		                 0.18f + bounce * 0.18f,
-		                 (-12.0f + sinf(ctx->elapsed_time * 0.41f) * 5.0f +
-		                  ctx->elapsed_time * logo_spin_x * 60.0f) *
-		                 VJLINK_DEG_TO_RAD,
-		                 (20.0f + sinf(ctx->elapsed_time * 0.6f) * 8.0f +
-		                  ctx->elapsed_time * logo_spin_y * 60.0f) *
-		                 VJLINK_DEG_TO_RAD,
-		                 (sinf(ctx->elapsed_time * 0.17f) * 4.5f +
-		                  ctx->elapsed_time * logo_spin_z * 60.0f) *
-		                 VJLINK_DEG_TO_RAD);
+		float logo_sway_angle = node_param_value(node,
+			"logo_sway_angle", 40.0f);
+		float logo_yaw = sinf(t * (0.75f + fabsf(logo_spin_y) * 2.0f)) *
+		                 logo_sway_angle * VJLINK_DEG_TO_RAD;
+		float logo_alpha = clampf_local(
+			exposure * (0.78f +
+			 node_param_value(node, "logo_audio_brightness", 0.6f) *
+			 (clampf_local(ctx->rms * 2.0f, 0.0f, 1.0f) * 0.48f +
+			  hit * react * pulse * 0.30f)),
+			0.0f, 1.0f);
+		/* A bright placeholder torus was dominating the image as a white
+		 * donut. Only render a center object when an actual baked mesh exists.
+		 * Workshop meshes use Y-up; OBS projects positive Y downward here. */
+		if (baked_logo) draw_mesh_object(node, logo_mesh, input_tex, prev_tex,
+		                 comp->width, comp->height, has_real_input,
+		                 logo_mesh_kind, 0.0f, logo_alpha, 0.0f,
+		                 0.0f, group_y,
+		                 -(2.15f - bounce * 0.28f),
+		                 logo_size * 1.8f * (1.0f + bounce * 0.18f),
+		                 -logo_size * 1.8f * (1.0f + bounce * 0.18f),
+		                 logo_size * 1.8f * (1.0f + bounce * 0.18f),
+		                 0.0f, logo_yaw, 0.0f);
 	} else {
 		float size = node_param_value(node, "size", 0.38f);
 		float depth = node_param_value(node, "depth", 0.62f);
@@ -527,9 +798,11 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 		float s = size * 3.2f * (1.0f + bounce * 0.16f);
 		float d = 0.18f + depth * 0.42f * (1.0f + hit * react * 0.22f);
 
-		draw_mesh_object(node->entry, cube, 1.0f, 0.0f, 1.0f,
-		                 px * 2.0f, py * 1.2f, 2.65f - bounce * 0.3f,
-		                 s, s, d, rx, ry, rz);
+		draw_mesh_object(node, logo_mesh, input_tex, prev_tex,
+		                 comp->width, comp->height, has_real_input,
+		                 logo_mesh_kind, 0.0f, 1.0f, 0.0f,
+		                 px * 2.0f, py * 1.2f, -(2.65f - bounce * 0.3f),
+		                 s, baked_logo ? -s : s, d, rx, ry, rz);
 	}
 
 	gs_enable_depth_test(false);

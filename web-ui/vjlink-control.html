@@ -2629,6 +2629,17 @@
           <button onclick="applyLogoPath(2)" style="background:var(--accent);color:white;border:none;padding:5px 10px;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer">Apply</button>
           <button onclick="clearLogoPath(2)" style="background:var(--surface);color:var(--red);border:1px solid var(--red);padding:5px 8px;border-radius:6px;font-size:11px;cursor:pointer" title="Clear logo 3">X</button>
         </div>
+		<div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px">
+		  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+		    <span style="font-size:12px;color:var(--text)">3D Logo</span>
+		    <button onclick="window.open('logo-workshop.html','vjlink-logo-workshop')" style="background:var(--surface);color:var(--cyan);border:1px solid var(--cyan);padding:5px 10px;border-radius:5px;font-size:11px;cursor:pointer">Werkstatt öffnen</button>
+		  </div>
+		  <div style="display:flex;gap:6px">
+		    <input type="text" id="logoMeshPathInput" placeholder="Vollständiger Pfad zur .vjmesh-Datei" style="flex:1;min-width:0;background:var(--bg);border:1px solid var(--border);color:var(--text);padding:5px 8px;border-radius:6px;font-size:12px" onkeydown="if(event.key==='Enter')applyLogoMeshPath()">
+		    <button onclick="applyLogoMeshPath()" style="background:var(--accent);color:white;border:none;padding:5px 10px;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer">Apply</button>
+		  </div>
+		  <div id="logoMeshStatus" style="font-size:10px;color:var(--text-dim);margin-top:5px" role="status">Wird im Screen Ring und Logo Extrude 3D verwendet.</div>
+		</div>
       </div>
     </div>
 
@@ -3616,6 +3627,10 @@ function applyCanonicalStateToUI(data) {
       }
       persistLogoPaths();
     }
+	if (typeof state.logo_mesh_path === 'string') {
+	  const meshInput = document.getElementById('logoMeshPathInput');
+	  if (meshInput) meshInput.value = state.logo_mesh_path;
+	}
 
     if (typeof state.transparent_bg === 'boolean') {
       const el = document.getElementById('toggleTransparentBg');
@@ -3933,11 +3948,13 @@ function toggleConnection() {
 
 let connectTimeout = null;
 
-function connect() {
+function connect(isReconnect = false) {
   const url = document.getElementById('wsUrl').value;
   const btn = document.getElementById('connectBtn');
-  userDisconnectRequested = false;
-  reconnectAttempts = 0;
+  if (!isReconnect) {
+    userDisconnectRequested = false;
+    reconnectAttempts = 0;
+  }
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   btn.textContent = 'Connecting...';
   btn.disabled = true;
@@ -3991,17 +4008,20 @@ function connect() {
     if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
 
     // Auto-reconnect with capped exponential backoff (unless user disconnected)
-    if (!userDisconnectRequested) {
-      reconnectAttempts = Math.min(reconnectAttempts + 1, 6);
+    if (!userDisconnectRequested && reconnectAttempts < 6) {
+      reconnectAttempts += 1;
       const delay = Math.min(1000 * Math.pow(2, reconnectAttempts - 1), 30000);
       updateConnStatus('connecting', 'Reconnect in ' + Math.round(delay / 1000) + 's');
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = setTimeout(() => {
         if (!connected && !userDisconnectRequested) {
           console.log('[VJLink] Auto-reconnect attempt', reconnectAttempts);
-          connect();
+          connect(true);
         }
       }, delay);
+    } else if (!userDisconnectRequested) {
+      updateConnStatus('error', 'Reconnect failed');
+      btn.textContent = 'Connect';
     }
   };
 }
@@ -4096,6 +4116,8 @@ async function handleMessage(msg) {
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     setConnected(true);
     await bootstrapCanonicalState();
+	const savedMeshPath = document.getElementById('logoMeshPathInput')?.value || '';
+	if (savedMeshPath) await sendRequest('SetLogoMesh', { path: savedMeshPath });
     startPolling();
     fetchSceneSources();
     syncSensitivityFromServer();
@@ -4728,6 +4750,7 @@ function captureCurrentSettings() {
     logo_path: document.getElementById('logoPathInput')?.value || '',
     logo_path2: document.getElementById('logoPathInput2')?.value || '',
     logo_path3: document.getElementById('logoPathInput3')?.value || '',
+	logo_mesh_path: document.getElementById('logoMeshPathInput')?.value || '',
     transparent_bg: document.getElementById('toggleTransparentBg')?.checked || false,
     debug_overlay: document.getElementById('toggleDebugOverlay')?.checked || false,
     audio_response_profile: activeAudioResponsePreset,
@@ -4811,6 +4834,12 @@ async function applyProfile(settings) {
   }
   persistLogoPaths();
 
+  if (settings.logo_mesh_path !== undefined) {
+    const meshInput = document.getElementById('logoMeshPathInput');
+    if (meshInput) meshInput.value = String(settings.logo_mesh_path || '');
+    await applyLogoMeshPath();
+  }
+
   if (typeof settings.audio_master_gain === 'number' ||
       typeof settings.audio_fall_rate === 'number') {
     const gain = (typeof settings.audio_master_gain === 'number') ? settings.audio_master_gain : 1.0;
@@ -4857,7 +4886,7 @@ async function applyProfile(settings) {
         const pdef = params.find(p => p.name === pname);
         valEl.textContent = formatParamValue(pdef, pval);
       }
-      await sendRequest('SetParam', { param: pname, value: pval });
+      await sendRequest('SetParam', { param: pname, value: pval, chain_index: 0 });
     }
   }
 
@@ -5011,6 +5040,7 @@ async function importLegacyLocalProfiles() {
 setTimeout(() => {
   refreshProfileList();
   restoreLogoPaths();
+	restoreLogoMeshPath();
 }, 500);
 
 async function openOBSProperties() {
@@ -5091,7 +5121,11 @@ async function setParam(name, value) {
     if (el) { el.style.color = 'var(--red)'; setTimeout(() => { el.style.color = ''; }, 300); }
     return;
   }
-  const resp = await sendRequest('SetParam', { param: name, value: numeric });
+  const resp = await sendRequest('SetParam', {
+    param: name,
+    value: numeric,
+    chain_index: getActiveChainBackendIndex(),
+  });
   /* Flash green on success */
   const el = document.getElementById('paramVal_' + name);
   if (el) {
@@ -5190,7 +5224,11 @@ function updateBandModulatedParams(state) {
     const range = mapping.max - mapping.min;
     const modulated = mapping.baseValue + bandVal * range * mapping.amount;
     const clamped = Math.max(mapping.min, Math.min(mapping.max, modulated));
-    sendRequest('SetParam', { param: paramName, value: clamped });
+    sendRequest('SetParam', {
+      param: paramName,
+      value: clamped,
+      chain_index: getActiveChainBackendIndex(),
+    });
   }
 
   /* Band effect param modulation */
@@ -5532,11 +5570,12 @@ function sanitizeWord(w) {
 async function pushCustomWordToShader(word) {
   if (!connected) return;
   const w = sanitizeWord(word);
-  sendRequest('SetParam', { param: 'text_choice', value: 6 });
+  const chainIndex = getActiveChainBackendIndex();
+  sendRequest('SetParam', { param: 'text_choice', value: 6, chain_index: chainIndex });
   for (let i = 0; i < 12; i++) {
     const ch = i < w.length ? w[i] : '';
     const idx = ch ? charToIndex(ch) : 0;
-    sendRequest('SetParam', { param: 'text_char_' + i, value: idx });
+    sendRequest('SetParam', { param: 'text_char_' + i, value: idx, chain_index: chainIndex });
   }
 }
 
@@ -5679,12 +5718,6 @@ function loadHaloRingTextState() {
     const raw = localStorage.getItem(HALO_RING_TEXT_KEY);
     if (!raw) return;
     const data = JSON.parse(raw);
-    if (Array.isArray(data.rings) &&
-        data.rings.join('|').replace(/\s/g, '').toUpperCase().includes('HALOWHO?')) {
-      data.enabled = true;
-      data.mode = 1;
-      data.rings = ['BOSO', 'BOSO', 'BOSO', 'BOSO'];
-    }
     applyHaloRingTextState(data, false);
   } catch (e) {}
 }
@@ -5697,6 +5730,7 @@ function saveHaloRingTextState() {
 
 function sanitizeHaloText(w) {
   return (w || '').toUpperCase()
+    .replace(/Ä/g, 'AE').replace(/Ö/g, 'OE').replace(/Ü/g, 'UE')
     .replace(/[^A-Z0-9 ?]/g, '')
     .slice(0, 12);
 }
@@ -5710,9 +5744,9 @@ function normalizeHaloRingTextState(data) {
   const src = data || {};
   const rings = Array.isArray(src.rings) ? src.rings : haloRingTextState.rings;
   return {
-    enabled: !!src.enabled,
+    enabled: src.enabled === undefined ? true : !!src.enabled,
     mode: Number.isFinite(Number(src.mode)) ? Math.max(0, Math.min(2, Number(src.mode))) : 1,
-    rings: [0, 1, 2, 3].map(i => sanitizeHaloText(rings[i] || haloRingTextState.rings[i] || ''))
+    rings: [0, 1, 2, 3].map(i => sanitizeHaloText(rings[i] || '') || 'BOSO')
   };
 }
 
@@ -5721,26 +5755,35 @@ function applyHaloRingTextState(data, persist = true) {
   if (persist) saveHaloRingTextState();
   const enabledEl = document.getElementById('haloRingEnabled');
   const modeEl = document.getElementById('haloRingMode');
+  const nameEl = document.getElementById('haloNameText');
   if (enabledEl) enabledEl.checked = haloRingTextState.enabled;
   if (modeEl) modeEl.value = String(haloRingTextState.mode);
+  if (nameEl) nameEl.value = haloRingTextState.rings[0] || 'BOSO';
   for (let i = 0; i < 4; i++) {
     const input = document.getElementById('haloRingText' + (i + 1));
     if (input) input.value = haloRingTextState.rings[i] || '';
   }
 }
 
+function applyHaloNameToAllRings(name) {
+  const chosen = sanitizeHaloText(name) || 'BOSO';
+  applyHaloRingTextState({ enabled: true, mode: 1, rings: [chosen, chosen, chosen, chosen] });
+  return chosen;
+}
+
 loadHaloRingTextState();
 
 async function pushHaloRingTextToShader() {
   if (!connected || activeEffect !== 'screen_ring') return;
-  await sendRequest('SetParam', { param: 'ring_text_active', value: haloRingTextState.enabled ? 1 : 0 });
-  await sendRequest('SetParam', { param: 'ring_text_mode', value: haloRingTextState.mode });
+  const chainIndex = getActiveChainBackendIndex();
+  await sendRequest('SetParam', { param: 'ring_text_active', value: haloRingTextState.enabled ? 1 : 0, chain_index: chainIndex });
+  await sendRequest('SetParam', { param: 'ring_text_mode', value: haloRingTextState.mode, chain_index: chainIndex });
   for (let ring = 1; ring <= 4; ring++) {
     const w = sanitizeHaloText(haloRingTextState.rings[ring - 1] || '');
     for (let i = 0; i < 12; i++) {
       const ch = i < w.length ? w[i] : '';
       const idx = ch ? haloCharToIndex(ch) : 0;
-      await sendRequest('SetParam', { param: 'ring' + ring + '_char_' + i, value: idx });
+      await sendRequest('SetParam', { param: 'ring' + ring + '_char_' + i, value: idx, chain_index: chainIndex });
     }
   }
 }
@@ -5767,13 +5810,23 @@ function renderHaloRingTextPanel() {
         <span>Use Custom</span>
       </label>
     </div>
+    <div style="display:flex;gap:8px;align-items:end;margin-bottom:8px">
+      <label style="display:grid;gap:4px;flex:1;font-size:10px;color:var(--text-dim);font-weight:700;text-transform:uppercase">
+        Name im Effekt
+        <input type="text" id="haloNameText" value="${haloRingTextState.rings[0] || 'BOSO'}"
+          maxlength="12" placeholder="BOSO"
+          style="background:var(--surface2);border:1px solid var(--border);color:var(--text);padding:6px 8px;border-radius:5px;font-size:12px;font-family:monospace">
+      </label>
+      <button id="haloApplyNameBtn" style="padding:6px 10px;background:var(--surface2);border:1px solid var(--accent);color:var(--accent);border-radius:5px;font-size:11px;cursor:pointer">Auf alle Ringe</button>
+    </div>
     <select id="haloRingMode" style="width:100%;padding:5px 8px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px">
       ${modeOptions.map(([val, label]) => `<option value="${val}" ${Number(val) === haloRingTextState.mode ? 'selected' : ''}>${label}</option>`).join('')}
     </select>
     ${rows}
     <div style="display:flex;gap:8px;margin-top:8px">
       <button id="haloApplyTextBtn" style="flex:1;padding:6px 10px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:5px;font-size:11px;cursor:pointer">Apply Text</button>
-      <button id="haloPresetTextBtn" style="padding:6px 10px;background:var(--surface2);border:1px solid var(--border);color:var(--text-dim);border-radius:5px;font-size:11px;cursor:pointer">Preset</button>
+      <button id="haloPresetTextBtn" style="padding:6px 10px;background:var(--surface2);border:1px solid var(--border);color:var(--text-dim);border-radius:5px;font-size:11px;cursor:pointer">BOSO zurücksetzen</button>
+	  <button id="haloGifLookBtn" style="padding:6px 10px;background:var(--surface2);border:1px solid var(--accent);color:var(--accent);border-radius:5px;font-size:11px;cursor:pointer">GIF Look</button>
     </div>
   </div>`;
 }
@@ -5781,8 +5834,11 @@ function renderHaloRingTextPanel() {
 function initHaloRingTextPanel() {
   const enabledEl = document.getElementById('haloRingEnabled');
   const modeEl = document.getElementById('haloRingMode');
+  const nameEl = document.getElementById('haloNameText');
+  const nameBtn = document.getElementById('haloApplyNameBtn');
   const applyBtn = document.getElementById('haloApplyTextBtn');
   const presetBtn = document.getElementById('haloPresetTextBtn');
+	const gifLookBtn = document.getElementById('haloGifLookBtn');
 
   const readPanel = () => {
     haloRingTextState.enabled = !!enabledEl?.checked;
@@ -5809,11 +5865,20 @@ function initHaloRingTextPanel() {
     if (input) input.onkeydown = (ev) => { if (ev.key === 'Enter') applyNow(); };
   }
   if (applyBtn) applyBtn.onclick = applyNow;
-  if (presetBtn) presetBtn.onclick = async () => {
-    applyHaloRingTextState({ enabled: true, mode: 1, rings: ['BOSO', 'BOSO', 'BOSO', 'BOSO'] });
+  const applyName = async () => {
+    const chosen = applyHaloNameToAllRings(nameEl?.value || '');
+    if (nameEl) nameEl.value = chosen;
     await pushHaloRingTextToShader();
     scheduleAutosave();
   };
+  if (nameBtn) nameBtn.onclick = applyName;
+  if (nameEl) nameEl.onkeydown = (ev) => { if (ev.key === 'Enter') applyName(); };
+  if (presetBtn) presetBtn.onclick = async () => {
+    applyHaloNameToAllRings('BOSO');
+    await pushHaloRingTextToShader();
+    scheduleAutosave();
+  };
+	if (gifLookBtn) gifLookBtn.onclick = applyHaloGifLook;
 
   if (haloRingTextState.enabled) pushHaloRingTextToShader();
 }
@@ -7479,6 +7544,7 @@ async function triggerPad(idx) {
   if (typeof effectChain !== 'undefined' && Array.isArray(pad.chain) && pad.chain.length > 0) {
     effectChain = pad.chain.map(s => ({ effect: s.effect, blend: s.blend, alpha: s.alpha }));
     while (effectChain.length < 1) effectChain.push({ effect: '', blend: 0, alpha: 1.0 });
+    activeChainIndex = 0;
     if (typeof renderEffectChain === 'function') renderEffectChain();
     if (typeof chainSync === 'function') await chainSync();
     activeEffect = pad.chain[0].effect;
@@ -7500,7 +7566,7 @@ async function triggerPad(idx) {
   if (pad.params) {
     for (const [pname, pval] of Object.entries(pad.params)) {
       setMainParamValue(pname, pval, pad.effect);
-      await sendRequest('SetParam', { param: pname, value: pval });
+      await sendRequest('SetParam', { param: pname, value: pval, chain_index: 0 });
     }
   }
   renderEffects();
@@ -8411,6 +8477,70 @@ loadEffectMetadataParams();
 /* ===== Effect Chain ===== */
 const BLEND_MODES = ['Normal', 'Add', 'Multiply', 'Screen'];
 let effectChain = [{ effect: '', blend: 0, alpha: 1.0 }]; /* [{ effect, blend, alpha }] */
+let activeChainIndex = 0;
+
+function getActiveChainBackendIndex() {
+  let backendIndex = 0;
+  for (let i = 0; i < activeChainIndex; i++) {
+    if (effectChain[i] && effectChain[i].effect) backendIndex++;
+  }
+  return backendIndex;
+}
+
+async function applyHaloGifLook() {
+  if (activeEffect !== 'screen_ring') return;
+  const settings = {
+    screen_height: 0.48, mono_contrast: 1.35, scanlines: 0.24,
+    barcode_columns: 0.12, glitch_amount: 0.2,
+    volumetric_text: 0.3, slit_scan: 0.18, bloom_amount: 0.22,
+    text_thickness: 0.055
+  };
+  for (const [name, value] of Object.entries(settings))
+    await setParam(name, value);
+  renderParams();
+  await pushHaloRingTextToShader();
+  scheduleAutosave();
+}
+
+const LOGO_MESH_CACHE_KEY = 'vjlink_logo_mesh_path_v1';
+function restoreLogoMeshPath() {
+  const input = document.getElementById('logoMeshPathInput');
+  if (!input) return;
+  try { input.value = localStorage.getItem(LOGO_MESH_CACHE_KEY) || ''; }
+  catch (e) {}
+}
+
+async function applyLogoMeshPath() {
+  const input = document.getElementById('logoMeshPathInput');
+  const status = document.getElementById('logoMeshStatus');
+  if (!input) return;
+  const path = stripQuotes(input.value);
+  input.value = path;
+  if (path && !/\.vjmesh$/i.test(path)) {
+    if (status) status.textContent = 'Bitte eine .vjmesh-Datei aus der Werkstatt wählen.';
+    return;
+  }
+  const response = await sendRequest('SetLogoMesh', { path });
+  const ok = !!(response && response.requestStatus?.result &&
+    (response.responseData?.responseData?.success || response.responseData?.success));
+  if (status) status.textContent = ok
+    ? (path ? '3D Logo übernommen.' : '3D Logo entfernt.')
+    : '3D Logo konnte nicht geladen werden. Dateipfad prüfen.';
+  if (ok) {
+    try { localStorage.setItem(LOGO_MESH_CACHE_KEY, path); } catch (e) {}
+    scheduleAutosave();
+  }
+}
+
+function chainSelect(idx) {
+  if (idx < 0 || idx >= effectChain.length) return;
+  activeChainIndex = idx;
+  activeBandIndex = -1;
+  activeEffect = effectChain[idx].effect || '';
+  renderEffectChain();
+  renderEffects();
+  renderParams();
+}
 
 function renderEffectChain() {
   const list = document.getElementById('effectChainList');
@@ -8429,7 +8559,8 @@ function renderEffectChain() {
 
   effectChain.forEach((slot, idx) => {
     const div = document.createElement('div');
-    div.style.cssText = 'display:grid;grid-template-columns:auto 1fr auto auto auto auto auto;gap:4px;align-items:center;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:5px 6px';
+    div.style.cssText = `display:grid;grid-template-columns:auto 1fr auto auto auto auto auto;gap:4px;align-items:center;background:var(--surface2);border:1px solid ${idx === activeChainIndex ? 'var(--accent)' : 'var(--border)'};border-radius:6px;padding:5px 6px`;
+    div.onclick = () => chainSelect(idx);
     div.innerHTML = `
       <span style="font-size:10px;font-weight:700;color:var(--text-dim);width:18px;text-align:center">${idx + 1}</span>
       <select onchange="chainSetEffect(${idx}, this.value)" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:4px;font-size:11px;min-width:0">
@@ -8455,6 +8586,11 @@ function renderEffectChain() {
 
 function chainSetEffect(idx, eid) {
   effectChain[idx].effect = eid;
+  activeChainIndex = idx;
+  activeBandIndex = -1;
+  activeEffect = eid;
+  renderEffects();
+  renderParams();
   chainSync();
 }
 function chainSetBlend(idx, mode) {
@@ -8468,13 +8604,19 @@ function chainSetAlpha(idx, a) {
 function chainAddSlot() {
   if (effectChain.length >= 4) return;
   effectChain.push({ effect: '', blend: 1, alpha: 1.0 }); /* Add mode for stacked layer */
+  activeChainIndex = effectChain.length - 1;
   renderEffectChain();
   chainSync();
 }
 function chainRemove(idx) {
   effectChain.splice(idx, 1);
   if (effectChain.length === 0) effectChain.push({ effect: '', blend: 0, alpha: 1.0 });
+  if (activeChainIndex > idx) activeChainIndex--;
+  if (activeChainIndex >= effectChain.length) activeChainIndex = effectChain.length - 1;
+  activeEffect = effectChain[activeChainIndex].effect || '';
   renderEffectChain();
+  renderEffects();
+  renderParams();
   chainSync();
 }
 function chainMove(idx, dir) {
@@ -8483,11 +8625,15 @@ function chainMove(idx, dir) {
   const tmp = effectChain[idx];
   effectChain[idx] = effectChain[n];
   effectChain[n] = tmp;
+  if (activeChainIndex === idx) activeChainIndex = n;
+  else if (activeChainIndex === n) activeChainIndex = idx;
   renderEffectChain();
   chainSync();
 }
 function chainClear() {
   effectChain = [{ effect: '', blend: 0, alpha: 1.0 }];
+  activeChainIndex = 0;
+  activeEffect = '';
   renderEffectChain();
   chainSync();
 }
@@ -8527,8 +8673,8 @@ if (_origSelectEffect_v120) {
   selectEffect = async function(eid) {
     activeBandIndex = -1;
     /* When chain is active (more than just slot 0), don't override via SetEffect */
-    if (effectChain.filter(s => s.effect).length > 1) {
-      effectChain[0].effect = eid;
+    if (effectChain.length > 1) {
+      effectChain[activeChainIndex].effect = eid;
       renderEffectChain();
       chainSync();
       activeEffect = eid;

@@ -11,7 +11,7 @@ uniform float     time;
 uniform float4    bands;
 uniform float4    bands_raw;
 uniform float     beat_phase;
-uniform float     chronotensity;
+uniform float4    chronotensity;
 uniform float     onset_strength;
 uniform float     rms;
 uniform float     band_activation;
@@ -111,7 +111,7 @@ float4 PSMatrixRain(VertInOut vert_in) : TARGET
     float col_offset = col_hash * 50.0;
 
     /* Falling head position */
-    float head_row = fmod(time * col_speed * 10.0 + col_offset + chronotensity * 4.0, 100.0);
+    float head_row = fmod(time * col_speed * 10.0 + col_offset + chronotensity.x * 4.0, 100.0);
 
     /* Current row's distance from head */
     float row_count = 1.0 / char_height;

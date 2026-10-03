@@ -104,6 +104,9 @@ void vjlink_compositor_set_chain_param(struct vjlink_compositor *comp,
                                        const char *param_name,
                                        float value);
 
+/* Clamp flash/strobe rates already stored in every active chain node. */
+void vjlink_compositor_apply_strobe_rate_limit(struct vjlink_compositor *comp);
+
 /*
  * Render one frame of the compositor.
  * Must be called from the OBS graphics thread (inside video_render).

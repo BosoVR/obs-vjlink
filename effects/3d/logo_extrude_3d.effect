@@ -165,7 +165,8 @@ float4 PSLogoExtrude3DMesh(VertMeshOut vert_in) : TARGET
     float4 logo_sample = sampleLogoSlot(logo_slot, uv);
     float lum = dot(logo_sample.rgb, float3(0.299, 0.587, 0.114));
     float threshold = clamp(alpha_threshold, 0.0, 0.9);
-    float coverage = isFallback(logo_sample) ? 0.0 : smoothstep(threshold, threshold + 0.08, max(logo_sample.a, lum));
+    float coverage = mesh_kind > 3.5 ? 1.0 :
+        (isFallback(logo_sample) ? 0.0 : smoothstep(threshold, threshold + 0.08, max(logo_sample.a, lum)));
 
     clip(coverage - 0.015);
 

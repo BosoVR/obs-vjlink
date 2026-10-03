@@ -396,6 +396,16 @@ void vjlink_audio_engine_process(struct vjlink_audio_engine *engine,
 	if (!engine || !data || frames == 0)
 		return;
 
+	struct vjlink_context *ctx = vjlink_get_context();
+	float manual_bpm = 0.0f;
+	if (engine->bpm &&
+	    vjlink_manual_bpm_consume(&ctx->manual_bpm_mailbox, &manual_bpm)) {
+		vjlink_bpm_detector_manual_tap(engine->bpm, manual_bpm);
+		ctx->bpm = manual_bpm;
+		ctx->beat_confidence = 1.0f;
+		ctx->beat_phase = 0.0f;
+	}
+
 	/* Mix down to mono and write to ring buffer */
 	for (uint32_t f = 0; f < frames; f++) {
 		float sample = 0.0f;
@@ -432,7 +442,6 @@ void vjlink_audio_engine_process(struct vjlink_audio_engine *engine,
 		extract_bands(engine);
 
 		/* Feed spectral flux to BPM detector */
-		struct vjlink_context *ctx = vjlink_get_context();
 		if (engine->bpm && engine->bpm_enabled) {
 			vjlink_bpm_detector_process(engine->bpm,
 				engine->fft_magnitudes,

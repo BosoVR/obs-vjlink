@@ -200,6 +200,12 @@ static void handle_set_param(obs_data_t *request_data,
 
 	const char *param = obs_data_get_string(request_data, "param");
 	double value = obs_data_get_double(request_data, "value");
+	int chain_index = obs_data_has_user_value(request_data, "chain_index")
+		? (int)obs_data_get_int(request_data, "chain_index") : 0;
+	if (chain_index < 0)
+		chain_index = 0;
+	if (chain_index >= VJLINK_MAX_CHAIN)
+		chain_index = VJLINK_MAX_CHAIN - 1;
 
 	if (param && *param) {
 		/*
@@ -207,16 +213,15 @@ static void handle_set_param(obs_data_t *request_data,
 		 * Can't call gs_effect_set_* from the websocket thread.
 		 */
 		struct vjlink_context *ctx = vjlink_get_context();
-		int idx = ctx->pending_param_count;
-		if (idx < VJLINK_MAX_PENDING_PARAMS) {
-			strncpy(ctx->pending_params[idx].name, param,
-			        sizeof(ctx->pending_params[idx].name) - 1);
-			ctx->pending_params[idx].name[
-				sizeof(ctx->pending_params[idx].name) - 1] = '\0';
-			ctx->pending_params[idx].value = (float)value;
-			ctx->pending_param_count = idx + 1;
-		}
-		obs_data_set_bool(response_data, "success", true);
+		pthread_mutex_lock(&ctx->mutex);
+		bool queued = vjlink_pending_param_push(
+			ctx->pending_params, &ctx->pending_param_count,
+			VJLINK_MAX_PENDING_PARAMS, chain_index, param, (float)value);
+		pthread_mutex_unlock(&ctx->mutex);
+		obs_data_set_bool(response_data, "success", queued);
+		obs_data_set_int(response_data, "chain_index", chain_index);
+		if (!queued)
+			obs_data_set_string(response_data, "error", "Parameter queue full");
 	} else {
 		obs_data_set_bool(response_data, "success", false);
 		obs_data_set_string(response_data, "error",
@@ -1344,6 +1349,7 @@ static void handle_set_macros(obs_data_t *request_data,
 		/* Hz cap for flash_rate/strobe_rate params. 0 = limiter OFF */
 		double v = obs_data_get_double(request_data, "strobe_rate_limit");
 		ctx->strobe_rate_limit_hz = (float)(v < 0 ? 0 : (v > 40 ? 40 : v));
+		ctx->strobe_rate_limit_pending = true;
 	}
 
 	obs_data_set_bool(response_data, "success", true);
@@ -1406,6 +1412,7 @@ static void handle_set_band_param(obs_data_t *request_data,
 
 	for (uint32_t i = 0; i < slot->entry->param_count; i++) {
 		if (strcmp(slot->entry->params[i].name, param) == 0) {
+			slot->requested_param_values[i][0] = (float)value;
 			slot->param_values[i][0] =
 				vjlink_strobe_limit_rate(param, (float)value);
 			obs_data_set_bool(response_data, "success", true);
@@ -1457,6 +1464,34 @@ static void handle_set_logo(obs_data_t *request_data,
 	}
 }
 
+static void handle_set_logo_mesh(obs_data_t *request_data,
+                                 obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	const char *path = obs_data_get_string(request_data, "path");
+	if (!path || strlen(path) >= 512) {
+		obs_data_set_bool(response_data, "success", false);
+		return;
+	}
+	/* Accept only the workshop's bounded binary format. The full mesh is
+	 * validated before replacing the graphics resource on the render thread. */
+	if (path[0]) {
+		FILE *file = fopen(path, "rb");
+		char magic[8] = {0};
+		bool valid = file && fread(magic, 1, 8, file) == 8 &&
+		             memcmp(magic, "VJMESH1\0", 8) == 0;
+		if (file) fclose(file);
+		if (!valid) {
+			obs_data_set_bool(response_data, "success", false);
+			return;
+		}
+	}
+	struct vjlink_context *ctx = vjlink_get_context();
+	memcpy(ctx->pending_logo_mesh_path, path, strlen(path) + 1);
+	ctx->logo_mesh_pending = true;
+	obs_data_set_bool(response_data, "success", true);
+}
+
 static void handle_set_transparent_bg(obs_data_t *request_data,
                                        obs_data_t *response_data, void *priv)
 {
@@ -1478,6 +1513,8 @@ static void register_all_requests(void)
 	                        handle_set_preset, NULL);
 	vendor_request_register(g_vendor, "SetParam",
 	                        handle_set_param, NULL);
+	vendor_request_register(g_vendor, "SetLogoMesh",
+	                        handle_set_logo_mesh, NULL);
 	vendor_request_register(g_vendor, "NextPreset",
 	                        handle_next_preset, NULL);
 	vendor_request_register(g_vendor, "PrevPreset",

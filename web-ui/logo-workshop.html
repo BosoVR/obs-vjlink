@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VJLink 3D Logo Werkstatt</title>
+<style>
+:root{color-scheme:dark;font:14px system-ui;background:#08090d;color:#eee}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;grid-template-columns:minmax(280px,360px) 1fr}aside{padding:24px;background:#13151c;border-right:1px solid #383c49}h1{font-size:22px;margin:0 0 8px}p{color:#aeb4c4;line-height:1.5}label{display:block;margin:19px 0 6px;font-weight:650}input,select,button{font:inherit}input[type=file],select{width:100%;padding:10px;border:1px solid #424756;background:#20242e;color:#fff;border-radius:8px}input[type=range]{width:100%;accent-color:#b77aff}button{border:0;border-radius:8px;background:#9257e8;color:#fff;padding:11px 16px;font-weight:700;cursor:pointer;margin-top:16px;width:100%}button:disabled{opacity:.5;cursor:default}#drop{padding:24px;border:2px dashed #596073;border-radius:10px;text-align:center}#drop.over{border-color:#b77aff;background:#261b35}main{display:grid;place-items:center;padding:20px}canvas{width:min(100%,800px);height:min(75vh,600px);background:#050506;border:1px solid #252835;border-radius:12px}small{display:block;color:#9aa3b4;margin-top:10px;line-height:1.45}#status{min-height:2em;color:#bda1f3;overflow-wrap:anywhere}@media(max-width:700px){body{display:block}main{height:50vh}canvas{height:100%}}
+</style>
+</head><body><aside>
+<h1>3D Logo Werkstatt</h1>
+<p>Ein Bild hineinziehen, Tiefe wählen, 3D-Datei speichern. Das Mesh wird einmal erzeugt und kann in „Logo Extrude 3D“ oder „Screen Ring“ verwendet werden.</p>
+<div id="drop">PNG, JPG oder WebP hier ablegen</div>
+<label for="file">Oder Bild auswählen</label><input id="file" type="file" accept="image/png,image/jpeg,image/webp">
+<label for="mask">Freistellung</label><select id="mask"><option value="auto">Automatisch</option><option value="alpha">Transparenz</option><option value="dark">Dunkles Logo auf hellem Grund</option><option value="light">Helles Logo auf dunklem Grund</option></select>
+<label for="threshold">Schwelle: <output id="thresholdValue">45%</output></label><input id="threshold" type="range" min="5" max="95" value="45">
+<label for="depth">Tiefe: <output id="depthValue">30%</output></label><input id="depth" type="range" min="5" max="100" value="30">
+<button id="apply" disabled>In OBS übernehmen</button>
+<button id="export" disabled>3D-Datei speichern</button>
+<div id="status" role="status"></div>
+<small>„In OBS übernehmen“ speichert das .vjmesh lokal, trägt es automatisch in die aktive VJLink-Compositor-Quelle ein und lädt es beim nächsten OBS-Start wieder. „3D-Datei speichern“ lädt zusätzlich eine Kopie herunter.</small>
+</aside><main><canvas id="preview" width="800" height="600" aria-label="3D Logo Vorschau"></canvas></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let source=null, filename='logo', mesh=null, gl=null, program=null, buffers=null, angle=0;
+const canvas=$('preview');
+function status(message){$('status').textContent=message;}
+function fail(message){status(message);$('export').disabled=true;$('apply').disabled=true;mesh=null;}
+function load(file){
+  if(!file||!/^image\/(png|jpeg|webp)$/.test(file.type)){fail('Bitte PNG, JPG oder WebP wählen.');return;}
+  if(file.size>12*1024*1024){fail('Bild ist größer als 12 MB.');return;}
+  const url=URL.createObjectURL(file), img=new Image();
+  img.onload=()=>{URL.revokeObjectURL(url);source=img;filename=file.name.replace(/\.[^.]+$/,'').replace(/[^\w-]+/g,'-').slice(0,60)||'logo';rebuild();};
+  img.onerror=()=>{URL.revokeObjectURL(url);fail('Bild konnte nicht gelesen werden.');};
+  img.src=url;
+}
+function addQuad(verts,indices,a,b,c,d,n,uv){
+  const start=verts.length/8;
+  for(const [p,t] of [[a,uv[0]],[b,uv[1]],[c,uv[2]],[d,uv[3]]])
+    verts.push(p[0],p[1],p[2],n[0],n[1],n[2],t[0],t[1]);
+  indices.push(start,start+1,start+2,start,start+2,start+3);
+}
+function makeMesh(img,size=128){
+  const temp=document.createElement('canvas');temp.width=temp.height=size;
+  const ctx=temp.getContext('2d',{willReadFrequently:true});
+  const scale=Math.min(size/img.width,size/img.height),w=img.width*scale,h=img.height*scale;
+  ctx.clearRect(0,0,size,size);ctx.drawImage(img,(size-w)/2,(size-h)/2,w,h);
+  const data=ctx.getImageData(0,0,size,size).data;
+  const left=Math.floor((size-w)/2),right=Math.ceil((size+w)/2),top=Math.floor((size-h)/2),bottom=Math.ceil((size+h)/2);
+  let transparent=false,borderLum=0,borderCount=0;
+  const borderSum=[0,0,0],borderSquare=[0,0,0];
+  for(let y=top;y<bottom;y++)for(let x=left;x<right;x++){
+    const k=(y*size+x)*4;
+    // Ignore antialiased pixels where an opaque image meets letterboxing.
+    if(x>left+1&&x<right-2&&y>top+1&&y<bottom-2&&data[k+3]<245)transparent=true;
+    if((x===left||x===right-1||y===top||y===bottom-1)&&data[k+3]>=245){
+      borderLum+=(data[k]*.2126+data[k+1]*.7152+data[k+2]*.0722)/255;
+      for(let channel=0;channel<3;channel++){
+        const value=data[k+channel]/255;
+        borderSum[channel]+=value;borderSquare[channel]+=value*value;
+      }
+      borderCount++;
+    }
+  }
+  const background=borderSum.map(sum=>sum/Math.max(borderCount,1));
+  const borderVariance=borderSquare.reduce((sum,square,channel)=>sum+square/Math.max(borderCount,1)-background[channel]**2,0)/3;
+  const mode=$('mask').value==='auto'?(transparent?'alpha':borderCount&&borderVariance<.012?'background':borderLum/Math.max(borderCount,1)<.5?'light':'dark'):$('mask').value;
+  const threshold=Number($('threshold').value)/100;
+  const solid=new Uint8Array(size*size);
+  for(let i=0;i<solid.length;i++){
+    const k=i*4,alpha=data[k+3]/255,lum=(data[k]*.2126+data[k+1]*.7152+data[k+2]*.0722)/255;
+    const colorDistance=Math.max(...background.map((value,channel)=>Math.abs(data[k+channel]/255-value)));
+    solid[i]=mode==='alpha'?alpha>threshold:mode==='background'?colorDistance>threshold:mode==='dark'?lum<1-threshold:lum>threshold;
+    if(alpha<.02)solid[i]=0;
+  }
+  const verts=[],indices=[],depth=Number($('depth').value)/100*.52,z=depth/2;
+  const isSolid=(x,y)=>x>=0&&x<size&&y>=0&&y<size&&solid[y*size+x];
+  // Merge each filled horizontal span into one front and one back quad.
+  // This keeps the finer 128px contour small enough for the bounded format.
+  for(let y=0;y<size;y++)for(let x=0;x<size;){
+    if(!isSolid(x,y)){x++;continue;}
+    const start=x;while(x<size&&isSolid(x,y))x++;
+    const x0=start/size-.5,x1=x/size-.5,y0=.5-y/size,y1=.5-(y+1)/size;
+    const uv=[[start/size,y/size],[x/size,y/size],[x/size,(y+1)/size],[start/size,(y+1)/size]];
+    addQuad(verts,indices,[x0,y0,z],[x1,y0,z],[x1,y1,z],[x0,y1,z],[0,0,1],uv);
+    addQuad(verts,indices,[x1,y0,-z],[x0,y0,-z],[x0,y1,-z],[x1,y1,-z],[0,0,-1],uv);
+  }
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++)if(isSolid(x,y)){
+    const x0=x/size-.5,x1=(x+1)/size-.5,y0=.5-y/size,y1=.5-(y+1)/size;
+    const uv=[[x/size,y/size],[(x+1)/size,y/size],[(x+1)/size,(y+1)/size],[x/size,(y+1)/size]];
+    if(!isSolid(x,y-1))addQuad(verts,indices,[x0,y0,-z],[x1,y0,-z],[x1,y0,z],[x0,y0,z],[0,1,0],uv);
+    if(!isSolid(x,y+1))addQuad(verts,indices,[x0,y1,z],[x1,y1,z],[x1,y1,-z],[x0,y1,-z],[0,-1,0],uv);
+    if(!isSolid(x-1,y))addQuad(verts,indices,[x0,y0,z],[x0,y1,z],[x0,y1,-z],[x0,y0,-z],[-1,0,0],uv);
+    if(!isSolid(x+1,y))addQuad(verts,indices,[x1,y0,-z],[x1,y1,-z],[x1,y1,z],[x1,y0,z],[1,0,0],uv);
+  }
+  if(!indices.length)throw new Error('Keine sichtbaren Logopixel. Schwelle oder Freistellung ändern.');
+  if(verts.length/8>50000||indices.length>150000){
+    if(size>64)return makeMesh(img,64);
+    throw new Error('Logo ist zu komplex für das sichere Dateiformat.');
+  }
+  return {vertices:new Float32Array(verts),indices:new Uint32Array(indices),cells:solid.reduce((a,b)=>a+b,0),resolution:size};
+}
+function rebuild(){
+  if(!source)return;
+  try{mesh=makeMesh(source);$('export').disabled=false;$('apply').disabled=false;status(`${mesh.resolution}×${mesh.resolution} Raster · ${mesh.cells} Zellen · ${mesh.vertices.length/8} Vertices · ${mesh.indices.length/3} Dreiecke`);upload();}
+  catch(err){fail(err.message);}
+}
+for(const id of ['mask','threshold','depth'])$(id).addEventListener('input',()=>{if(id!=='mask')$(id+'Value').textContent=$(id).value+'%';rebuild();});
+$('file').addEventListener('change',e=>load(e.target.files[0]));
+for(const event of ['dragenter','dragover'])$('drop').addEventListener(event,e=>{e.preventDefault();$('drop').classList.add('over');});
+for(const event of ['dragleave','drop'])$('drop').addEventListener(event,e=>{e.preventDefault();$('drop').classList.remove('over');if(event==='drop')load(e.dataTransfer.files[0]);});
+function serializeMesh(){
+  const bytes=new ArrayBuffer(16+mesh.vertices.byteLength+mesh.indices.byteLength),out=new DataView(bytes);
+  'VJMESH1\0'.split('').forEach((ch,i)=>out.setUint8(i,ch.charCodeAt(0)));
+  out.setUint32(8,mesh.vertices.length/8,true);out.setUint32(12,mesh.indices.length,true);
+  new Uint8Array(bytes,16,mesh.vertices.byteLength).set(new Uint8Array(mesh.vertices.buffer));
+  new Uint8Array(bytes,16+mesh.vertices.byteLength).set(new Uint8Array(mesh.indices.buffer));
+  return bytes;
+}
+$('apply').onclick=async()=>{
+  if(!mesh)return;
+  $('apply').disabled=true;
+  status('3D-Logo wird in OBS gespeichert …');
+  try{
+    const response=await fetch('/api/logo-mesh',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:serializeMesh()});
+    const result=await response.json();
+    if(!response.ok||!result.success||!result.path)throw new Error(response.status===409?'Bitte genau eine aktive VJLink-Compositor-Quelle in OBS verwenden.':result.error||`HTTP ${response.status}`);
+    try{localStorage.setItem('vjlink_logo_mesh_path_v1',result.path);}catch(e){}
+    status(`3D-Logo übernommen und für den nächsten OBS-Start gespeichert. Speicherort: ${result.path}`);
+  }catch(err){status(`OBS-Import fehlgeschlagen: ${err.message}. Werkstatt über das VJLink Control Panel öffnen.`);}
+  finally{$('apply').disabled=false;}
+};
+$('export').onclick=async()=>{
+  if(!mesh)return;
+  const bytes=serializeMesh();
+  if(typeof window.showSaveFilePicker==='function'){
+    try{
+      const handle=await window.showSaveFilePicker({suggestedName:filename+'.vjmesh',types:[{description:'VJLink 3D Logo',accept:{'application/octet-stream':['.vjmesh']}}]});
+      const writable=await handle.createWritable();await writable.write(new Blob([bytes]));await writable.close();
+      status(`3D-Datei gespeichert: ${handle.name}`);
+    }catch(err){status(err.name==='AbortError'?'Speichern abgebrochen.':`Speichern fehlgeschlagen: ${err.message}`);}
+    return;
+  }
+  const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
+  const a=document.createElement('a');a.href=url;a.download=filename+'.vjmesh';a.style.display='none';
+  document.body.appendChild(a);a.click();a.remove();
+  status(`Download angefordert: ${a.download} (${(bytes.byteLength/1024).toFixed(0)} KiB). Falls der Browser ihn blockiert, „In OBS übernehmen“ verwenden.`);
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+};
+function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;}
+function initGL(){
+  gl=canvas.getContext('webgl2',{antialias:true});if(!gl){status('WebGL2-Vorschau nicht verfügbar. Export funktioniert trotzdem.');return;}
+  program=gl.createProgram();gl.attachShader(program,shader(gl.VERTEX_SHADER,`#version 300 es\nin vec3 position;in vec3 normal;uniform float angle;uniform float aspect;out float shade;void main(){float c=cos(angle),s=sin(angle),cx=cos(-0.25),sx=sin(-0.25);vec3 p=vec3(c*position.x+s*position.z,position.y,-s*position.x+c*position.z);p=vec3(p.x,cx*p.y-sx*p.z,sx*p.y+cx*p.z);vec3 n=vec3(c*normal.x+s*normal.z,normal.y,-s*normal.x+c*normal.z);shade=0.28+0.72*max(0.0,dot(normalize(n),normalize(vec3(-.35,.55,.75))));float f=2.0/(2.8-p.z);gl_Position=vec4(p.x*f/aspect,p.y*f,p.z*.1,1.0);}`));
+  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`#version 300 es\nprecision mediump float;in float shade;out vec4 color;void main(){color=vec4(vec3(shade),1.0);}`));
+  gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
+  buffers={vertex:gl.createBuffer(),index:gl.createBuffer()};
+}
+function upload(){if(!gl||!mesh)return;gl.bindBuffer(gl.ARRAY_BUFFER,buffers.vertex);gl.bufferData(gl.ARRAY_BUFFER,mesh.vertices,gl.STATIC_DRAW);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buffers.index);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,mesh.indices,gl.STATIC_DRAW);}
+function frame(){requestAnimationFrame(frame);if(!gl)return;gl.viewport(0,0,canvas.width,canvas.height);gl.clearColor(.02,.02,.025,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);if(!mesh)return;gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.useProgram(program);gl.bindBuffer(gl.ARRAY_BUFFER,buffers.vertex);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buffers.index);const stride=32,p=gl.getAttribLocation(program,'position'),n=gl.getAttribLocation(program,'normal');gl.enableVertexAttribArray(p);gl.enableVertexAttribArray(n);gl.vertexAttribPointer(p,3,gl.FLOAT,false,stride,0);gl.vertexAttribPointer(n,3,gl.FLOAT,false,stride,12);gl.uniform1f(gl.getUniformLocation(program,'angle'),angle+=.004);gl.uniform1f(gl.getUniformLocation(program,'aspect'),canvas.width/canvas.height);gl.drawElements(gl.TRIANGLES,mesh.indices.length,gl.UNSIGNED_INT,0);}
+try{initGL();frame();}catch(err){status('Vorschaufehler: '+err.message);}
+</script></body></html>

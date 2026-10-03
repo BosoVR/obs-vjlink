@@ -1,4 +1,5 @@
 #include "vjlink_state.h"
+#include "state_recovery.h"
 #include "../vjlink_context.h"
 #include "presets/cjson/cJSON.h"
 
@@ -578,6 +579,7 @@ static void parse_state(cJSON *root)
 		struct vjlink_context *ctx = vjlink_get_context();
 		ctx->strobe_rate_limit_hz =
 			(float)clamp_double(g_state.strobe_rate_limit_hz, 0.0, 40.0);
+		ctx->strobe_rate_limit_pending = true;
 	}
 }
 
@@ -599,20 +601,51 @@ void vjlink_state_shutdown(void)
 	g_initialized = false;
 }
 
+static char *read_state_candidate(const char *path, void *opaque)
+{
+	UNUSED_PARAMETER(opaque);
+	return os_quick_read_utf8_file(path);
+}
+
+static void release_state_candidate(char *json, void *opaque)
+{
+	UNUSED_PARAMETER(opaque);
+	bfree(json);
+}
+
+static bool apply_state_candidate(const char *json, void *opaque)
+{
+	UNUSED_PARAMETER(opaque);
+	return vjlink_state_apply_json(json);
+}
+
 bool vjlink_state_load_default(void)
 {
 	if (!g_initialized && !vjlink_state_init())
 		return false;
 
-	char *json = os_quick_read_utf8_file(g_state_path);
-	if (!json) {
+	enum vjlink_state_recovery_source recovered =
+		vjlink_state_load_recoverable(g_state_path, read_state_candidate,
+					      release_state_candidate,
+					      apply_state_candidate, NULL);
+	if (recovered != VJLINK_STATE_RECOVERY_NONE) {
+		if (recovered != VJLINK_STATE_RECOVERY_PRIMARY) {
+			blog(LOG_WARNING,
+			     "[VJLink] Recovered state from %s after an interrupted save",
+			     recovered == VJLINK_STATE_RECOVERY_BACKUP ? ".bak" : ".tmp");
+			return vjlink_state_save_default();
+		}
+		return true;
+	}
+
+	{
 		/* Nothing at the config path yet: migrate a legacy state
 		 * file from the plugin data dir if one exists. */
 		char legacy_path[1024];
 		build_legacy_state_path(legacy_path, sizeof(legacy_path));
 
 		if (legacy_path[0] && os_file_exists(legacy_path)) {
-			json = os_quick_read_utf8_file(legacy_path);
+			char *json = os_quick_read_utf8_file(legacy_path);
 			if (json) {
 				bool ok = vjlink_state_apply_json(json);
 				bfree(json);
@@ -625,10 +658,6 @@ bool vjlink_state_load_default(void)
 		set_default_state();
 		return vjlink_state_save_default();
 	}
-
-	bool ok = vjlink_state_apply_json(json);
-	bfree(json);
-	return ok;
 }
 
 /*

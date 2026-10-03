@@ -84,7 +84,8 @@ float3 crtTestPattern(float2 uv, float t, float bass)
     } else {
         /* Checkerboard pattern */
         float2 check = floor(uv * 16.0);
-        col = float3(fmod(check.x + check.y, 2.0)) * 0.7;
+        float checker = fmod(check.x + check.y, 2.0);
+        col = float3(checker, checker, checker) * 0.7;
     }
 
     /* Pulse with bass */

@@ -172,9 +172,15 @@ void vjlink_band_effects_set_slot(struct vjlink_band_effects *bfx,
 		if (slot->enabled) {
 			/* Initialize param values from metadata defaults */
 			for (uint32_t i = 0; i < slot->entry->param_count; i++) {
-				for (int c = 0; c < 4; c++)
-					slot->param_values[i][c] =
+				for (int c = 0; c < 4; c++) {
+					slot->requested_param_values[i][c] =
 						slot->entry->params[i].default_val[c];
+					slot->param_values[i][c] =
+						slot->requested_param_values[i][c];
+				}
+				slot->param_values[i][0] = vjlink_strobe_limit_rate(
+					slot->entry->params[i].name,
+					slot->requested_param_values[i][0]);
 			}
 		}
 	}
@@ -187,6 +193,24 @@ void vjlink_band_effects_set_slot(struct vjlink_band_effects *bfx,
 	} else {
 		blog(LOG_WARNING,
 		     "[VJLink] Band %d: effect '%s' not found", band, effect_id);
+	}
+}
+
+void vjlink_band_effects_apply_strobe_rate_limit(struct vjlink_band_effects *bfx)
+{
+	if (!bfx)
+		return;
+	for (int band = 0; band < VJLINK_NUM_BANDS; band++) {
+		struct vjlink_band_slot *slot = &bfx->slots[band];
+		if (!slot->entry)
+			continue;
+		for (uint32_t i = 0; i < slot->entry->param_count; i++) {
+			vjlink_strobe_reapply_requested(
+				vjlink_get_context()->strobe_rate_limit_hz,
+				slot->entry->params[i].name,
+				slot->requested_param_values[i][0],
+				&slot->param_values[i][0]);
+		}
 	}
 }
 

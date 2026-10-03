@@ -1,8 +1,10 @@
 #include "effect_system.h"
+#include "effect_load_guard.h"
 #include "audio/audio_texture.h"
 #include "presets/cjson/cJSON.h"
 #include <obs-module.h>
 #include <graphics/matrix4.h>
+#include <graphics/image-file.h>
 #include <util/dstr.h>
 #include <util/platform.h>
 #include <string.h>
@@ -25,6 +27,75 @@ static bool g_initialized = false;
 
 /* 1x1 fallback texture so unbound texture2d params don't block draws */
 static gs_texture_t *g_fallback_tex = NULL;
+static gs_image_file_t g_halo_font_image;
+static bool g_halo_font_attempted = false;
+static gs_image_file_t g_halo_damage_image;
+static bool g_halo_damage_attempted = false;
+static gs_image_file_t g_halo_motion_image;
+static bool g_halo_motion_attempted = false;
+
+static gs_texture_t *halo_font_texture(void)
+{
+	if (!g_halo_font_attempted) {
+		g_halo_font_attempted = true;
+		char *path = obs_module_file("effects/assets/halo_serif_atlas.png");
+		if (path) {
+			gs_image_file_init(&g_halo_font_image, path);
+			if (g_halo_font_image.loaded)
+				gs_image_file_init_texture(&g_halo_font_image);
+			blog(g_halo_font_image.texture ? LOG_INFO : LOG_WARNING,
+			     "[VJLink] Halo font atlas %s: decoded=%d gpu=%d",
+			     path, g_halo_font_image.loaded != 0,
+			     g_halo_font_image.texture != NULL);
+			bfree(path);
+		} else {
+			blog(LOG_WARNING, "[VJLink] Halo font atlas path unavailable");
+		}
+	}
+	return g_halo_font_image.texture;
+}
+
+static gs_texture_t *halo_damage_texture(void)
+{
+	if (!g_halo_damage_attempted) {
+		g_halo_damage_attempted = true;
+		char *path = obs_module_file("effects/assets/halo_damage.png");
+		if (path) {
+			gs_image_file_init(&g_halo_damage_image, path);
+			if (g_halo_damage_image.loaded)
+				gs_image_file_init_texture(&g_halo_damage_image);
+			blog(g_halo_damage_image.texture ? LOG_INFO : LOG_WARNING,
+			     "[VJLink] Halo damage atlas %s: decoded=%d gpu=%d",
+			     path, g_halo_damage_image.loaded != 0,
+			     g_halo_damage_image.texture != NULL);
+			bfree(path);
+		} else {
+			blog(LOG_WARNING, "[VJLink] Halo damage atlas path unavailable");
+		}
+	}
+	return g_halo_damage_image.texture;
+}
+
+static gs_texture_t *halo_motion_texture(void)
+{
+	if (!g_halo_motion_attempted) {
+		g_halo_motion_attempted = true;
+		char *path = obs_module_file("effects/assets/halo_motion_atlas.png");
+		if (path) {
+			gs_image_file_init(&g_halo_motion_image, path);
+			if (g_halo_motion_image.loaded)
+				gs_image_file_init_texture(&g_halo_motion_image);
+			blog(g_halo_motion_image.texture ? LOG_INFO : LOG_WARNING,
+			     "[VJLink] Halo motion atlas %s: decoded=%d gpu=%d",
+			     path, g_halo_motion_image.loaded != 0,
+			     g_halo_motion_image.texture != NULL);
+			bfree(path);
+		} else {
+			blog(LOG_WARNING, "[VJLink] Halo motion atlas path unavailable");
+		}
+	}
+	return g_halo_motion_image.texture;
+}
 
 /* Effect category subdirectories to scan */
 static const char *effect_categories[] = {
@@ -297,8 +368,16 @@ void vjlink_effect_system_shutdown(void)
 	for (uint32_t i = 0; i < g_effect_count; i++) {
 		g_effects[i].effect = NULL;
 		g_effects[i].loaded = false;
+		g_effects[i].load_attempted = false;
 	}
 	g_fallback_tex = NULL;
+	/* OBS owns the graphics device during module shutdown. */
+	memset(&g_halo_font_image, 0, sizeof(g_halo_font_image));
+	g_halo_font_attempted = false;
+	memset(&g_halo_damage_image, 0, sizeof(g_halo_damage_image));
+	g_halo_damage_attempted = false;
+	memset(&g_halo_motion_image, 0, sizeof(g_halo_motion_image));
+	g_halo_motion_attempted = false;
 
 	g_effect_count = 0;
 	g_initialized = false;
@@ -387,6 +466,18 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 	if (entry->loaded && entry->effect)
 		return true;
 
+	os_stat_t st;
+	bool mtime_valid = os_stat(entry->effect_path, &st) == 0;
+	if (!vjlink_effect_load_should_attempt(entry->load_attempted,
+					       entry->file_mtime,
+					       mtime_valid,
+					       mtime_valid ? st.st_mtime : 0))
+		return false;
+
+	entry->load_attempted = true;
+	if (mtime_valid)
+		entry->file_mtime = st.st_mtime;
+
 	/* Compile the effect from file */
 	blog(LOG_INFO, "[VJLink] Compiling effect '%s' from: %s",
 	     entry->id, entry->effect_path);
@@ -425,11 +516,8 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 	entry->loaded = true;
 
 	/* Store file modification time for hot-reload */
-	{
-		os_stat_t st;
-		if (os_stat(entry->effect_path, &st) == 0)
-			entry->file_mtime = st.st_mtime;
-	}
+	if (os_stat(entry->effect_path, &st) == 0)
+		entry->file_mtime = st.st_mtime;
 
 	blog(LOG_INFO, "[VJLink] Effect '%s' compiled successfully", entry->id);
 	return true;
@@ -637,6 +725,26 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 	if (entry->p_logo_tex3)
 		gs_effect_set_texture(entry->p_logo_tex3,
 			ctx->logo_texture3 ? ctx->logo_texture3 : g_fallback_tex);
+	if (strcmp(entry->id, "screen_ring") == 0) {
+		gs_eparam_t *font = gs_effect_get_param_by_name(entry->effect,
+			"halo_font_tex");
+		gs_eparam_t *damage = gs_effect_get_param_by_name(entry->effect,
+			"halo_damage_tex");
+		gs_eparam_t *motion = gs_effect_get_param_by_name(entry->effect,
+			"halo_motion_tex");
+		if (font) {
+			gs_texture_t *texture = halo_font_texture();
+			gs_effect_set_texture(font, texture ? texture : g_fallback_tex);
+		}
+		if (damage) {
+			gs_texture_t *texture = halo_damage_texture();
+			gs_effect_set_texture(damage, texture ? texture : g_fallback_tex);
+		}
+		if (motion) {
+			gs_texture_t *texture = halo_motion_texture();
+			gs_effect_set_texture(motion, texture ? texture : g_fallback_tex);
+		}
+	}
 }
 
 void vjlink_effect_bind_custom_params(struct vjlink_effect_entry *entry,

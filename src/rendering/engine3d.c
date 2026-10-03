@@ -3,6 +3,7 @@
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <obs-module.h>
 
 /* ---- Camera ---- */
@@ -188,7 +189,8 @@ static void generate_cube(struct vjlink_mesh *mesh)
 	};
 
 	mesh->vb = create_vb(verts, nv);
-	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, 36, 0);
+	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, 36,
+	                                 GS_DUP_BUFFER);
 	mesh->vertex_count = nv;
 	mesh->index_count = 36;
 	mesh->created = true;
@@ -247,7 +249,8 @@ static void generate_sphere(struct vjlink_mesh *mesh)
 	}
 
 	mesh->vb = create_vb(verts, nv);
-	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, ni, 0);
+	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, ni,
+	                                 GS_DUP_BUFFER);
 	mesh->vertex_count = nv;
 	mesh->index_count = ni;
 	mesh->created = true;
@@ -316,7 +319,8 @@ static void generate_torus(struct vjlink_mesh *mesh)
 	}
 
 	mesh->vb = create_vb(verts, nv);
-	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, ni, 0);
+	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, ni,
+	                                 GS_DUP_BUFFER);
 	mesh->vertex_count = nv;
 	mesh->index_count = ni;
 	mesh->created = true;
@@ -336,10 +340,64 @@ static void generate_plane(struct vjlink_mesh *mesh)
 	uint32_t indices[] = {0,1,2, 0,2,3};
 
 	mesh->vb = create_vb(verts, 4);
-	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, 6, 0);
+	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, 6,
+	                                 GS_DUP_BUFFER);
 	mesh->vertex_count = 4;
 	mesh->index_count = 6;
 	mesh->created = true;
+}
+
+/* A partial cylindrical screen. Unlike a full cylinder, each word occupies
+ * one spatial surface with real per-vertex depth across its width. */
+static void generate_arc_panel(struct vjlink_mesh *mesh)
+{
+	const int segments = 24;
+	const uint32_t nv = (uint32_t)(segments + 1) * 2;
+	const uint32_t ni = (uint32_t)segments * 6;
+	struct build_vertex *verts = calloc(nv, sizeof(*verts));
+	uint32_t *indices = calloc(ni, sizeof(*indices));
+	if (!verts || !indices) {
+		free(verts);
+		free(indices);
+		return;
+	}
+	for (int i = 0; i <= segments; ++i) {
+		float u = (float)i / (float)segments;
+		float theta = (u - 0.5f) * 1.30f;
+		float x = sinf(theta);
+		float z = cosf(theta) - 1.0f;
+		for (int row = 0; row < 2; ++row) {
+			uint32_t at = (uint32_t)row * (segments + 1) + i;
+			verts[at].pos[0] = x;
+			verts[at].pos[1] = row ? 0.5f : -0.5f;
+			verts[at].pos[2] = z;
+			verts[at].norm[0] = sinf(theta);
+			verts[at].norm[1] = 0.0f;
+			verts[at].norm[2] = cosf(theta);
+			verts[at].uv[0] = u;
+			verts[at].uv[1] = row ? 1.0f : 0.0f;
+		}
+	}
+	for (int i = 0; i < segments; ++i) {
+		uint32_t a = (uint32_t)i;
+		uint32_t b = (uint32_t)(segments + 1 + i);
+		uint32_t at = (uint32_t)i * 6;
+		indices[at] = a;
+		indices[at + 1] = b;
+		indices[at + 2] = a + 1;
+		indices[at + 3] = a + 1;
+		indices[at + 4] = b;
+		indices[at + 5] = b + 1;
+	}
+	mesh->vb = create_vb(verts, nv);
+	if (mesh->vb)
+		mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices,
+			ni, GS_DUP_BUFFER);
+	mesh->vertex_count = nv;
+	mesh->index_count = ni;
+	mesh->created = mesh->vb && mesh->ib;
+	free(verts);
+	free(indices);
 }
 
 static void generate_cylinder(struct vjlink_mesh *mesh)
@@ -393,7 +451,8 @@ static void generate_cylinder(struct vjlink_mesh *mesh)
 	}
 
 	mesh->vb = create_vb(verts, nv);
-	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, ni, 0);
+	mesh->ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices, ni,
+	                                 GS_DUP_BUFFER);
 	mesh->vertex_count = nv;
 	mesh->index_count = ni;
 	mesh->created = true;
@@ -446,9 +505,85 @@ void vjlink_engine3d_destroy(struct vjlink_engine3d *engine)
 		if (engine->meshes[i].ib)
 			gs_indexbuffer_destroy(engine->meshes[i].ib);
 	}
+	if (engine->custom_logo.vb)
+		gs_vertexbuffer_destroy(engine->custom_logo.vb);
+	if (engine->custom_logo.ib)
+		gs_indexbuffer_destroy(engine->custom_logo.ib);
 
 	free(engine);
 	blog(LOG_INFO, "[VJLink] 3D engine destroyed");
+}
+
+bool vjlink_engine3d_load_logo_mesh(struct vjlink_engine3d *engine,
+                                    const char *path)
+{
+	if (!engine || !path)
+		return false;
+	if (strcmp(engine->custom_logo_path, path) == 0)
+		return engine->custom_logo.created;
+	if (!path[0]) {
+		if (engine->custom_logo.vb) gs_vertexbuffer_destroy(engine->custom_logo.vb);
+		if (engine->custom_logo.ib) gs_indexbuffer_destroy(engine->custom_logo.ib);
+		memset(&engine->custom_logo, 0, sizeof(engine->custom_logo));
+		engine->custom_logo_path[0] = '\0';
+		return false;
+	}
+	/* The workshop exports fixed-width little-endian floats and indices.
+	 * Bounds are checked before allocation; a bad file keeps the old mesh. */
+	FILE *file = fopen(path, "rb");
+	if (!file) return false;
+	char magic[8];
+	uint32_t counts[2];
+	bool valid = fread(magic, 1, 8, file) == 8 &&
+	             memcmp(magic, "VJMESH1\0", 8) == 0 &&
+	             fread(counts, sizeof(uint32_t), 2, file) == 2 &&
+	             counts[0] > 0 && counts[0] <= 50000 &&
+	             counts[1] > 0 && counts[1] <= 150000 &&
+	             counts[1] % 3 == 0 && sizeof(struct build_vertex) == 32;
+	struct build_vertex *vertices = NULL;
+	uint32_t *indices = NULL;
+	if (valid) {
+		vertices = malloc((size_t)counts[0] * sizeof(*vertices));
+		indices = malloc((size_t)counts[1] * sizeof(*indices));
+		valid = vertices && indices &&
+		        fread(vertices, sizeof(*vertices), counts[0], file) == counts[0] &&
+		        fread(indices, sizeof(*indices), counts[1], file) == counts[1] &&
+		        fgetc(file) == EOF;
+	}
+	fclose(file);
+	for (uint32_t i = 0; valid && i < counts[0]; i++) {
+		const float *v = (const float *)&vertices[i];
+		for (int j = 0; j < 8; j++)
+			if (!isfinite(v[j]) || fabsf(v[j]) > 10.0f) valid = false;
+	}
+	for (uint32_t i = 0; valid && i < counts[1]; i++)
+		if (indices[i] >= counts[0]) valid = false;
+	if (!valid) {
+		free(vertices); free(indices);
+		blog(LOG_WARNING, "[VJLink] Rejected invalid 3D logo mesh: %s", path);
+		return false;
+	}
+	struct vjlink_mesh next = {0};
+	next.vb = create_vb(vertices, counts[0]);
+	if (next.vb)
+		next.ib = gs_indexbuffer_create(GS_UNSIGNED_LONG, indices,
+		                                counts[1], GS_DUP_BUFFER);
+	free(vertices); free(indices);
+	if (!next.vb || !next.ib) {
+		if (next.vb) gs_vertexbuffer_destroy(next.vb);
+		if (next.ib) gs_indexbuffer_destroy(next.ib);
+		return false;
+	}
+	next.vertex_count = counts[0];
+	next.index_count = counts[1];
+	next.created = true;
+	if (engine->custom_logo.vb) gs_vertexbuffer_destroy(engine->custom_logo.vb);
+	if (engine->custom_logo.ib) gs_indexbuffer_destroy(engine->custom_logo.ib);
+	engine->custom_logo = next;
+	strncpy(engine->custom_logo_path, path, sizeof(engine->custom_logo_path) - 1);
+	engine->custom_logo_path[sizeof(engine->custom_logo_path) - 1] = '\0';
+	blog(LOG_INFO, "[VJLink] 3D logo mesh loaded: %s", path);
+	return true;
 }
 
 void vjlink_engine3d_create_meshes(struct vjlink_engine3d *engine)
@@ -476,6 +611,10 @@ void vjlink_engine3d_create_meshes(struct vjlink_engine3d *engine)
 	}
 	if (!engine->meshes[VJLINK_MESH_CYLINDER].created) {
 		generate_cylinder(&engine->meshes[VJLINK_MESH_CYLINDER]);
+		created_any = true;
+	}
+	if (!engine->meshes[VJLINK_MESH_ARC_PANEL].created) {
+		generate_arc_panel(&engine->meshes[VJLINK_MESH_ARC_PANEL]);
 		created_any = true;
 	}
 
