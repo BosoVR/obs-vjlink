@@ -10,6 +10,9 @@
  *   chaos  (0   = neutral): line tearing, RGB split, grain
  *   color  (0.5 = neutral): hue rotation
  *   palette_id (0 = off):   luminance -> genre palette tint
+ *   react  (0   = off):     zoom punch on kicks, flash on beats and
+ *                           drops - every effect reacts, even shaders
+ *                           without their own audio handling
  */
 
 uniform float4x4 ViewProj;
@@ -25,6 +28,11 @@ uniform float  apply_energy;
 uniform float  apply_chaos;
 uniform float  apply_color;
 uniform float  apply_palette;
+uniform float  macro_react;
+uniform float  audio_kick;
+uniform float  audio_beat_pulse;
+uniform float  audio_drop;
+uniform float  audio_energy;
 
 sampler_state linearClamp {
     Filter   = Linear;
@@ -76,6 +84,14 @@ float3 hue_rotate(float3 c, float angle)
 float4 PSMaster(VertInOut vert_in) : TARGET
 {
     float2 uv = vert_in.uv;
+    float react = saturate(macro_react);
+
+    /* REACT: short zoom punch towards the centre on kicks (and drops) */
+    if (react > 0.001) {
+        float punch = saturate(audio_kick * 0.8 + audio_drop * 0.6);
+        uv = (uv - 0.5) * (1.0 - react * 0.07 * punch) + 0.5;
+    }
+
     float chaos = (apply_chaos > 0.5) ? saturate(macro_chaos) : 0.0;
     float tick = floor(time * 14.0);
 
@@ -120,6 +136,13 @@ float4 PSMaster(VertInOut vert_in) : TARGET
         float gamma = 1.0 - e * 0.8;   /* 1.4 .. 0.6 */
         float gain = 1.0 + e * 0.5;    /* 0.75 .. 1.25 */
         col = pow(saturate(col), float3(gamma, gamma, gamma)) * gain;
+    }
+
+    /* REACT: brightness lift on the beat, stronger flash on a drop */
+    if (react > 0.001) {
+        float lift = audio_beat_pulse * 0.25 + audio_kick * 0.20;
+        col *= 1.0 + react * lift * (0.6 + 0.4 * saturate(audio_energy));
+        col += react * saturate(audio_drop) * 0.35 * (0.5 + col);
     }
 
     return float4(saturate(col), src.a);

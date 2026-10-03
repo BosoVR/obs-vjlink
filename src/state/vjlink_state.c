@@ -840,12 +840,16 @@ void vjlink_state_restore_live(void)
 		ctx->macro_chaos = clampf01(json_num(macros, "chaos", 0.0));
 		ctx->macro_speed = clampf01(json_num(macros, "speed", 0.5));
 		ctx->macro_color = clampf01(json_num(macros, "color", 0.5));
+		ctx->macro_react = clampf01(json_num(macros, "react", 0.0));
 	}
 
 	/* Audio gain + band sensitivity */
 	item = cJSON_GetObjectItem(ui, "audio_master_gain");
 	if (cJSON_IsNumber(item))
 		ctx->audio_master_gain = (float)clamp_double(item->valuedouble, 0.01, 5.0);
+	item = cJSON_GetObjectItem(ui, "audio_auto_level");
+	if (cJSON_IsBool(item))
+		ctx->audio_auto_level = cJSON_IsTrue(item);
 	cJSON *sens = cJSON_GetObjectItem(ui, "band_sensitivity");
 	if (cJSON_IsArray(sens)) {
 		for (int i = 0; i < VJLINK_NUM_BANDS; i++) {

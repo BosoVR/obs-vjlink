@@ -142,7 +142,9 @@ static bool is_internal_param_name(const char *n)
 	static const char *const internal[] = {
 		"input_tex", "image", "prev_tex", "audio_tex", "has_input_source",
 		"rms", "chronotensity", "band_activation", "pad_trigger",
-		"pad_velocity", "media_tex", NULL
+		"pad_velocity", "media_tex", "audio_bands_norm",
+		"audio_beat_pulse", "audio_energy", "audio_brightness",
+		"audio_trend", "audio_drop", NULL
 	};
 	for (int i = 0; internal[i]; i++)
 		if (strcmp(n, internal[i]) == 0)
@@ -523,6 +525,12 @@ static void cache_standard_params(struct vjlink_effect_entry *entry)
 	entry->p_beat_2_1   = gs_effect_get_param_by_name(e, "beat_2_1");
 	entry->p_beat_4_1   = gs_effect_get_param_by_name(e, "beat_4_1");
 	entry->p_beat_count = gs_effect_get_param_by_name(e, "beat_count");
+	entry->p_bands_norm = gs_effect_get_param_by_name(e, "audio_bands_norm");
+	entry->p_beat_pulse = gs_effect_get_param_by_name(e, "audio_beat_pulse");
+	entry->p_energy = gs_effect_get_param_by_name(e, "audio_energy");
+	entry->p_brightness = gs_effect_get_param_by_name(e, "audio_brightness");
+	entry->p_energy_trend = gs_effect_get_param_by_name(e, "audio_trend");
+	entry->p_drop = gs_effect_get_param_by_name(e, "audio_drop");
 	entry->p_palette_id = gs_effect_get_param_by_name(e, "palette_id");
 	entry->p_quality    = gs_effect_get_param_by_name(e, "quality");
 	entry->p_band_activation = gs_effect_get_param_by_name(e, "band_activation");
@@ -734,6 +742,22 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 		gs_effect_set_float(entry->p_beat_4_1, ctx->beat_4_1);
 	if (entry->p_beat_count)
 		gs_effect_set_float(entry->p_beat_count, (float)(ctx->beat_count & 0xFFFF));
+	if (entry->p_bands_norm) {
+		struct vec4 bn;
+		vec4_set(&bn, ctx->bands_norm[0], ctx->bands_norm[1],
+		         ctx->bands_norm[2], ctx->bands_norm[3]);
+		gs_effect_set_vec4(entry->p_bands_norm, &bn);
+	}
+	if (entry->p_beat_pulse)
+		gs_effect_set_float(entry->p_beat_pulse, ctx->beat_pulse);
+	if (entry->p_energy)
+		gs_effect_set_float(entry->p_energy, ctx->energy);
+	if (entry->p_brightness)
+		gs_effect_set_float(entry->p_brightness, ctx->brightness);
+	if (entry->p_energy_trend)
+		gs_effect_set_float(entry->p_energy_trend, ctx->energy_trend);
+	if (entry->p_drop)
+		gs_effect_set_float(entry->p_drop, ctx->drop);
 	if (entry->p_palette_id)
 		gs_effect_set_float(entry->p_palette_id, (float)ctx->palette_id);
 
@@ -898,6 +922,12 @@ bool vjlink_effect_check_hot_reload(struct vjlink_effect_entry *entry)
 	entry->p_beat_2_1 = NULL;
 	entry->p_beat_4_1 = NULL;
 	entry->p_beat_count = NULL;
+	entry->p_bands_norm = NULL;
+	entry->p_beat_pulse = NULL;
+	entry->p_energy = NULL;
+	entry->p_brightness = NULL;
+	entry->p_energy_trend = NULL;
+	entry->p_drop = NULL;
 	entry->p_palette_id = NULL;
 	entry->p_quality = NULL;
 	entry->p_band_activation = NULL;

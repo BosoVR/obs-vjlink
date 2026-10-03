@@ -96,6 +96,23 @@ struct vjlink_context {
     volatile float   beat_4_1;       /* phase across 4 beats  (one bar)   */
     volatile uint32_t beat_count;    /* monotonic beat counter */
 
+    /* Higher-level features for effects (audio thread):
+     *  bands_norm   auto-levelled bands: 0..1 relative to the recent
+     *               dynamic range of each band (volume independent)
+     *  beat_pulse   1 on the beat, decays over the beat (0 without BPM)
+     *  energy       overall loudness of the last seconds, auto-levelled
+     *  brightness   spectral centroid, 0 = dark/bassy .. 1 = bright
+     *  energy_trend -1 breakdown .. 0 steady .. +1 build-up
+     *  drop         1 when the music drops after a breakdown/build-up,
+     *               decays over ~2 s */
+    volatile float   bands_norm[VJLINK_NUM_BANDS];
+    volatile float   beat_pulse;
+    volatile float   energy;
+    volatile float   brightness;
+    volatile float   energy_trend;
+    volatile float   drop;
+    bool             audio_auto_level; /* bands follow bands_norm */
+
     /* Display spectrum: 64 log-spaced bins, 0..1 (audio thread) */
 #define VJLINK_SPECTRUM_BINS 64
     volatile float   spectrum[VJLINK_SPECTRUM_BINS];
@@ -229,6 +246,7 @@ struct vjlink_context {
     float            macro_chaos;           /* 0..1 — Performance macro: glitch/noise/distortion */
     float            macro_speed;           /* 0..1 — Performance macro: speed multiplier */
     float            macro_color;           /* 0..1 — Performance macro: hue/saturation shift */
+    float            macro_react;           /* 0..1 — Pro macro: global punch/flash on kick, beat and drop */
     float            strobe_safety_max;     /* 0..1 — Max strobe brightness, 1.0 = no limit */
     float            strobe_rate_limit_hz;  /* 0 = OFF. >0 caps flash_rate/strobe_rate params */
     volatile bool    strobe_rate_limit_pending; /* apply cap to already-active params */

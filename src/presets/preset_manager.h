@@ -15,7 +15,9 @@ struct vjlink_compositor;
 /* Preset animation binding */
 struct vjlink_anim_binding {
 	char  param_name[64];
-	char  source_type[16];  /* "lfo", "audio_band", "beat_env", "rms", "sequencer" */
+	char  source_type[16];  /* "lfo", "audio_band", "band_norm", "beat_env",
+	                         * "beat_pulse", "kick", "snare", "hat", "energy",
+	                         * "brightness", "drop", "rms", "sequencer" */
 	int   param_index;      /* index in the effect's metadata params, -1 = unknown */
 	int   band_index;       /* for audio_band: 0-3 */
 	int   lfo_index;        /* lfo/sequencer: global slot 0-3, -1 = inline LFO */
@@ -30,6 +32,15 @@ struct vjlink_anim_binding {
 	bool  has_range;
 	float range_min;
 	float range_max;
+	/* Live audio mapping from the Web UI (not a preset animation).
+	 * value = base + shaped(source) * (range_max - range_min) * amount.
+	 * A manual change of the param moves "base" instead of ending it. */
+	bool  ui_mapping;
+	float base;
+	float amount;     /* share of the range, may be negative */
+	float threshold;  /* 0..1: source below it counts as 0 */
+	float smoothing;  /* 0..0.95, same scale as the Web UI (per 50 ms) */
+	int   curve;      /* 0 linear, 1 punch, 2 soft, 3 gate, 4 stomp */
 };
 
 /* Preset definition */

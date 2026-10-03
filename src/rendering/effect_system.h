@@ -95,6 +95,13 @@ struct vjlink_effect_entry {
 	gs_eparam_t     *p_beat_2_1;
 	gs_eparam_t     *p_beat_4_1;
 	gs_eparam_t     *p_beat_count;
+	/* Higher-level audio features (optional uniforms) */
+	gs_eparam_t     *p_bands_norm;
+	gs_eparam_t     *p_beat_pulse;
+	gs_eparam_t     *p_energy;
+	gs_eparam_t     *p_brightness;
+	gs_eparam_t     *p_energy_trend;
+	gs_eparam_t     *p_drop;
 	gs_eparam_t     *p_palette_id;
 	gs_eparam_t     *p_quality;
 	gs_eparam_t     *p_band_activation;

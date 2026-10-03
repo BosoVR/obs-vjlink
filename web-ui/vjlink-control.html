@@ -1344,9 +1344,31 @@
   }
 
   /* === Macro Knobs === */
+  .audio-feature-meters {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .audio-feature-meters .afm {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 9px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--text-dim);
+  }
+  .audio-feature-meters .afm i {
+    display: block;
+    height: 6px;
+    border-radius: 3px;
+    background: linear-gradient(90deg, var(--accent2) var(--v, 0%), var(--surface) var(--v, 0%));
+    border: 1px solid var(--border);
+  }
   .macro-grid {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     gap: 8px;
     margin-top: 8px;
   }
@@ -2124,6 +2146,19 @@
               oninput="setAudioControlsFromUI()">
           </div>
         </div>
+        <label style="display:flex;align-items:center;gap:6px;margin-top:10px;font-size:11px;color:var(--text-dim);cursor:pointer"
+          title="Measures every band against its own recent range, so effects react the same to quiet and loud audio">
+          <input type="checkbox" id="audioAutoLevel" checked onchange="setAudioAutoLevel(this.checked)">
+          Auto-Level (volume-independent reaction)
+        </label>
+        <div class="audio-feature-meters" id="audioFeatureMeters">
+          <div class="afm"><span>Kick</span><i id="afmKick"></i></div>
+          <div class="afm"><span>Snare</span><i id="afmSnare"></i></div>
+          <div class="afm"><span>HiHat</span><i id="afmHat"></i></div>
+          <div class="afm"><span>Beat</span><i id="afmBeat"></i></div>
+          <div class="afm"><span>Energy</span><i id="afmEnergy"></i></div>
+          <div class="afm"><span>Drop</span><i id="afmDrop"></i></div>
+        </div>
       </div>
     </div>
 
@@ -2214,6 +2249,12 @@
           <div class="macro-label" style="color:var(--cyan)">COLOR</div>
           <div class="macro-value" id="macroColorVal">50</div>
           <input type="range" min="0" max="100" value="50" id="macroColor"
+            oninput="setMacrosFromUI()">
+        </div>
+        <div class="macro-knob" title="Every effect punches on kicks and flashes on beats and drops">
+          <div class="macro-label" style="color:var(--pink, #ec4899)">REACT</div>
+          <div class="macro-value" id="macroReactVal">0</div>
+          <input type="range" min="0" max="100" value="0" id="macroReact"
             oninput="setMacrosFromUI()">
         </div>
       </div>
@@ -3701,6 +3742,7 @@ function applyCanonicalStateToUI(data) {
       setSlider('macroChaos', 'macroChaosVal', m.chaos ?? state.macro_chaos ?? 0);
       setSlider('macroSpeed', 'macroSpeedVal', m.speed ?? state.macro_speed ?? 0.5);
       setSlider('macroColor', 'macroColorVal', m.color ?? state.macro_color ?? 0.5);
+      setSlider('macroReact', 'macroReactVal', m.react ?? state.macro_react ?? 0);
     }
     if (typeof state.strobe_safety === 'number') {
       const pct = Math.round(state.strobe_safety * 100);
@@ -3753,6 +3795,7 @@ function applyCanonicalStateToUI(data) {
       if (activeEffect === 'screen_ring') pushHaloRingTextToShader();
     }
     paramBandMappings = Object.assign({}, state.main_param_mappings || state.param_mappings || {});
+    scheduleMappingSync();
     bandParamMappings = Object.assign({}, state.band_param_mappings || {});
 
     if (Array.isArray(state.perf_pads)) {
@@ -4185,6 +4228,7 @@ async function handleMessage(msg) {
     fetchSceneSources();
     syncTriggersAndLayersFromServer();
     setTimeout(prewarmLikelyEffects, 1500);
+    setTimeout(scheduleMappingSync, 1600);
     syncSensitivityFromServer();
     syncAudioControlsFromServer();
     syncProControlsFromServer();
@@ -4380,6 +4424,7 @@ function updateState(state) {
       activeEffect = serverId;
       renderEffects();
       renderParams();
+      scheduleMappingSync();
     }
   }
 
@@ -5030,6 +5075,7 @@ async function applyProfile(settings) {
 
   /* Audio mappings */
   paramBandMappings = Object.assign({}, settings.main_param_mappings || {});
+  scheduleMappingSync();
   bandParamMappings = Object.assign({}, settings.band_param_mappings || {});
 }
 
@@ -5196,6 +5242,7 @@ async function selectEffect(effectId) {
     activeEffect = effectId;
     await sendRequest('SetEffect', { effect_id: effectId });
     renderParams();
+    scheduleMappingSync();
     void loadEffectMetadataForEffect(effectId);
   }
   renderEffects();
@@ -5229,8 +5276,69 @@ async function setParam(name, value) {
   }
 }
 
-// === Audio Band -> Param Mapping (Web UI driven modulation) ===
+// === Audio -> Param Mapping ===
 let paramBandMappings = {};  // { paramName: { band, min, max, amount, threshold, curve, smoothing } }
+
+/* Mapping sources. "band" holds the index. The plugin evaluates the
+ * mappings itself every frame (SetParamMappings); the browser loop below
+ * is only the fallback for older plugin versions. */
+const MAPPING_SOURCES = [
+  { label: 'Bass',      backend: 'band', band: 0, state: s => s.band_bass },
+  { label: 'Low-Mid',   backend: 'band', band: 1, state: s => s.band_lowmid },
+  { label: 'High-Mid',  backend: 'band', band: 2, state: s => s.band_highmid },
+  { label: 'Treble',    backend: 'band', band: 3, state: s => s.band_treble },
+  { label: 'Kick',      backend: 'kick',       state: s => s.kick_onset },
+  { label: 'Snare',     backend: 'snare',      state: s => s.snare_onset },
+  { label: 'HiHat',     backend: 'hat',        state: s => s.hat_onset },
+  { label: 'Beat',      backend: 'beat',       state: s => s.beat_pulse },
+  { label: 'Energy',    backend: 'energy',     state: s => s.energy },
+  { label: 'Drop',      backend: 'drop',       state: s => s.drop },
+  { label: 'Brightness', backend: 'brightness', state: s => s.brightness },
+];
+
+let backendMappingsSupported = false;
+let mappingSyncTimer = null;
+
+/* Send the active effect's mappings to the plugin (debounced) */
+function scheduleMappingSync() {
+  if (mappingSyncTimer) clearTimeout(mappingSyncTimer);
+  mappingSyncTimer = setTimeout(syncParamMappingsToBackend, 120);
+}
+
+async function syncParamMappingsToBackend() {
+  mappingSyncTimer = null;
+  if (!ws || !connected) return;
+  const effectId = activeEffect || '';
+  const mappings = [];
+  for (const [param, m] of Object.entries(paramBandMappings)) {
+    if (!effectId || (m.effect && m.effect !== effectId)) continue;
+    const src = MAPPING_SOURCES[m.band];
+    if (!src) continue;
+    mappings.push({
+      param,
+      source: src.backend,
+      band: src.band ?? 0,
+      amount: m.amount ?? 1,
+      min: m.min, max: m.max,
+      base: m.baseValue ?? m.min,
+      threshold: m.threshold || 0,
+      smoothing: m.smoothing ?? 0.35,
+      curve: m.curve || 0,
+    });
+  }
+  /* Stop the browser loop first: its SetParam values would otherwise
+   * be taken as the new base of the plugin-side mappings */
+  const wasSupported = backendMappingsSupported;
+  backendMappingsSupported = true;
+  const resp = await sendRequest('SetParamMappings', {
+    chain_index: getActiveChainBackendIndex(),
+    effect_id: effectId,
+    mappings,
+  });
+  const ok = unwrapResponseData(resp).success === true;
+  /* No answer (timeout) keeps the previous mode */
+  backendMappingsSupported = resp ? ok : wasSupported;
+}
 
 function setParamBandMapping(paramName, band) {
   if (band < 0) {
@@ -5259,30 +5367,35 @@ function setParamBandMapping(paramName, band) {
       paramBandMappings[paramName].band = band;
     }
   }
+  scheduleMappingSync();
 }
 
 function setParamBandAmount(paramName, amount) {
   if (paramBandMappings[paramName]) {
     paramBandMappings[paramName].amount = amount;
   }
+  scheduleMappingSync();
 }
 
 function setParamBandThreshold(paramName, threshold) {
   if (paramBandMappings[paramName]) {
     paramBandMappings[paramName].threshold = threshold;
   }
+  scheduleMappingSync();
 }
 
 function setParamBandCurve(paramName, curve) {
   if (paramBandMappings[paramName]) {
     paramBandMappings[paramName].curve = parseInt(curve, 10) || 0;
   }
+  scheduleMappingSync();
 }
 
 function setParamBandSmoothing(paramName, smoothing) {
   if (paramBandMappings[paramName]) {
     paramBandMappings[paramName].smoothing = Math.max(0, Math.min(0.95, parseFloat(smoothing) || 0));
   }
+  scheduleMappingSync();
 }
 
 function applyAutomationCurve(value, curve) {
@@ -5306,11 +5419,12 @@ function updateBandModulatedParams(state) {
 
   autosaveSuppressed = true;
   try {
-  /* Main effect param modulation */
-  for (const [paramName, mapping] of Object.entries(paramBandMappings)) {
+  /* Main effect param modulation (only when the plugin can't do it) */
+  for (const [paramName, mapping] of Object.entries(backendMappingsSupported ? {} : paramBandMappings)) {
     if (activeEffect && activeParams.size && !activeParams.has(paramName)) continue;
     if (mapping.effect && mapping.effect !== activeEffect) continue;
-    let bandVal = bands[mapping.band] || 0;
+    const src = MAPPING_SOURCES[mapping.band];
+    let bandVal = src ? (src.state(state) || 0) : 0;
     /* Apply threshold: ignore audio below this level */
     const thr = mapping.threshold || 0;
     if (bandVal < thr) bandVal = 0;
@@ -5577,10 +5691,7 @@ function renderParams() {
         <select style="flex:1;font-size:11px;padding:2px 4px;background:var(--surface2);border:1px solid var(--border);color:var(--text);border-radius:4px"
           onchange="setParamBandMapping('${p.name}',parseInt(this.value));renderParamBandAmount('${p.name}',this.parentElement)">
           <option value="-1" ${!audioMapping ? 'selected' : ''}>None</option>
-          <option value="0" ${audioMapping && audioMapping.band === 0 ? 'selected' : ''}>Bass</option>
-          <option value="1" ${audioMapping && audioMapping.band === 1 ? 'selected' : ''}>Low-Mid</option>
-          <option value="2" ${audioMapping && audioMapping.band === 2 ? 'selected' : ''}>High-Mid</option>
-          <option value="3" ${audioMapping && audioMapping.band === 3 ? 'selected' : ''}>Treble</option>
+          ${MAPPING_SOURCES.map((src, i) => `<option value="${i}" ${audioMapping && audioMapping.band === i ? 'selected' : ''}>${src.label}</option>`).join('')}
         </select>
         <span id="paramBandAmountWrap_${p.name}"></span>
       </div>`;
@@ -7390,13 +7501,16 @@ function setMacrosFromUI() {
   const c = parseFloat(document.getElementById('macroChaos').value) / 100;
   const s = parseFloat(document.getElementById('macroSpeed').value) / 100;
   const co = parseFloat(document.getElementById('macroColor').value) / 100;
+  const re = parseFloat(document.getElementById('macroReact')?.value || '0') / 100;
+  const reLbl = document.getElementById('macroReactVal');
+  if (reLbl) reLbl.textContent = (re * 100).toFixed(0);
   document.getElementById('macroEnergyVal').textContent = (e * 100).toFixed(0);
   document.getElementById('macroChaosVal').textContent = (c * 100).toFixed(0);
   document.getElementById('macroSpeedVal').textContent = (s * 100).toFixed(0);
   document.getElementById('macroColorVal').textContent = (co * 100).toFixed(0);
   if (macroTimer) clearTimeout(macroTimer);
   macroTimer = setTimeout(() => {
-    sendRequest('SetMacros', { energy: e, chaos: c, speed: s, color: co });
+    sendRequest('SetMacros', { energy: e, chaos: c, speed: s, color: co, react: re });
   }, 70);
 }
 
@@ -7926,7 +8040,26 @@ function updateHeaderFft(state) {
   }
 }
 
+function setAudioAutoLevel(on) {
+  sendRequest('SetAudioControls', { auto_level: !!on, preserve_response: true });
+  scheduleAutosave();
+}
+
+function updateAudioFeatureMeters(state) {
+  const set = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.style.setProperty('--v', Math.round(Math.max(0, Math.min(1, v || 0)) * 100) + '%');
+  };
+  set('afmKick', state.kick_onset);
+  set('afmSnare', state.snare_onset);
+  set('afmHat', state.hat_onset);
+  set('afmBeat', state.beat_pulse);
+  set('afmEnergy', state.energy);
+  set('afmDrop', state.drop);
+}
+
 function updateBeatPulse(state) {
+  updateAudioFeatureMeters(state);
   const dot = document.getElementById('beatPulseDot');
   if (!dot) return;
   const kick = state.kick_onset || 0;
@@ -7977,6 +8110,14 @@ async function syncProControlsFromServer() {
       document.getElementById('macroColor').value = Math.round(d.macro_color * 100);
       document.getElementById('macroColorVal').textContent = Math.round(d.macro_color * 100);
     }
+    if (typeof d.macro_react === 'number' && document.getElementById('macroReact')) {
+      document.getElementById('macroReact').value = Math.round(d.macro_react * 100);
+      document.getElementById('macroReactVal').textContent = Math.round(d.macro_react * 100);
+    }
+    if (typeof d.audio_auto_level === 'boolean') {
+      const al = document.getElementById('audioAutoLevel');
+      if (al) al.checked = d.audio_auto_level;
+    }
     if (typeof d.strobe_safety === 'number') {
       document.getElementById('strobeSafety').value = Math.round(d.strobe_safety * 100);
       document.getElementById('strobeSafetyVal').textContent = Math.round(d.strobe_safety * 100) + '%';
@@ -8008,7 +8149,9 @@ if (_origCaptureSettings) {
       chaos: parseFloat(document.getElementById('macroChaos')?.value || '0') / 100,
       speed: parseFloat(document.getElementById('macroSpeed')?.value || '50') / 100,
       color: parseFloat(document.getElementById('macroColor')?.value || '50') / 100,
+      react: parseFloat(document.getElementById('macroReact')?.value || '0') / 100,
     };
+    s.audio_auto_level = document.getElementById('audioAutoLevel')?.checked !== false;
     s.strobe_safety = parseFloat(document.getElementById('strobeSafety')?.value || '100') / 100;
     {
       const enabledEl = document.getElementById('settingsStrobeRateLimitEnabled');
@@ -8053,6 +8196,7 @@ if (_origApplyProfile) {
       setSlider('macroChaos', 'macroChaosVal', m.chaos ?? 0);
       setSlider('macroSpeed', 'macroSpeedVal', m.speed ?? 0.5);
       setSlider('macroColor', 'macroColorVal', m.color ?? 0.5);
+      setSlider('macroReact', 'macroReactVal', m.react ?? 0);
       await sendRequest('SetMacros', m);
     }
     if (typeof settings.strobe_safety === 'number') {
@@ -8830,6 +8974,7 @@ function chainSelect(idx) {
   renderEffectChain();
   renderEffects();
   renderParams();
+  scheduleMappingSync();
 }
 
 function renderEffectChain() {
@@ -8879,6 +9024,7 @@ function chainSetEffect(idx, eid) {
   activeChainIndex = idx;
   activeBandIndex = -1;
   activeEffect = eid;
+  scheduleMappingSync();
   renderEffects();
   renderParams();
   chainSync();
@@ -9111,7 +9257,7 @@ function onMidiMessage(e) {
 
   const v = data2 / 127;
   if (binding.type === 'macro') {
-    const ids = ['macroEnergy','macroChaos','macroSpeed','macroColor'];
+    const ids = ['macroEnergy','macroChaos','macroSpeed','macroColor','macroReact'];
     const slider = document.getElementById(ids[binding.target] || '');
     if (slider) {
       slider.value = Math.round(v * 100);
@@ -9603,7 +9749,7 @@ function _midiAttachClickListener(elementId, target) {
 }
 setTimeout(() => {
   /* Macros */
-  ['macroEnergy','macroChaos','macroSpeed','macroColor'].forEach((id, i) => {
+  ['macroEnergy','macroChaos','macroSpeed','macroColor','macroReact'].forEach((id, i) => {
     _midiAttachClickListener(id, { type: 'macro', target: i });
   });
   /* Quantize buttons */

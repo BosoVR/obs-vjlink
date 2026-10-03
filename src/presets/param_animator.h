@@ -66,6 +66,19 @@ void vjlink_animator_clear(void);
  * Thread-safe. */
 void vjlink_animator_release_param(int chain_slot, const char *param_name);
 
+/* Live audio mappings from the Web UI for one chain slot and effect.
+ * Replaces that slot's previous UI mappings (n = 0 removes them).
+ * Preset changes and effect switches keep them; they only apply while
+ * the slot shows effect_id. Thread-safe. Returns how many were set. */
+int vjlink_animator_set_ui_mappings(int chain_slot, const char *effect_id,
+                                    const struct vjlink_anim_binding *list,
+                                    int count);
+
+/* A manual value for a param (SetParam): ends preset animations of it
+ * and moves the base of a UI mapping. Thread-safe. */
+void vjlink_animator_manual_value(int chain_slot, const char *param_name,
+                                  float value);
+
 /* Write animated values into the compositor chain (graphics thread) */
 void vjlink_animator_apply(struct vjlink_compositor *comp);
 
