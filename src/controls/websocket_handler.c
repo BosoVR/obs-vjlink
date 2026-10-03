@@ -2,13 +2,16 @@
 #include "hotkey_manager.h"
 #include "vjlink_context.h"
 #include "presets/preset_manager.h"
+#include "presets/param_animator.h"
 #include "rendering/band_effects.h"
+#include "rendering/effect_system.h"
 #include "controls/source_trigger.h"
 #include "controls/osc_sender.h"
 #include "rendering/media_layer.h"
 #include "state/vjlink_state.h"
 #include "presets/cjson/cJSON.h"
 #include <obs-module.h>
+#include <util/platform.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -130,26 +133,35 @@ static void handle_set_preset(obs_data_t *request_data,
 		ctx->effect_pending = true;
 		ctx->active_preset_index = -1;
 		vjlink_preset_set_index(-1); /* Clear hotkey index too */
+		vjlink_animator_clear();
 		obs_data_set_bool(response_data, "success", true);
 		blog(LOG_INFO, "[VJLink] WebSocket: preset/effect cleared");
 		return;
 	}
 
-	/* Find preset and set its first effect on the compositor */
-	bool ok = vjlink_preset_apply_by_name(name);
-	if (ok) {
-		/* Find preset to get its effect chain */
-		struct vjlink_preset *preset = vjlink_preset_find(name);
-		if (preset && preset->chain_length > 0) {
-			strncpy(ctx->pending_effect,
-			        preset->chain[0].effect_id,
-			        sizeof(ctx->pending_effect) - 1);
-			ctx->effect_pending = true;
+	/* Resolve by display name or id and apply the full preset chain
+	 * (all layers, blend modes and params) via the hotkey index so
+	 * Next/Prev continue from here and GetState reports it. */
+	int found = -1;
+	uint32_t count = vjlink_preset_get_count();
+	for (uint32_t i = 0; i < count; i++) {
+		struct vjlink_preset *p = vjlink_preset_get(i);
+		if (p && (strcmp(p->name, name) == 0 || strcmp(p->id, name) == 0)) {
+			found = (int)i;
+			break;
 		}
+	}
+
+	bool ok = found >= 0;
+	if (ok) {
+		vjlink_preset_set_index(found);
 		blog(LOG_INFO,
 		     "[VJLink] WebSocket: preset set to '%s'", name);
+	} else {
+		obs_data_set_string(response_data, "error", "Preset not found");
 	}
 	obs_data_set_bool(response_data, "success", ok);
+	obs_data_set_int(response_data, "preset_index", found);
 }
 
 static void handle_set_effect_direct(obs_data_t *request_data,
@@ -173,8 +185,10 @@ static void handle_set_effect_direct(obs_data_t *request_data,
 		ctx->effect_pending = true;
 		ctx->pending_effect_quantize = quantize;
 		ctx->pending_effect_beat_anchor = ctx->beat_count;
+		ctx->pending_effect_since_ns = os_gettime_ns();
 		ctx->active_preset_index = -1;
 		vjlink_preset_set_index(-1);
+		vjlink_animator_clear();
 		obs_data_set_bool(response_data, "success", true);
 		obs_data_set_int(response_data, "quantize", quantize);
 		blog(LOG_INFO, "[VJLink] WebSocket: effect cleared (q=%d)", quantize);
@@ -186,8 +200,10 @@ static void handle_set_effect_direct(obs_data_t *request_data,
 	ctx->effect_pending = true;
 	ctx->pending_effect_quantize = quantize;
 	ctx->pending_effect_beat_anchor = ctx->beat_count;
+	ctx->pending_effect_since_ns = os_gettime_ns();
 	ctx->active_preset_index = -1;
 	vjlink_preset_set_index(-1);
+	vjlink_animator_clear();
 	obs_data_set_bool(response_data, "success", true);
 	obs_data_set_int(response_data, "quantize", quantize);
 	blog(LOG_INFO, "[VJLink] WebSocket: effect '%s' (q=%d)", effect_id, quantize);
@@ -211,22 +227,55 @@ static void handle_set_param(obs_data_t *request_data,
 		/*
 		 * Queue the param change for the render thread.
 		 * Can't call gs_effect_set_* from the websocket thread.
+		 * Optional "chain_index" targets a stacked layer (default 0).
 		 */
-		struct vjlink_context *ctx = vjlink_get_context();
-		pthread_mutex_lock(&ctx->mutex);
-		bool queued = vjlink_pending_param_push(
-			ctx->pending_params, &ctx->pending_param_count,
-			VJLINK_MAX_PENDING_PARAMS, chain_index, param, (float)value);
-		pthread_mutex_unlock(&ctx->mutex);
+		/* A manual value takes over from a preset animation */
+		vjlink_animator_release_param(chain_index, param);
+		bool queued = vjlink_queue_param(chain_index, param, (float)value);
 		obs_data_set_bool(response_data, "success", queued);
 		obs_data_set_int(response_data, "chain_index", chain_index);
 		if (!queued)
-			obs_data_set_string(response_data, "error", "Parameter queue full");
+			obs_data_set_string(response_data, "error",
+			                    "Param queue full");
 	} else {
 		obs_data_set_bool(response_data, "success", false);
 		obs_data_set_string(response_data, "error",
 		                    "Missing param name");
 	}
+}
+
+/* Batch version of SetParam: { "params": [ { "param", "value",
+ * "chain_index"? }, ... ] }. One round trip instead of one per value
+ * (pads, profiles, text effects send dozens). */
+static void handle_set_params(obs_data_t *request_data,
+                              obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	obs_data_array_t *arr = obs_data_get_array(request_data, "params");
+	if (!arr) {
+		obs_data_set_bool(response_data, "success", false);
+		obs_data_set_string(response_data, "error", "Missing 'params' array");
+		return;
+	}
+
+	size_t n = obs_data_array_count(arr);
+	int queued = 0;
+	for (size_t i = 0; i < n; i++) {
+		obs_data_t *e = obs_data_array_item(arr, i);
+		const char *param = obs_data_get_string(e, "param");
+		int chain_index = (int)obs_data_get_int(e, "chain_index");
+		if (param && *param && chain_index >= 0 && chain_index < VJLINK_MAX_CHAIN) {
+			vjlink_animator_release_param(chain_index, param);
+			if (vjlink_queue_param(chain_index, param,
+			                       (float)obs_data_get_double(e, "value")))
+				queued++;
+		}
+		obs_data_release(e);
+	}
+	obs_data_array_release(arr);
+
+	obs_data_set_bool(response_data, "success", queued == (int)n);
+	obs_data_set_int(response_data, "queued", queued);
 }
 
 static void handle_next_preset(obs_data_t *request_data,
@@ -392,6 +441,38 @@ static void handle_get_state(obs_data_t *request_data,
 	                 ctx->pending_effect_quantize);
 
 	obs_data_set_int(response_data, "quality", ctx->gpu_quality);
+
+	/* Diagnostics + toggle state for the Web UI */
+	obs_data_set_double(response_data, "render_fps", (double)ctx->render_fps);
+	obs_data_set_double(response_data, "audio_hop_hz", (double)ctx->audio_hop_hz);
+	obs_data_set_bool(response_data, "transparent_bg", ctx->state_transparent_bg);
+	obs_data_set_bool(response_data, "debug_overlay", ctx->state_debug_overlay);
+	{
+		/* Real FFT spectrum: 64 bins as 2-digit hex (0..255) */
+		static const char hex[] = "0123456789abcdef";
+		char spec[VJLINK_SPECTRUM_BINS * 2 + 1];
+		for (int i = 0; i < VJLINK_SPECTRUM_BINS; i++) {
+			float v = ctx->spectrum[i];
+			int b = (int)(v * 255.0f + 0.5f);
+			if (b < 0) b = 0;
+			if (b > 255) b = 255;
+			spec[i * 2] = hex[b >> 4];
+			spec[i * 2 + 1] = hex[b & 15];
+		}
+		spec[VJLINK_SPECTRUM_BINS * 2] = '\0';
+		obs_data_set_string(response_data, "spectrum", spec);
+	}
+	{
+		bool osc_on = false;
+		char osc_host[64];
+		int osc_port = 0, osc_rate = 0;
+		vjlink_osc_get_config(&osc_on, osc_host, sizeof(osc_host),
+		                      &osc_port, &osc_rate);
+		obs_data_set_bool(response_data, "osc_enabled", osc_on);
+		obs_data_set_string(response_data, "osc_host", osc_host);
+		obs_data_set_int(response_data, "osc_port", osc_port);
+		obs_data_set_int(response_data, "osc_rate", osc_rate);
+	}
 
 	/* LFO values */
 	obs_data_t *lfo_data = obs_data_create();
@@ -1062,12 +1143,11 @@ static void handle_get_scene_sources(obs_data_t *request_data,
 		obs_enum_scenes(enum_all_sources_cb, &sed);
 	}
 
+	blog(LOG_INFO, "[VJLink] GetSceneSources: found %u scenes",
+	     (uint32_t)obs_data_array_count(sed.scenes_arr));
+
 	obs_data_set_array(response_data, "scenes", sed.scenes_arr);
 	obs_data_array_release(sed.scenes_arr);
-
-	blog(LOG_INFO, "[VJLink] GetSceneSources: found %u scenes",
-	     (uint32_t)obs_data_array_count(
-	         obs_data_get_array(response_data, "scenes")));
 }
 
 /* --- Sensitivity --- */
@@ -1085,12 +1165,14 @@ static void handle_set_sensitivity(obs_data_t *request_data,
 		ctx->band_sensitivity[band] = (float)value;
 		obs_data_set_bool(response_data, "success", true);
 	} else if (band == -1) {
-		/* Set all bands at once */
+		/* Set all bands at once (0 = mute is valid) */
 		for (int i = 0; i < 4; i++) {
 			char key[16];
 			snprintf(key, sizeof(key), "band_%d", i);
+			if (!obs_data_has_user_value(request_data, key))
+				continue;
 			double v = obs_data_get_double(request_data, key);
-			if (v > 0.0 && v <= 5.0)
+			if (v >= 0.0 && v <= 5.0)
 				ctx->band_sensitivity[i] = (float)v;
 		}
 		obs_data_set_bool(response_data, "success", true);
@@ -1135,7 +1217,8 @@ static void handle_set_audio_controls(obs_data_t *request_data,
 	                                (double)ctx->hat_onset_threshold,
 	                                (double)ctx->onset_boost,
 	                                (double)ctx->peak_decay_rate);
-	vjlink_state_save_default();
+	/* Slider drags send many requests: coalesce the file write */
+	vjlink_state_request_save();
 
 	obs_data_set_bool(response_data, "success", true);
 	obs_data_set_double(response_data, "audio_master_gain",
@@ -1214,7 +1297,8 @@ static void handle_set_audio_response(obs_data_t *request_data,
 	                                kick_threshold, snare_threshold,
 	                                hat_threshold, onset_boost,
 	                                peak_decay);
-	vjlink_state_save_default();
+	/* Slider drags send many requests: coalesce the file write */
+	vjlink_state_request_save();
 
 	obs_data_set_bool(response_data, "success", true);
 	obs_data_set_string(response_data, "profile",
@@ -1250,10 +1334,11 @@ static void handle_set_chain(obs_data_t *request_data,
 	}
 
 	size_t n = obs_data_array_count(arr);
-	if (n > 8) n = 8;
+	if (n > VJLINK_MAX_CHAIN) n = VJLINK_MAX_CHAIN;
 
 	/* Stash the new chain in the context — it will be applied on
 	 * the render thread (we can't touch the compositor here). */
+	pthread_mutex_lock(&ctx->mutex);
 	ctx->pending_chain_count = (int)n;
 	for (size_t i = 0; i < n; i++) {
 		obs_data_t *e = obs_data_array_item(arr, i);
@@ -1261,13 +1346,27 @@ static void handle_set_chain(obs_data_t *request_data,
 		strncpy(ctx->pending_chain[i].effect_id, id ? id : "",
 		        sizeof(ctx->pending_chain[i].effect_id) - 1);
 		ctx->pending_chain[i].effect_id[63] = '\0';
-		ctx->pending_chain[i].blend_mode = (int)obs_data_get_int(e, "blend_mode");
-		ctx->pending_chain[i].blend_alpha = (float)obs_data_get_double(e, "blend_alpha");
-		if (ctx->pending_chain[i].blend_alpha <= 0.0f)
-			ctx->pending_chain[i].blend_alpha = 1.0f;
+		int mode = (int)obs_data_get_int(e, "blend_mode");
+		if (mode < VJLINK_BLEND_NORMAL || mode > VJLINK_BLEND_SCREEN)
+			mode = VJLINK_BLEND_NORMAL;
+		ctx->pending_chain[i].blend_mode = mode;
+		/* Missing alpha = fully opaque; an explicit 0 is a valid
+		 * (muted) layer opacity and must not snap back to 1. */
+		double alpha = obs_data_has_user_value(e, "blend_alpha")
+			? obs_data_get_double(e, "blend_alpha") : 1.0;
+		if (alpha < 0.0) alpha = 0.0;
+		if (alpha > 1.0) alpha = 1.0;
+		ctx->pending_chain[i].blend_alpha = (float)alpha;
 		obs_data_release(e);
 	}
 	ctx->pending_chain_replace = true;
+	/* Queued params targeted the old chain layout */
+	ctx->pending_param_count = 0;
+	ctx->effect_pending = false;
+	pthread_mutex_unlock(&ctx->mutex);
+	ctx->active_preset_index = -1;
+	vjlink_preset_set_index(-1);
+	vjlink_animator_clear();
 	obs_data_array_release(arr);
 
 	obs_data_set_bool(response_data, "success", true);
@@ -1351,6 +1450,11 @@ static void handle_set_macros(obs_data_t *request_data,
 		ctx->strobe_rate_limit_hz = (float)(v < 0 ? 0 : (v > 40 ? 40 : v));
 		ctx->strobe_rate_limit_pending = true;
 	}
+	/* Keep the safety settings in the persisted backend state; they
+	 * were reset to defaults on every OBS restart before. */
+	vjlink_state_set_strobe((double)ctx->strobe_safety_max,
+	                        (double)ctx->strobe_rate_limit_hz);
+	vjlink_state_request_save();
 
 	obs_data_set_bool(response_data, "success", true);
 }
@@ -1427,6 +1531,70 @@ static void handle_set_band_param(obs_data_t *request_data,
 	obs_data_set_bool(response_data, "success", false);
 }
 
+/* Batch version of SetBandParam: { "band", "params": [ { "param",
+ * "value" }, ... ] } */
+static void handle_set_band_params(obs_data_t *request_data,
+                                   obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	int band = (int)obs_data_get_int(request_data, "band");
+	struct vjlink_context *ctx = vjlink_get_context();
+	struct vjlink_band_effects *bfx = ctx->active_band_fx;
+	obs_data_array_t *arr = obs_data_get_array(request_data, "params");
+
+	if (!bfx || band < 0 || band >= VJLINK_NUM_BANDS || !arr ||
+	    !bfx->slots[band].entry) {
+		obs_data_array_release(arr);
+		obs_data_set_bool(response_data, "success", false);
+		return;
+	}
+
+	struct vjlink_band_slot *slot = &bfx->slots[band];
+	size_t n = obs_data_array_count(arr);
+	int matched = 0;
+	for (size_t i = 0; i < n; i++) {
+		obs_data_t *e = obs_data_array_item(arr, i);
+		const char *param = obs_data_get_string(e, "param");
+		for (uint32_t k = 0; param && k < slot->entry->param_count; k++) {
+			if (strcmp(slot->entry->params[k].name, param) == 0) {
+				float v = (float)obs_data_get_double(e, "value");
+				slot->requested_param_values[k][0] = v;
+				slot->param_values[k][0] =
+					vjlink_strobe_limit_rate(param, v);
+				matched++;
+				break;
+			}
+		}
+		obs_data_release(e);
+	}
+	obs_data_array_release(arr);
+
+	obs_data_set_bool(response_data, "success", true);
+	obs_data_set_int(response_data, "matched", matched);
+}
+
+/* Compile effects ahead of use: { "effects": [ "id", ... ] } or
+ * [ { "effect_id": "id" }, ... ]. One per rendered frame. */
+static void handle_prewarm_effects(obs_data_t *request_data,
+                                   obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	obs_data_array_t *arr = obs_data_get_array(request_data, "effects");
+	size_t n = arr ? obs_data_array_count(arr) : 0;
+	for (size_t i = 0; i < n; i++) {
+		obs_data_t *e = obs_data_array_item(arr, i);
+		const char *id = obs_data_get_string(e, "effect_id");
+		if (!id || !*id)
+			id = obs_data_get_string(e, "value");
+		if (id && *id && vjlink_effect_system_find(id))
+			vjlink_queue_prewarm(id);
+		obs_data_release(e);
+	}
+	obs_data_array_release(arr);
+	obs_data_set_bool(response_data, "success", true);
+	obs_data_set_int(response_data, "queued", (long long)n);
+}
+
 /* --- Logo + Transparent BG --- */
 
 static void handle_set_logo(obs_data_t *request_data,
@@ -1464,6 +1632,18 @@ static void handle_set_logo(obs_data_t *request_data,
 	}
 }
 
+static void handle_set_debug_overlay(obs_data_t *request_data,
+                                     obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	/* Applied on the render thread like SetTransparentBg; works for any
+	 * compositor source name (the UI used to guess the name). */
+	struct vjlink_context *ctx = vjlink_get_context();
+	ctx->pending_debug_overlay = obs_data_get_bool(request_data, "enabled");
+	ctx->debug_overlay_pending = true;
+	obs_data_set_bool(response_data, "success", true);
+}
+
 static void handle_set_logo_mesh(obs_data_t *request_data,
                                  obs_data_t *response_data, void *priv)
 {
@@ -1476,7 +1656,7 @@ static void handle_set_logo_mesh(obs_data_t *request_data,
 	/* Accept only the workshop's bounded binary format. The full mesh is
 	 * validated before replacing the graphics resource on the render thread. */
 	if (path[0]) {
-		FILE *file = fopen(path, "rb");
+		FILE *file = os_fopen(path, "rb");
 		char magic[8] = {0};
 		bool valid = file && fread(magic, 1, 8, file) == 8 &&
 		             memcmp(magic, "VJMESH1\0", 8) == 0;
@@ -1507,82 +1687,100 @@ static void handle_set_transparent_bg(obs_data_t *request_data,
 
 /* --- Init / Shutdown --- */
 
+static int g_request_count = 0;
+
+/* Counts what was really registered so the log identifies the build */
+static void register_request(const char *type, ws_request_cb_fn cb,
+                             void *priv)
+{
+	if (vendor_request_register(g_vendor, type, cb, priv))
+		g_request_count++;
+}
+
 static void register_all_requests(void)
 {
-	vendor_request_register(g_vendor, "SetPreset",
-	                        handle_set_preset, NULL);
-	vendor_request_register(g_vendor, "SetParam",
-	                        handle_set_param, NULL);
-	vendor_request_register(g_vendor, "SetLogoMesh",
-	                        handle_set_logo_mesh, NULL);
-	vendor_request_register(g_vendor, "NextPreset",
-	                        handle_next_preset, NULL);
-	vendor_request_register(g_vendor, "PrevPreset",
-	                        handle_prev_preset, NULL);
-	vendor_request_register(g_vendor, "TapBPM",
-	                        handle_tap_bpm, NULL);
-	vendor_request_register(g_vendor, "Blackout",
-	                        handle_blackout, NULL);
-	vendor_request_register(g_vendor, "GetState",
-	                        handle_get_state, NULL);
-	vendor_request_register(g_vendor, "GetFullState",
-	                        handle_get_full_state, NULL);
-	vendor_request_register(g_vendor, "SetFullState",
-	                        handle_set_full_state, NULL);
-	vendor_request_register(g_vendor, "SaveState",
-	                        handle_save_state, NULL);
-	vendor_request_register(g_vendor, "LoadState",
-	                        handle_load_state, NULL);
-	vendor_request_register(g_vendor, "ListProfiles",
-	                        handle_list_profiles, NULL);
-	vendor_request_register(g_vendor, "SaveProfileV2",
-	                        handle_save_profile_v2, NULL);
-	vendor_request_register(g_vendor, "LoadProfileV2",
-	                        handle_load_profile_v2, NULL);
-	vendor_request_register(g_vendor, "DeleteProfileV2",
-	                        handle_delete_profile_v2, NULL);
-	vendor_request_register(g_vendor, "SetBandEffect",
-	                        handle_set_band_effect, NULL);
-	vendor_request_register(g_vendor, "GetBandEffects",
-	                        handle_get_band_effects, NULL);
-	vendor_request_register(g_vendor, "SetSourceTrigger",
-	                        handle_set_source_trigger, NULL);
-	vendor_request_register(g_vendor, "GetSourceTriggers",
-	                        handle_get_source_triggers, NULL);
-	vendor_request_register(g_vendor, "SetMediaLayer",
-	                        handle_set_media_layer, NULL);
-	vendor_request_register(g_vendor, "GetMediaLayers",
-	                        handle_get_media_layers, NULL);
-	vendor_request_register(g_vendor, "SetEffect",
-	                        handle_set_effect_direct, NULL);
-	vendor_request_register(g_vendor, "GetSceneSources",
-	                        handle_get_scene_sources, NULL);
-	vendor_request_register(g_vendor, "SetSensitivity",
-	                        handle_set_sensitivity, NULL);
-	vendor_request_register(g_vendor, "SetAudioControls",
-	                        handle_set_audio_controls, NULL);
-	vendor_request_register(g_vendor, "SetAudioResponse",
-	                        handle_set_audio_response, NULL);
-	vendor_request_register(g_vendor, "SetChain",
-	                        handle_set_chain, NULL);
-	vendor_request_register(g_vendor, "SetOscConfig",
-	                        handle_set_osc_config, NULL);
-	vendor_request_register(g_vendor, "SetQuality",
-	                        handle_set_quality, NULL);
-	vendor_request_register(g_vendor, "SetPalette",
-	                        handle_set_palette, NULL);
-	vendor_request_register(g_vendor, "SetMacros",
-	                        handle_set_macros, NULL);
-	vendor_request_register(g_vendor, "SetPadState",
-	                        handle_set_pad_state, NULL);
-	vendor_request_register(g_vendor, "SetLogo",
-	                        handle_set_logo, NULL);
-	vendor_request_register(g_vendor, "SetTransparentBg",
-	                        handle_set_transparent_bg, NULL);
-	vendor_request_register(g_vendor, "SetBandParam",
-	                        handle_set_band_param, NULL);
-	vendor_request_register(g_vendor, "SetBandOrder",
-	                        handle_set_band_order, NULL);
+	register_request("SetPreset",
+	                 handle_set_preset, NULL);
+	register_request("SetParam",
+	                 handle_set_param, NULL);
+	register_request("SetParams",
+	                 handle_set_params, NULL);
+	register_request("PrewarmEffects",
+	                 handle_prewarm_effects, NULL);
+	register_request("SetBandParams",
+	                 handle_set_band_params, NULL);
+	register_request("SetLogoMesh",
+	                 handle_set_logo_mesh, NULL);
+	register_request("NextPreset",
+	                 handle_next_preset, NULL);
+	register_request("PrevPreset",
+	                 handle_prev_preset, NULL);
+	register_request("TapBPM",
+	                 handle_tap_bpm, NULL);
+	register_request("Blackout",
+	                 handle_blackout, NULL);
+	register_request("GetState",
+	                 handle_get_state, NULL);
+	register_request("GetFullState",
+	                 handle_get_full_state, NULL);
+	register_request("SetFullState",
+	                 handle_set_full_state, NULL);
+	register_request("SaveState",
+	                 handle_save_state, NULL);
+	register_request("LoadState",
+	                 handle_load_state, NULL);
+	register_request("ListProfiles",
+	                 handle_list_profiles, NULL);
+	register_request("SaveProfileV2",
+	                 handle_save_profile_v2, NULL);
+	register_request("LoadProfileV2",
+	                 handle_load_profile_v2, NULL);
+	register_request("DeleteProfileV2",
+	                 handle_delete_profile_v2, NULL);
+	register_request("SetBandEffect",
+	                 handle_set_band_effect, NULL);
+	register_request("GetBandEffects",
+	                 handle_get_band_effects, NULL);
+	register_request("SetSourceTrigger",
+	                 handle_set_source_trigger, NULL);
+	register_request("GetSourceTriggers",
+	                 handle_get_source_triggers, NULL);
+	register_request("SetMediaLayer",
+	                 handle_set_media_layer, NULL);
+	register_request("GetMediaLayers",
+	                 handle_get_media_layers, NULL);
+	register_request("SetEffect",
+	                 handle_set_effect_direct, NULL);
+	register_request("GetSceneSources",
+	                 handle_get_scene_sources, NULL);
+	register_request("SetSensitivity",
+	                 handle_set_sensitivity, NULL);
+	register_request("SetAudioControls",
+	                 handle_set_audio_controls, NULL);
+	register_request("SetAudioResponse",
+	                 handle_set_audio_response, NULL);
+	register_request("SetChain",
+	                 handle_set_chain, NULL);
+	register_request("SetOscConfig",
+	                 handle_set_osc_config, NULL);
+	register_request("SetQuality",
+	                 handle_set_quality, NULL);
+	register_request("SetPalette",
+	                 handle_set_palette, NULL);
+	register_request("SetMacros",
+	                 handle_set_macros, NULL);
+	register_request("SetPadState",
+	                 handle_set_pad_state, NULL);
+	register_request("SetLogo",
+	                 handle_set_logo, NULL);
+	register_request("SetTransparentBg",
+	                 handle_set_transparent_bg, NULL);
+	register_request("SetDebugOverlay",
+	                 handle_set_debug_overlay, NULL);
+	register_request("SetBandParam",
+	                 handle_set_band_param, NULL);
+	register_request("SetBandOrder",
+	                 handle_set_band_order, NULL);
 }
 
 void vjlink_websocket_init(void)
@@ -1599,11 +1797,13 @@ void vjlink_websocket_init(void)
 		return;
 	}
 
+	g_request_count = 0;
 	register_all_requests();
 	g_ws_available = true;
 
 	blog(LOG_INFO,
-	     "[VJLink] WebSocket vendor registered (30 request types)");
+	     "[VJLink] WebSocket vendor registered (%d request types)",
+	     g_request_count);
 }
 
 /* Called after all OBS modules have loaded (from plugin post-load event) */
@@ -1620,11 +1820,13 @@ void vjlink_websocket_late_init(void)
 		return;
 	}
 
+	g_request_count = 0;
 	register_all_requests();
 	g_ws_available = true;
 
 	blog(LOG_INFO,
-	     "[VJLink] WebSocket vendor registered late (30 request types)");
+	     "[VJLink] WebSocket vendor registered late (%d request types)",
+	     g_request_count);
 }
 
 void vjlink_websocket_shutdown(void)

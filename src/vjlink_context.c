@@ -1,7 +1,9 @@
 #include "vjlink_context.h"
 #include "rendering/strobe_limiter.h"
 #include <string.h>
+#include <math.h>
 #include <obs-module.h>
+#include <util/platform.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -156,11 +158,65 @@ void vjlink_check_gpu_caps(void)
 	     ctx->gpu_quality == VJLINK_GPU_MEDIUM ? "Medium" : "Low");
 }
 
+void vjlink_audio_watchdog(float seconds)
+{
+	struct vjlink_context *ctx = &g_vjlink_ctx;
+	uint64_t last = ctx->audio_last_ns;
+	uint64_t now = os_gettime_ns();
+
+	if (last && now - last < 300000000ULL)
+		return;
+	if (seconds <= 0.0f || seconds > 1.0f)
+		seconds = 1.0f / 60.0f;
+
+	/* ~0.15 s time constant, frame-rate independent */
+	float k = expf(-seconds / 0.15f);
+	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
+		ctx->bands[i] *= k;
+		ctx->bands_peak[i] *= k;
+		ctx->bands_raw[i] *= k;
+	}
+	for (int i = 0; i < VJLINK_SPECTRUM_BINS; i++)
+		ctx->spectrum[i] *= k;
+	ctx->rms *= k;
+	ctx->onset_strength *= k;
+	ctx->kick_onset *= k;
+	ctx->snare_onset *= k;
+	ctx->hat_onset *= k;
+	ctx->audio_hop_hz = 0.0f;
+
+	/* No beat without audio: stop beat-synced pulsing after 2 s */
+	if (!last || now - last > 2000000000ULL) {
+		ctx->bpm = 0.0f;
+		ctx->beat_confidence = 0.0f;
+	}
+}
+
 void vjlink_tick_time(float seconds)
 {
 	struct vjlink_context *ctx = &g_vjlink_ctx;
-	if (seconds > 0.0f && seconds < 1.0f)
-		ctx->elapsed_time += seconds;
+
+	/* Every compositor source ticks; advance the shared clock only once
+	 * per OBS frame or time runs N times faster with N sources. */
+	uint64_t frame_ts = obs_get_video_frame_time();
+	if (frame_ts && frame_ts == ctx->last_tick_frame_ts)
+		return;
+	ctx->last_tick_frame_ts = frame_ts;
+
+	vjlink_audio_watchdog(seconds);
+
+	if (seconds > 0.0f && seconds < 1.0f) {
+		ctx->elapsed_time_d += (double)seconds;
+		ctx->elapsed_time = (float)ctx->elapsed_time_d;
+
+		/* SPEED macro: 0 -> 0.25x, 0.5 -> 1x, 1 -> 4x */
+		float s = ctx->macro_speed;
+		if (s < 0.0f) s = 0.0f;
+		if (s > 1.0f) s = 1.0f;
+		double mult = pow(4.0, (double)(s * 2.0f - 1.0f));
+		ctx->fx_time_d += (double)seconds * mult;
+		ctx->fx_time = (float)ctx->fx_time_d;
+	}
 }
 
 void vjlink_context_log_shader_error(const char *msg)
@@ -172,6 +228,60 @@ void vjlink_context_log_shader_error(const char *msg)
 	ctx->shader_errors[idx][255] = '\0';
 	ctx->shader_error_write = (ctx->shader_error_write + 1) & 7;
 	ctx->shader_error_count++;
+}
+
+bool vjlink_queue_param(int chain_index, const char *name, float value)
+{
+	struct vjlink_context *ctx = &g_vjlink_ctx;
+	bool ok = false;
+
+	if (!ctx->initialized || !name || !*name)
+		return false;
+
+	pthread_mutex_lock(&ctx->mutex);
+	int count = ctx->pending_param_count;
+	for (int i = 0; i < count; i++) {
+		if (ctx->pending_params[i].chain_index == chain_index &&
+		    strcmp(ctx->pending_params[i].name, name) == 0) {
+			ctx->pending_params[i].value = value;
+			ok = true;
+			break;
+		}
+	}
+	if (!ok && count < VJLINK_MAX_PENDING_PARAMS) {
+		strncpy(ctx->pending_params[count].name, name,
+		        sizeof(ctx->pending_params[count].name) - 1);
+		ctx->pending_params[count].name[
+			sizeof(ctx->pending_params[count].name) - 1] = '\0';
+		ctx->pending_params[count].value = value;
+		ctx->pending_params[count].chain_index = chain_index;
+		ctx->pending_param_count = count + 1;
+		ok = true;
+	}
+	pthread_mutex_unlock(&ctx->mutex);
+	return ok;
+}
+
+void vjlink_queue_prewarm(const char *effect_id)
+{
+	struct vjlink_context *ctx = &g_vjlink_ctx;
+	if (!ctx->initialized || !effect_id || !*effect_id)
+		return;
+
+	pthread_mutex_lock(&ctx->mutex);
+	bool dup = false;
+	for (int i = 0; i < ctx->prewarm_count; i++) {
+		if (strcmp(ctx->prewarm_ids[i], effect_id) == 0) {
+			dup = true;
+			break;
+		}
+	}
+	if (!dup && ctx->prewarm_count < VJLINK_PREWARM_MAX) {
+		strncpy(ctx->prewarm_ids[ctx->prewarm_count], effect_id, 63);
+		ctx->prewarm_ids[ctx->prewarm_count][63] = '\0';
+		ctx->prewarm_count++;
+	}
+	pthread_mutex_unlock(&ctx->mutex);
 }
 
 float vjlink_strobe_limit_rate(const char *param_name, float value)

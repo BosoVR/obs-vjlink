@@ -28,6 +28,9 @@ struct vjlink_videowall_data {
 
 	/* Blit shader */
 	gs_effect_t   *blit_effect;
+	/* Throwaway target used to drive the compositor when it is not
+	 * rendered by any view this frame */
+	gs_texrender_t *drive_target;
 	bool           initialized;
 };
 
@@ -73,6 +76,8 @@ static void vjlink_videowall_destroy(void *data)
 	obs_enter_graphics();
 	if (wall->blit_effect)
 		gs_effect_destroy(wall->blit_effect);
+	if (wall->drive_target)
+		gs_texrender_destroy(wall->drive_target);
 	obs_leave_graphics();
 
 	free(wall);
@@ -174,10 +179,32 @@ static void vjlink_videowall_video_render(void *data, gs_effect_t *obs_effect)
 		wall->initialized = true;
 	}
 
+	/* Video walls typically sit in other scenes than the compositor. If
+	 * no view rendered the compositor yet this frame, render it here
+	 * (into a throwaway target; its result lands in compositor_output).
+	 * Before, the wall stayed black or frozen in that setup. */
+	if (ctx->compositor_weak &&
+	    ctx->compositor_frame_ts != obs_get_video_frame_time()) {
+		obs_source_t *comp_src = obs_weak_source_get_source(ctx->compositor_weak);
+		if (comp_src) {
+			if (!wall->drive_target)
+				wall->drive_target = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+			gs_texrender_reset(wall->drive_target);
+			if (wall->drive_target &&
+			    gs_texrender_begin(wall->drive_target, 16, 16)) {
+				uint32_t cw = obs_source_get_width(comp_src);
+				uint32_t ch = obs_source_get_height(comp_src);
+				gs_ortho(0.0f, (float)(cw ? cw : 16), 0.0f,
+				         (float)(ch ? ch : 16), -100.0f, 100.0f);
+				obs_source_video_render(comp_src);
+				gs_texrender_end(wall->drive_target);
+			}
+			obs_source_release(comp_src);
+		}
+	}
+
 	/* Get compositor output texture */
-	gs_texture_t *comp_tex = NULL;
-	if (ctx->compositor_output)
-		comp_tex = gs_texrender_get_texture(ctx->compositor_output);
+	gs_texture_t *comp_tex = ctx->compositor_output;
 
 	if (!comp_tex) {
 		/* No compositor output yet - draw black */

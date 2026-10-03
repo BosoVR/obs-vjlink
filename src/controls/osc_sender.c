@@ -10,6 +10,7 @@
 #include "osc_sender.h"
 #include "../vjlink_context.h"
 #include <obs-module.h>
+#include <util/platform.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -41,19 +42,14 @@ static struct {
 	struct sockaddr_in addr;
 	bool        addr_valid;
 	bool        winsock_init;
-	uint32_t    last_send_ms;
-	float       elapsed_ms;
+	uint64_t    next_send_ns;
 } g_osc = { 0 };
 
-static uint32_t now_ms(void)
+/* High-resolution clock: GetTickCount() ticks in ~15.6 ms steps on
+ * Windows, which turned 30 Hz into ~15-20 Hz at 30/60 fps */
+static uint64_t now_ns(void)
 {
-#ifdef _WIN32
-	return (uint32_t)GetTickCount();
-#else
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
-#endif
+	return os_gettime_ns();
 }
 
 bool vjlink_osc_init(void)
@@ -116,8 +112,13 @@ void vjlink_osc_configure(bool enabled, const char *host, int port, int rate_hz)
 	g_osc.addr.sin_port = htons((u_short)g_osc.port);
 	if (inet_pton(AF_INET, g_osc.host, &g_osc.addr.sin_addr) == 1) {
 		g_osc.addr_valid = true;
+	} else if (strcmp(g_osc.host, "localhost") == 0) {
+		inet_pton(AF_INET, "127.0.0.1", &g_osc.addr.sin_addr);
+		g_osc.addr_valid = true;
 	} else {
 		g_osc.addr_valid = false;
+		blog(LOG_WARNING, "[VJLink] OSC: invalid IPv4 host '%s'",
+		     g_osc.host);
 	}
 
 	if (enabled && !g_osc.sock) vjlink_osc_init();
@@ -211,15 +212,20 @@ void vjlink_osc_tick(void)
 	if (!g_osc.sock) {
 		if (!vjlink_osc_init()) return;
 	}
-	if (!g_osc.addr_valid) {
-		vjlink_osc_configure(g_osc.enabled, g_osc.host, g_osc.port, g_osc.rate_hz);
-		if (!g_osc.addr_valid) return;
-	}
+	/* Invalid host: vjlink_osc_configure() already logged it. Don't
+	 * re-run it here - that re-logged at every video tick (60x/s). */
+	if (!g_osc.addr_valid)
+		return;
 
-	uint32_t now = now_ms();
-	uint32_t interval = (g_osc.rate_hz > 0) ? (1000 / g_osc.rate_hz) : 33;
-	if (now - g_osc.last_send_ms < interval) return;
-	g_osc.last_send_ms = now;
+	/* Fixed schedule with half-tick tolerance so the configured rate
+	 * holds even when it equals the OBS frame rate */
+	uint64_t now = now_ns();
+	uint64_t interval = 1000000000ULL /
+		(uint64_t)(g_osc.rate_hz > 0 ? g_osc.rate_hz : 30);
+	if (now + interval / 4 < g_osc.next_send_ns) return;
+	g_osc.next_send_ns += interval;
+	if (g_osc.next_send_ns + interval < now)
+		g_osc.next_send_ns = now + interval; /* resync after a stall */
 
 	struct vjlink_context *ctx = vjlink_get_context();
 	char buf[256];

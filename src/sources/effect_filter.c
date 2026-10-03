@@ -4,6 +4,7 @@
 #include "audio/audio_texture.h"
 #include "ui/properties_builder.h"
 #include <obs-module.h>
+#include <stdio.h>
 
 /*
  * VJLink Effect Filter
@@ -26,9 +27,12 @@
  *     texrender_end(output_texrender)
  *
  *   Phase 3 - Output to OBS:
- *     process_filter_begin(OBS_NO_DIRECT_RENDERING)
- *     set output_tex on pass_through "image"
- *     process_filter_end(pass_through)    → result into OBS pipeline
+ *     draw output_tex with the default effect (sRGB-aware, like
+ *     libobs' render_filter_tex). A second process_filter_begin/end
+ *     pair must NOT be used here: process_filter_end binds its own
+ *     freshly re-rendered source texture to "image", which overwrote
+ *     the effect output (the filter showed the unprocessed source and
+ *     rendered the source twice per frame).
  */
 
 struct vjlink_effect_filter_data {
@@ -96,62 +100,9 @@ static void vjlink_effect_filter_destroy(void *data)
 static void read_custom_params(struct vjlink_effect_filter_data *filter,
                                obs_data_t *settings)
 {
-	if (!filter->entry)
-		return;
-
-	for (uint32_t i = 0; i < filter->entry->param_count; i++) {
-		struct vjlink_param_def *p = &filter->entry->params[i];
-		char prop_id[128];
-		snprintf(prop_id, sizeof(prop_id), "ep_%s", p->name);
-
-		/* Only read if user has set this value in OBS UI,
-		 * otherwise keep metadata defaults */
-		if (!obs_data_has_user_value(settings, prop_id))
-			continue;
-
-		switch (p->type) {
-		case VJLINK_PARAM_FLOAT:
-			filter->param_values[i][0] =
-				(float)obs_data_get_double(settings, prop_id);
-			break;
-		case VJLINK_PARAM_INT:
-			filter->param_values[i][0] =
-				(float)obs_data_get_int(settings, prop_id);
-			break;
-		case VJLINK_PARAM_BOOL:
-			filter->param_values[i][0] =
-				obs_data_get_bool(settings, prop_id) ? 1.0f : 0.0f;
-			break;
-		case VJLINK_PARAM_COLOR: {
-			long col = (long)obs_data_get_int(settings, prop_id);
-			filter->param_values[i][0] = ((col >>  0) & 0xFF) / 255.0f;
-			filter->param_values[i][1] = ((col >>  8) & 0xFF) / 255.0f;
-			filter->param_values[i][2] = ((col >> 16) & 0xFF) / 255.0f;
-			filter->param_values[i][3] = ((col >> 24) & 0xFF) / 255.0f;
-			break;
-		}
-		case VJLINK_PARAM_VEC2: {
-			char id_x[140], id_y[140];
-			snprintf(id_x, sizeof(id_x), "ep_%s_x", p->name);
-			snprintf(id_y, sizeof(id_y), "ep_%s_y", p->name);
-			filter->param_values[i][0] =
-				(float)obs_data_get_double(settings, id_x);
-			filter->param_values[i][1] =
-				(float)obs_data_get_double(settings, id_y);
-			break;
-		}
-		case VJLINK_PARAM_VEC4: {
-			for (int c = 0; c < 4; c++) {
-				char id_c[140];
-				snprintf(id_c, sizeof(id_c),
-				         "ep_%s_%d", p->name, c);
-				filter->param_values[i][c] =
-					(float)obs_data_get_double(settings, id_c);
-			}
-			break;
-		}
-		}
-	}
+	/* Only user-set values are read; metadata defaults stay otherwise */
+	vjlink_props_read_effect_params(settings, filter->entry,
+	                                filter->param_values);
 }
 
 static void vjlink_effect_filter_update(void *data, obs_data_t *settings)
@@ -164,8 +115,10 @@ static void vjlink_effect_filter_update(void *data, obs_data_t *settings)
 		filter->needs_update = true;
 	}
 
-	/* Read custom parameter values from UI sliders */
-	read_custom_params(filter, settings);
+	/* Read custom parameter values from UI sliders (effect changes are
+	 * read on the render thread after the new entry is resolved) */
+	if (!filter->needs_update)
+		read_custom_params(filter, settings);
 
 	/* Transparent background toggle */
 	filter->transparent_bg = obs_data_get_bool(settings, "transparent_bg");
@@ -184,6 +137,8 @@ static obs_properties_t *vjlink_effect_filter_properties(void *data)
 	/* Categorized effect dropdown */
 	vjlink_props_add_effect_list(props, "effect",
 		obs_module_text("VJLinkEffectFilter.Effect"));
+	obs_property_set_modified_callback(obs_properties_get(props, "effect"),
+		vjlink_props_effect_modified);
 
 	/* Dynamic effect parameters */
 	if (filter && filter->effect_id[0])
@@ -197,21 +152,8 @@ static void vjlink_effect_filter_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "effect", "");
 	obs_data_set_default_bool(settings, "transparent_bg", true);
 
-	/* Set defaults for all effect params across all effects.
-	 * OBS ignores defaults for keys that don't appear in properties. */
-	uint32_t count = vjlink_effect_system_get_count();
-	for (uint32_t e = 0; e < count; e++) {
-		struct vjlink_effect_entry *entry =
-			vjlink_effect_system_get_entry(e);
-		if (!entry) continue;
-		for (uint32_t i = 0; i < entry->param_count; i++) {
-			struct vjlink_param_def *p = &entry->params[i];
-			char prop_id[128];
-			snprintf(prop_id, sizeof(prop_id), "ep_%s", p->name);
-			obs_data_set_default_double(settings, prop_id,
-				(double)p->default_val[0]);
-		}
-	}
+	/* Defaults for all effect params (per-effect keys) */
+	vjlink_props_set_effect_param_defaults(settings);
 }
 
 /* Create or reset a texrender (never allocate per-frame) */
@@ -396,6 +338,17 @@ static void vjlink_effect_filter_video_render(void *data, gs_effect_t *obs_effec
 		if (filter->entry->p_has_input)
 			gs_effect_set_float(filter->entry->p_has_input, 1.0f);
 
+		/* Flash/strobe effects as filters: drive band_activation from
+		 * the loudest band like in the compositor chain (it was always
+		 * 0 here, so they never flashed) */
+		if (filter->entry->p_band_activation) {
+			float act = ctx->bands[0];
+			for (int b = 1; b < VJLINK_NUM_BANDS; b++)
+				if (ctx->bands[b] > act)
+					act = ctx->bands[b];
+			gs_effect_set_float(filter->entry->p_band_activation, act);
+		}
+
 		while (gs_effect_loop(filter->entry->effect, "Draw")) {
 			gs_draw_sprite(source_tex, 0, width, height);
 		}
@@ -405,9 +358,12 @@ static void vjlink_effect_filter_video_render(void *data, gs_effect_t *obs_effec
 
 	gs_texrender_end(filter->output_texrender);
 
-	/* Store the current source for next frame's prev_tex. */
-	copy_texture_to_texrender(&filter->prev_texrender, source_tex,
-	                          width, height);
+	/* Store the current source for next frame's prev_tex - only for
+	 * effects that read prev_tex (it was a full-res copy per frame for
+	 * every filter) */
+	if (filter->entry->p_prev_tex)
+		copy_texture_to_texrender(&filter->prev_texrender, source_tex,
+		                          width, height);
 
 	gs_texture_t *output_tex =
 		gs_texrender_get_texture(filter->output_texrender);
@@ -416,25 +372,35 @@ static void vjlink_effect_filter_video_render(void *data, gs_effect_t *obs_effec
 
 	/*
 	 * ===== Phase 3: Output to OBS pipeline =====
-	 * Second process_filter_begin/end pair to properly emit
-	 * our result through the OBS filter pipeline.
-	 * This handles alpha, color space, and compositing correctly.
+	 * Draw the effect result into the current target. Phase 1 captured
+	 * the source through the linear-sRGB path (this filter has
+	 * OBS_SOURCE_SRGB), so read it back the same way.
 	 */
-	if (!obs_source_process_filter_begin(filter->source, GS_RGBA,
-	                                     OBS_NO_DIRECT_RENDERING)) {
-		return;
-	}
-
-	/* Bind our output texture to the pass-through effect's "image" */
 	gs_effect_t *pass_through = obs_get_base_effect(OBS_EFFECT_DEFAULT);
 	if (!filter->cached_passthrough_image)
 		filter->cached_passthrough_image =
 			gs_effect_get_param_by_name(pass_through, "image");
-	if (filter->cached_passthrough_image)
-		gs_effect_set_texture(filter->cached_passthrough_image, output_tex);
+	if (!filter->cached_passthrough_image)
+		return;
 
-	obs_source_process_filter_end(filter->source, pass_through,
-	                               width, height);
+	const bool prev_srgb = gs_framebuffer_srgb_enabled();
+	gs_enable_framebuffer_srgb(true);
+	gs_effect_set_texture_srgb(filter->cached_passthrough_image, output_tex);
+
+	/* Many shaders write alpha = max(r,g,b). With OBS' default
+	 * SRCALPHA blend the dark areas were always see-through, so the
+	 * "Transparent Background" checkbox had no effect when turned off. */
+	gs_blend_state_push();
+	if (!filter->transparent_bg) {
+		gs_enable_blending(false);
+	}
+
+	while (gs_effect_loop(pass_through, "Draw")) {
+		gs_draw_sprite(output_tex, 0, width, height);
+	}
+
+	gs_blend_state_pop();
+	gs_enable_framebuffer_srgb(prev_srgb);
 }
 
 struct obs_source_info vjlink_effect_filter_info = {

@@ -4,6 +4,8 @@ Audio-reactive VJ visuals plugin for OBS Studio. Turn OBS into a real-time visua
 
 > **Session-Dokumentation 2026-08-26:** Alle Anforderungen und Umsetzungen der aktuellen Entwicklungswelle liegen im Ordner [`Session-2026-08-26/`](Session-2026-08-26/README.md) – darin `anweisungen/` (Boso-Anforderungen) und `ausfuehrungen/` (Analysen, Fixes, neue Effekte, Build-/Test-Anleitung).
 
+> **Session-Dokumentation 2026-10-03:** Bug-Review (BPM-Erkennung, Chain-Blending, Effekt-Filter, Presets, Threading, Performance) – siehe [`Session-2026-10-03/`](Session-2026-10-03/README.md).
+
 Inspired by [AudioLink](https://github.com/llealloo/vrc-udon-audio-link) for VRChat.
 
 ---

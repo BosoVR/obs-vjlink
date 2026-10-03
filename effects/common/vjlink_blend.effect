@@ -1,0 +1,90 @@
+/*
+ * VJLink - Internal layer blend helper (not a user effect)
+ *
+ * Technique "Blend":   composites `image` (layer) over `base_tex`
+ *                      (chain so far) with blend_mode + opacity.
+ *                      Used for stacked chain layers.
+ * Technique "Opacity": draws `image` scaled by `opacity`, encoded for the
+ *                      fixed-function blend state of `blend_mode`.
+ *                      Used for media layers.
+ *
+ * blend_mode: 0 = Normal, 1 = Add, 2 = Multiply, 3 = Screen
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d base_tex;
+uniform float opacity;
+uniform float blend_mode;
+
+sampler_state linearClamp {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertInOut {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut vert_out;
+    vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = vert_in.uv;
+    return vert_out;
+}
+
+float4 PSBlend(VertInOut vert_in) : TARGET
+{
+    float4 top  = image.Sample(linearClamp, vert_in.uv);
+    float4 base = base_tex.Sample(linearClamp, vert_in.uv);
+    float a = saturate(opacity);
+
+    float3 mixed = top.rgb;
+    if (blend_mode > 2.5)
+        mixed = 1.0 - (1.0 - base.rgb) * (1.0 - top.rgb);
+    else if (blend_mode > 1.5)
+        mixed = base.rgb * top.rgb;
+    else if (blend_mode > 0.5)
+        mixed = base.rgb + top.rgb;
+
+    float3 rgb = lerp(base.rgb, mixed, a);
+    float alpha = (blend_mode < 0.5) ? lerp(base.a, top.a, a)
+                                     : max(base.a, top.a * a);
+    return float4(saturate(rgb), alpha);
+}
+
+float4 PSOpacity(VertInOut vert_in) : TARGET
+{
+    float4 c = image.Sample(linearClamp, vert_in.uv);
+    float a = saturate(c.a * opacity);
+
+    /* Multiply uses DSTCOLOR/ZERO: fade towards white (= no change) */
+    if (blend_mode > 1.5 && blend_mode < 2.5)
+        return float4(lerp(float3(1.0, 1.0, 1.0), c.rgb, a), 1.0);
+    /* Add (ONE/ONE) and Screen (ONE/INVSRCCOLOR) take premultiplied rgb */
+    if (blend_mode > 0.5)
+        return float4(c.rgb * a, a);
+    /* Normal: SRCALPHA/INVSRCALPHA, straight alpha */
+    return float4(c.rgb, a);
+}
+
+technique Blend
+{
+    pass
+    {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader  = PSBlend(vert_in);
+    }
+}
+
+technique Opacity
+{
+    pass
+    {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader  = PSOpacity(vert_in);
+    }
+}

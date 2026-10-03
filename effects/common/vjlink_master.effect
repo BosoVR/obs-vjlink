@@ -1,0 +1,135 @@
+/*
+ * VJLink - Internal master post pass (not a user effect)
+ *
+ * Applies the Pro performance macros and the genre palette globally so
+ * they work for every effect, not only for the shaders that read the
+ * macro_* / palette_id uniforms themselves. Each part can be disabled by
+ * the compositor (apply_* = 0) when the active chain already handles it.
+ *
+ *   energy (0.5 = neutral): punch (gamma) + gain
+ *   chaos  (0   = neutral): line tearing, RGB split, grain
+ *   color  (0.5 = neutral): hue rotation
+ *   palette_id (0 = off):   luminance -> genre palette tint
+ */
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 resolution;
+uniform float  time;
+uniform float4 bands;
+uniform float  macro_energy;
+uniform float  macro_chaos;
+uniform float  macro_color;
+uniform float  palette_id;
+uniform float  apply_energy;
+uniform float  apply_chaos;
+uniform float  apply_color;
+uniform float  apply_palette;
+
+sampler_state linearClamp {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertInOut {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut vert_out;
+    vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = vert_in.uv;
+    return vert_out;
+}
+
+float hash12(float2 p)
+{
+    float3 p3 = frac(float3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+/* Same compact ramps as the palette-aware effects (see particle_screen_3d) */
+float3 palette_color(float t, float pid)
+{
+    float3 a, b;
+    if (pid < 1.5)      { a = float3(0.9, 0.05, 0.10); b = float3(1.0, 0.75, 0.15); } /* hardtechno */
+    else if (pid < 2.5) { a = float3(0.8, 0.02, 0.35); b = float3(0.1, 0.95, 0.55); } /* rawstyle */
+    else if (pid < 3.5) { a = float3(0.05, 0.7, 0.25); b = float3(0.9, 1.0, 0.2);   } /* acid */
+    else if (pid < 4.5) { a = float3(0.0, 0.45, 1.0);  b = float3(0.55, 0.0, 1.0);  } /* cyber */
+    else                { a = float3(0.75, 0.78, 0.82);b = float3(1.0, 1.0, 1.0);   } /* mono */
+    return saturate(a + b * t);
+}
+
+float3 hue_rotate(float3 c, float angle)
+{
+    /* Rodrigues rotation around the grey axis */
+    float3 k = float3(0.57735, 0.57735, 0.57735);
+    float ca = cos(angle);
+    float sa = sin(angle);
+    return c * ca + cross(k, c) * sa + k * dot(k, c) * (1.0 - ca);
+}
+
+float4 PSMaster(VertInOut vert_in) : TARGET
+{
+    float2 uv = vert_in.uv;
+    float chaos = (apply_chaos > 0.5) ? saturate(macro_chaos) : 0.0;
+    float tick = floor(time * 14.0);
+
+    /* CHAOS: horizontal line tearing */
+    if (chaos > 0.001) {
+        float row = floor(uv.y * 48.0);
+        float h = hash12(float2(row, tick));
+        if (h < chaos * 0.35)
+            uv.x += (hash12(float2(tick, row + 7.0)) - 0.5) * 0.12 * chaos;
+    }
+
+    float4 src = image.Sample(linearClamp, uv);
+    float3 col = src.rgb;
+
+    /* CHAOS: bass-driven RGB split + grain */
+    if (chaos > 0.001) {
+        float split = chaos * (0.003 + 0.02 * saturate(bands.x));
+        col.r = image.Sample(linearClamp, uv + float2(split, 0.0)).r;
+        col.b = image.Sample(linearClamp, uv - float2(split, 0.0)).b;
+        float grain = hash12(uv * resolution + float2(tick, tick * 1.7)) - 0.5;
+        col += grain * 0.12 * chaos;
+    }
+
+    /* PALETTE: map luminance onto the genre ramp (blacks stay black) */
+    if (apply_palette > 0.5 && palette_id > 0.5) {
+        float lum = dot(saturate(col), float3(0.299, 0.587, 0.114));
+        float3 pal = palette_color(lum, palette_id) * lum;
+        col = lerp(col, pal, 0.75);
+    }
+
+    /* COLOR: hue rotation, 0.5 = neutral */
+    if (apply_color > 0.5) {
+        float angle = (macro_color - 0.5) * 6.2831853 * 0.95;
+        if (abs(angle) > 0.001)
+            col = hue_rotate(col, angle);
+    }
+
+    /* ENERGY: punch (gamma) + gain, 0.5 = neutral. Gamma keeps black
+     * black, so transparent backgrounds are not lifted to grey. */
+    if (apply_energy > 0.5) {
+        float e = saturate(macro_energy) - 0.5;
+        float gamma = 1.0 - e * 0.8;   /* 1.4 .. 0.6 */
+        float gain = 1.0 + e * 0.5;    /* 0.75 .. 1.25 */
+        col = pow(saturate(col), float3(gamma, gamma, gamma)) * gain;
+    }
+
+    return float4(saturate(col), src.a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader  = PSMaster(vert_in);
+    }
+}
