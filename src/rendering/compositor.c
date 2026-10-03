@@ -428,6 +428,12 @@ static void draw_mesh_object(struct vjlink_effect_entry *entry,
 	gs_matrix_pop();
 }
 
+/* Constant spin in degrees (speed * 60 deg/s), wrapped in double precision */
+static float spin_deg(double t, float speed)
+{
+	return (float)fmod(t * (double)speed * 60.0, 360.0);
+}
+
 static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
                                         struct vjlink_effect_node *node,
                                         gs_texture_t *input_tex,
@@ -503,9 +509,16 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 	struct vjlink_mesh *cube = vjlink_engine3d_get_mesh(comp->engine3d,
 	                                                    VJLINK_MESH_CUBE);
 
+	/* Mesh motion follows the effect clock (SPEED macro) like the shader,
+	 * and stays precise after hours of runtime */
+	float t = (float)ctx->fx_time_d;
+	double td = ctx->fx_time_d;
+
 	if (is_screen_ring) {
 		float logo_size = node_param_value(node, "logo_size", 0.42f);
+		/* Beat Pulse scales the logo bounce (default 0.68 = unchanged) */
 		float pulse = node_param_value(node, "beat_pulse", 0.68f);
+		bounce *= pulse / 0.68f;
 		float logo_spin_x = node_param_value(node, "logo_spin_x", 0.08f);
 		float logo_spin_y = node_param_value(node, "logo_spin_y", 0.28f);
 		float logo_spin_z = node_param_value(node, "logo_spin_z", 0.03f);
@@ -515,14 +528,14 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 		                 logo_size * 2.0f * (1.0f + bounce * 0.18f),
 		                 logo_size * 2.0f * (1.0f + bounce * 0.18f),
 		                 0.18f + bounce * 0.18f,
-		                 (-12.0f + sinf(ctx->elapsed_time * 0.41f) * 5.0f +
-		                  ctx->elapsed_time * logo_spin_x * 60.0f) *
+		                 (-12.0f + sinf(t * 0.41f) * 5.0f +
+		                  spin_deg(td, logo_spin_x)) *
 		                 VJLINK_DEG_TO_RAD,
-		                 (20.0f + sinf(ctx->elapsed_time * 0.6f) * 8.0f +
-		                  ctx->elapsed_time * logo_spin_y * 60.0f) *
+		                 (20.0f + sinf(t * 0.6f) * 8.0f +
+		                  spin_deg(td, logo_spin_y)) *
 		                 VJLINK_DEG_TO_RAD,
-		                 (sinf(ctx->elapsed_time * 0.17f) * 4.5f +
-		                  ctx->elapsed_time * logo_spin_z * 60.0f) *
+		                 (sinf(t * 0.17f) * 4.5f +
+		                  spin_deg(td, logo_spin_z)) *
 		                 VJLINK_DEG_TO_RAD);
 	} else {
 		float size = node_param_value(node, "size", 0.38f);
@@ -532,13 +545,13 @@ static bool render_effect_node_3d_scene(struct vjlink_compositor *comp,
 		float spin = node_param_value(node, "spin_speed", 0.0f);
 		float auto_rotate = node_param_value(node, "auto_rotate", 0.2f);
 		float rx = (node_param_value(node, "rotation_x", -18.0f) +
-		            sinf(ctx->elapsed_time * 0.31f) * auto_rotate * 10.0f) *
+		            sinf(t * 0.31f) * auto_rotate * 10.0f) *
 		           VJLINK_DEG_TO_RAD;
 		float ry = (node_param_value(node, "rotation_y", 28.0f) +
-		            cosf(ctx->elapsed_time * 0.27f) * auto_rotate * 12.0f) *
+		            cosf(t * 0.27f) * auto_rotate * 12.0f) *
 		           VJLINK_DEG_TO_RAD;
 		float rz = (node_param_value(node, "rotation_z", 0.0f) +
-		            ctx->elapsed_time * spin * 60.0f) * VJLINK_DEG_TO_RAD;
+		            spin_deg(td, spin)) * VJLINK_DEG_TO_RAD;
 		float s = size * 3.2f * (1.0f + bounce * 0.16f);
 		float d = 0.18f + depth * 0.42f * (1.0f + hit * react * 0.22f);
 

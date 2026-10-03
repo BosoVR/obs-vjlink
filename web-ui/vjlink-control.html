@@ -3469,6 +3469,28 @@ async function sendParamBatch(entries) {
   if (typeof unwrapResponseData(resp).success === 'boolean') return;
   for (const e of list) await sendRequest('SetParam', e);
 }
+/* Ask the plugin to compile effects that are likely to be triggered
+ * (pads of all banks, band slots, Pro chain, Auto-VJ pool), so the first
+ * live use doesn't stall a frame on the shader compile. */
+function prewarmLikelyEffects() {
+  if (!ws || !connected) return;
+  const ids = new Set();
+  try {
+    if (typeof padBanks === 'object' && padBanks) {
+      Object.values(padBanks).forEach(bank => (bank || []).forEach(pad => {
+        if (!pad) return;
+        if (pad.effect) ids.add(pad.effect);
+        (pad.chain || []).forEach(c => c && c.effect && ids.add(c.effect));
+      }));
+    }
+    (bandSlots || []).forEach(sl => sl && sl.effect && ids.add(sl.effect));
+    if (typeof effectChain !== 'undefined') effectChain.forEach(c => c.effect && ids.add(c.effect));
+    if (typeof autoVjOn !== 'undefined' && autoVjOn) autoVjPool.forEach(id => ids.add(id));
+  } catch (e) { /* best effort */ }
+  if (!ids.size) return;
+  sendRequest('PrewarmEffects', { effects: [...ids].map(id => ({ effect_id: id })) });
+}
+
 async function sendBandParamBatch(band, entries) {
   const list = (entries || []).filter(e => e && e.param && Number.isFinite(Number(e.value)))
     .map(e => ({ param: e.param, value: Number(e.value) }));
@@ -4138,6 +4160,7 @@ async function handleMessage(msg) {
     startPolling();
     fetchSceneSources();
     syncTriggersAndLayersFromServer();
+    setTimeout(prewarmLikelyEffects, 1500);
     syncSensitivityFromServer();
     syncAudioControlsFromServer();
     syncProControlsFromServer();
@@ -7621,6 +7644,7 @@ function savePadFromCurrent(idx) {
     color: null,
   };
   savePerfPads();
+  prewarmLikelyEffects();
   renderPerfPads();
 }
 
@@ -9324,6 +9348,7 @@ let autoVjPool = [
 function setAutoVj(on) {
   autoVjOn = on;
   autoVjLastSwitch = Date.now();
+  if (on) prewarmLikelyEffects();
 }
 
 async function tickAutoVj(state) {

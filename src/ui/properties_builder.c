@@ -255,6 +255,8 @@ void vjlink_props_add_effect_params(obs_properties_t *props,
 
 	for (uint32_t i = 0; i < entry->param_count; i++) {
 		struct vjlink_param_def *p = &entry->params[i];
+		if (p->hidden)
+			continue; /* e.g. 48 ring-text character indices */
 		char prop_id[192];
 		vjlink_props_param_key(prop_id, sizeof(prop_id), entry->id,
 		                       p->name, "");

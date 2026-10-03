@@ -762,6 +762,21 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		pthread_mutex_unlock(&ctx->mutex);
 	}
 
+	/* Compile one queued effect per rendered frame (after the frame's
+	 * own effects are known, so nothing visible waits on it) */
+	if (do_render && ctx->prewarm_count > 0) {
+		char id[64] = {0};
+		pthread_mutex_lock(&ctx->mutex);
+		if (ctx->prewarm_count > 0) {
+			ctx->prewarm_count--;
+			memcpy(id, ctx->prewarm_ids[ctx->prewarm_count], sizeof(id));
+		}
+		pthread_mutex_unlock(&ctx->mutex);
+		struct vjlink_effect_entry *e = vjlink_effect_system_find(id);
+		if (e && !e->loaded && !e->compile_failed)
+			vjlink_effect_ensure_loaded(e);
+	}
+
 	/* Preset animations drive their params once per rendered frame */
 	if (do_render && comp->renderer)
 		vjlink_animator_apply(comp->renderer);

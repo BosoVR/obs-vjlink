@@ -174,19 +174,25 @@ static struct obs_audio_data *vjlink_audio_filter_audio(void *data,
 	uint32_t frames = audio->frames;
 	uint32_t channels = 0;
 
-	/* Count active channels (planar format) */
-	for (int c = 0; c < MAX_AV_PLANES; c++) {
-		if (audio->data[c])
-			channels++;
-		else
+	/* Channel count of the OBS audio output (planar float). Counting
+	 * non-NULL planes relied on unused planes being NULL. */
+	size_t out_channels = audio_output_get_channels(obs_get_audio());
+	if (out_channels > MAX_AV_PLANES)
+		out_channels = MAX_AV_PLANES;
+	for (size_t c = 0; c < out_channels; c++) {
+		if (!audio->data[c])
 			break;
+		channels++;
 	}
 
 	if (channels == 0)
 		return audio;
 
-	/* Mix to mono */
-	float *mono_buf = malloc(frames * sizeof(float));
+	/* Mix to mono. OBS packets are 1024 frames: use a stack buffer and
+	 * only fall back to the heap for unusually large packets (no
+	 * allocation on the audio thread per packet). */
+	float stack_buf[2048];
+	float *mono_buf = frames <= 2048 ? stack_buf : malloc(frames * sizeof(float));
 	if (!mono_buf)
 		return audio;
 
@@ -202,7 +208,8 @@ static struct obs_audio_data *vjlink_audio_filter_audio(void *data,
 	/* Feed mono audio to engine */
 	vjlink_audio_engine_process(filter->engine, mono_buf, frames, 1);
 
-	free(mono_buf);
+	if (mono_buf != stack_buf)
+		free(mono_buf);
 	return audio;
 }
 

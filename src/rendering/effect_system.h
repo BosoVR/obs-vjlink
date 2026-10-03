@@ -43,6 +43,9 @@ struct vjlink_param_def {
 	float                  min_val;
 	float                  max_val;
 	float                  step;
+	/* Internal param (metadata "hidden", per-character text indices):
+	 * driven by the Web UI, not shown as an OBS property slider */
+	bool                   hidden;
 };
 
 /* Loaded effect entry */

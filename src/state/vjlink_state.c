@@ -936,6 +936,12 @@ void vjlink_state_restore_live(void)
 		}
 	}
 
+	/* Compile the restored show's effects ahead of the first frame */
+	for (int i = 0; i < chain_n; i++)
+		vjlink_queue_prewarm(ctx->pending_chain[i].effect_id);
+	for (int b = 0; b < VJLINK_NUM_BANDS; b++)
+		vjlink_queue_prewarm(ctx->restore_bands[b].effect_id);
+
 	blog(LOG_INFO, "[VJLink] Restored live state (chain %d, palette %d)",
 	     chain_n, ctx->palette_id);
 }

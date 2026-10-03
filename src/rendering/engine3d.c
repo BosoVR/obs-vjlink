@@ -278,9 +278,6 @@ static void generate_torus(struct vjlink_mesh *mesh)
 			float u = (float)i / major_seg;
 			float theta = u * 2.0f * (float)M_PI;
 
-			float cx = major_r * cosf(theta);
-			float cz = major_r * sinf(theta);
-
 			float x = (major_r + minor_r * cosf(phi)) * cosf(theta);
 			float y = minor_r * sinf(phi);
 			float z = (major_r + minor_r * cosf(phi)) * sinf(theta);

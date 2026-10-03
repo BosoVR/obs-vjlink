@@ -189,3 +189,15 @@ Alle `pow()`-Aufrufe mit möglicherweise negativer Basis (NaN-Gefahr → schwarz
 | Halo-Ring-Text: ~50 nacheinander abgewartete Requests; Pads/Profile/Custom Words ähnlich | Neue Batch-Requests `SetParams` / `SetBandParams` (mit Fallback für alte Plugin-Versionen) |
 | Audio-Modulation schickte pro Mapping 20 Requests/s, auch ohne Änderung | Nur bei echter Wertänderung |
 | 3D-Meshes als dynamische Vertex-Buffer | Statisch |
+
+## Runde 5: „Fix mehr“
+
+| Problem | Fix |
+|---------|-----|
+| Der OBS-Eigenschaften-Dialog zeigte interne Shader-Uniforms (`audio_tex`, `rms`, `pad_trigger`, `text_char_*`, `ring*_char_*` …) als Schieberegler | Interne und als `hidden` markierte Parameter werden ausgeblendet |
+| Die GPU-Qualität „Low/Medium“ wirkte bei den teuersten Raymarch-Shadern (Metaballs, Sphere Field, DNA Helix, Torus Knot, Tunnel Classic) nicht auf die Schrittzahl | Die Schritte skalieren mit der Qualität (50 % / 75 % / 100 %) |
+| Der Audio-Filter rief pro Paket (~47×/s) `malloc`/`free` auf und nahm fest 2 Kanäle an | Stack-Puffer mit Heap-Fallback; Kanalzahl kommt aus dem OBS-Audioausgang (5.1/7.1 korrekt) |
+| Beim ersten Wechsel auf einen Effekt ruckelte die Ausgabe (Shader-Kompilierung mitten in der Show) | Neuer Request `PrewarmEffects`: Pads, Band-Slots, Chain und Auto-VJ-Pool werden im Hintergrund vorkompiliert (ein Shader pro Frame); beim OBS-Start auch die wiederhergestellte Show |
+| Screen Ring: Der Regler „Beat Pulse“ wurde gelesen, aber nie auf das 3D-Logo angewendet | Er skaliert jetzt den Logo-Bounce (Default 0,68 = wie bisher) |
+| Die 3D-Mesh-Rotation ignorierte das SPEED-Makro und verlor nach Stunden Laufzeit an Genauigkeit | Folgt der Effektuhr; Dauerrotation wird in doppelter Genauigkeit gerechnet |
+| Compiler-Warnungen (ungenutzte Variablen) | Entfernt |

@@ -123,6 +123,13 @@ struct vjlink_context {
     } restore_bands[VJLINK_NUM_BANDS];
     volatile bool    restore_bands_pending;
 
+    /* Effects to compile ahead of use (pads, bands, Auto-VJ), one per
+     * rendered frame, so a live switch doesn't hitch on the shader
+     * compile. Guarded by `mutex`. */
+#define VJLINK_PREWARM_MAX 96
+    char             prewarm_ids[VJLINK_PREWARM_MAX][64];
+    volatile int     prewarm_count;
+
     /* WebSocket -> debug overlay override (like transparent_bg) */
     volatile bool    pending_debug_overlay;
     volatile bool    debug_overlay_pending;
@@ -282,6 +289,10 @@ void vjlink_tick_time(float seconds);
  * render thread. A pending entry for the same slot/param is overwritten
  * so fast slider drags cannot overflow the queue. Thread-safe. */
 bool vjlink_queue_param(int chain_index, const char *name, float value);
+
+/* Queue an effect id for background compilation (see prewarm_ids).
+ * Thread-safe; duplicates are ignored. */
+void vjlink_queue_prewarm(const char *effect_id);
 
 /* Strobe safety helper: clamps known rate params (flash_rate,
  * strobe_rate) to strobe_rate_limit_hz when a limit is active.

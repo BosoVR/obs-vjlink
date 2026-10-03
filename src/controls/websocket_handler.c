@@ -4,6 +4,7 @@
 #include "presets/preset_manager.h"
 #include "presets/param_animator.h"
 #include "rendering/band_effects.h"
+#include "rendering/effect_system.h"
 #include "controls/source_trigger.h"
 #include "controls/osc_sender.h"
 #include "rendering/media_layer.h"
@@ -1571,6 +1572,28 @@ static void handle_set_band_params(obs_data_t *request_data,
 	obs_data_set_int(response_data, "matched", matched);
 }
 
+/* Compile effects ahead of use: { "effects": [ "id", ... ] } or
+ * [ { "effect_id": "id" }, ... ]. One per rendered frame. */
+static void handle_prewarm_effects(obs_data_t *request_data,
+                                   obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	obs_data_array_t *arr = obs_data_get_array(request_data, "effects");
+	size_t n = arr ? obs_data_array_count(arr) : 0;
+	for (size_t i = 0; i < n; i++) {
+		obs_data_t *e = obs_data_array_item(arr, i);
+		const char *id = obs_data_get_string(e, "effect_id");
+		if (!id || !*id)
+			id = obs_data_get_string(e, "value");
+		if (id && *id && vjlink_effect_system_find(id))
+			vjlink_queue_prewarm(id);
+		obs_data_release(e);
+	}
+	obs_data_array_release(arr);
+	obs_data_set_bool(response_data, "success", true);
+	obs_data_set_int(response_data, "queued", (long long)n);
+}
+
 /* --- Logo + Transparent BG --- */
 
 static void handle_set_logo(obs_data_t *request_data,
@@ -1643,6 +1666,8 @@ static void register_all_requests(void)
 	                        handle_set_param, NULL);
 	vendor_request_register(g_vendor, "SetParams",
 	                        handle_set_params, NULL);
+	vendor_request_register(g_vendor, "PrewarmEffects",
+	                        handle_prewarm_effects, NULL);
 	vendor_request_register(g_vendor, "SetBandParams",
 	                        handle_set_band_params, NULL);
 	vendor_request_register(g_vendor, "NextPreset",

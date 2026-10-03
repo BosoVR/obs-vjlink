@@ -260,6 +260,28 @@ bool vjlink_queue_param(int chain_index, const char *name, float value)
 	return ok;
 }
 
+void vjlink_queue_prewarm(const char *effect_id)
+{
+	struct vjlink_context *ctx = &g_vjlink_ctx;
+	if (!ctx->initialized || !effect_id || !*effect_id)
+		return;
+
+	pthread_mutex_lock(&ctx->mutex);
+	bool dup = false;
+	for (int i = 0; i < ctx->prewarm_count; i++) {
+		if (strcmp(ctx->prewarm_ids[i], effect_id) == 0) {
+			dup = true;
+			break;
+		}
+	}
+	if (!dup && ctx->prewarm_count < VJLINK_PREWARM_MAX) {
+		strncpy(ctx->prewarm_ids[ctx->prewarm_count], effect_id, 63);
+		ctx->prewarm_ids[ctx->prewarm_count][63] = '\0';
+		ctx->prewarm_count++;
+	}
+	pthread_mutex_unlock(&ctx->mutex);
+}
+
 float vjlink_strobe_limit_rate(const char *param_name, float value)
 {
 	struct vjlink_context *ctx = &g_vjlink_ctx;

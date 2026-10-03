@@ -66,6 +66,24 @@ static enum vjlink_param_type parse_param_type(const char *type_str)
 	return VJLINK_PARAM_FLOAT;
 }
 
+static bool is_internal_param_name(const char *n)
+{
+	static const char *const internal[] = {
+		"input_tex", "image", "prev_tex", "audio_tex", "has_input_source",
+		"rms", "chronotensity", "band_activation", "pad_trigger",
+		"pad_velocity", "media_tex", NULL
+	};
+	for (int i = 0; internal[i]; i++)
+		if (strcmp(n, internal[i]) == 0)
+			return true;
+	/* text_char_N, ringN_char_M */
+	if (strncmp(n, "text_char_", 10) == 0)
+		return true;
+	if (strncmp(n, "ring", 4) == 0 && strstr(n, "_char_"))
+		return true;
+	return false;
+}
+
 static void load_effect_metadata(struct vjlink_effect_entry *entry)
 {
 	/* Build path: <module_data>/effects_meta/<id>.json
@@ -169,6 +187,11 @@ static void load_effect_metadata(struct vjlink_effect_entry *entry)
 				def->max_val = (float)pmax->valuedouble;
 			if (pstep)
 				def->step = (float)pstep->valuedouble;
+
+			/* Same rules as the Web UI: metadata "hidden" and the
+			 * per-character text uniforms are not user sliders */
+			cJSON *phidden = cJSON_GetObjectItem(p, "hidden");
+			def->hidden = cJSON_IsTrue(phidden) || is_internal_param_name(def->name);
 		}
 		entry->param_count = (uint32_t)count;
 	}
