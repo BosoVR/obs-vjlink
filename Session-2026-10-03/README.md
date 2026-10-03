@@ -91,12 +91,22 @@ Quelle doppelt. Jetzt wird das Ergebnis direkt (sRGB-korrekt) gezeichnet.
 - OSC mit ungültigem Host loggte bei jedem Video-Tick (60×/s); `localhost` wird jetzt akzeptiert.
 - Web UI: `GetState`-Polling alle 50 ms stapelte bei langsamer Antwort unbegrenzt Requests → In-Flight-Schutz.
 
-## Bekannte offene Punkte (nicht geändert)
+## Nachtrag: ehemals offene Punkte (ebenfalls behoben)
 
-- **LFOs / Preset-Animationen** (`lfo_config`, `animations`) werden geparst, aber nirgends ausgewertet; `GetState.lfos` ist immer 0. `param_animator.c` ist ungenutzt.
-- **OBS-Eigenschaften `ep_<param>`** teilen sich einen Namensraum über alle Effekte: Ein Wert für `speed` aus Effekt A gilt auch für Effekt B (andere Wertebereiche).
-- Jede Änderung in den OBS-Eigenschaften setzt die Band-Slots aus den OBS-Settings neu und überschreibt per Web UI gesetzte Band-Effekte.
-- `elapsed_time` ist ein `float`: Nach mehreren Stunden Laufzeit sinkt die Zeitauflösung (bei 8 h ≈ 2 ms) – schnelle Animationen können leicht ruckeln.
-- Videowall bekommt den Chain-Output **vor** Band-Effekten/Luma-Alpha und zeigt bei reinen Band-Effekten ein altes Bild.
-- `SetAudioResponse`/`SetAudioControls` schreiben bei jedem Slider-Event die State-Datei (Disk-I/O auf dem WebSocket-Thread).
-- Beim Wechsel zwischen zwei Tracks zeigt die BPM-Anzeige für ~2–5 s einen Übergangswert.
+| Punkt | Umsetzung |
+|-------|-----------|
+| LFOs / Preset-Animationen wurden nie ausgewertet | `param_animator.c` neu: `audio_band`, `beat_env` (`decay` pro Beat), `lfo` (global oder inline mit `waveform`/`freq`/`min`/`max`), `rms`, `sequencer`. Bindings kommen aus dem aktiven Preset, werden einmal pro gerendertem Frame angewendet und auf den Param-Bereich begrenzt. `lfo_config` setzt die globalen LFOs, `GetState.lfos` liefert echte Werte. Ein manuelles `SetParam` übernimmt den Param (Animation endet), `SetEffect`/`SetChain` beenden alle Animationen. |
+| `ep_<param>` teilten sich einen Namensraum über alle Effekte | Keys jetzt `ep_<effect>.<param>`. Alte Keys werden nur noch für den Effekt gelesen, der in den Settings gespeichert ist (Migration). Web UI schreibt beim Filter-Anlegen das neue Format. |
+| OBS-Eigenschaften überschrieben per Web UI gesetzte Band-Effekte | Nur Bands, deren OBS-Werte sich wirklich geändert haben, werden neu gesetzt. |
+| `elapsed_time` als `float` aufsummiert | Summe in `double`, Shader bekommen die `float`-Kopie → Zeit läuft auch nach vielen Stunden mit korrekter Geschwindigkeit. |
+| Videowall bekam den Feedback-Puffer | Bekommt das fertige Bild (inkl. Band-Effekte / Luma-Alpha, ohne Debug-Overlay); bei Blackout/Resize schwarz statt veraltetem Bild. |
+| State-Datei wurde bei jedem Slider-Event geschrieben | Gedrosselt: höchstens ~1×/s, auf dem OBS-UI-Thread, Schreibzugriffe per Mutex serialisiert. |
+| BPM-Übergangswert beim Trackwechsel | Sprung-Kandidaten unter 120 BPM werden auf die doppelte Oktave gefaltet, und auch „hohe Konfidenz“-Sprünge brauchen 3 übereinstimmende Messungen. 128 → 174: vorher kurz 86 BPM, jetzt direkt ~173. |
+
+Zusätzlich gefunden und behoben:
+
+- Effekt-Auswahl in den OBS-Eigenschaften (Compositor und Filter) aktualisierte die Parameter-Slider erst nach erneutem Öffnen → Modified-Callback baut die Gruppe neu.
+- Das Preset-Dropdown in den OBS-Eigenschaften des Compositors hatte keine Wirkung → wendet das Preset an (auch beim Laden der Szene).
+- Nach einem Effektwechsel über die OBS-Eigenschaften wurden die gespeicherten Slider-Werte des neuen Effekts nicht angewendet.
+
+Getestet mit einem Harness, das die 12 Built-in-Presets lädt: alle Parameter werden per Namen zugeordnet, alle 23 Animationen liefern plausible, begrenzte Werte.

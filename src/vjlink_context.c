@@ -165,8 +165,10 @@ void vjlink_tick_time(float seconds)
 		return;
 	ctx->last_tick_frame_ts = frame_ts;
 
-	if (seconds > 0.0f && seconds < 1.0f)
-		ctx->elapsed_time += seconds;
+	if (seconds > 0.0f && seconds < 1.0f) {
+		ctx->elapsed_time_d += (double)seconds;
+		ctx->elapsed_time = (float)ctx->elapsed_time_d;
+	}
 }
 
 void vjlink_context_log_shader_error(const char *msg)

@@ -56,8 +56,9 @@ struct vjlink_context {
     gs_texture_t    *audio_texture;
     bool             audio_texture_created;
 
-    /* Compositor render target */
-    gs_texrender_t  *compositor_output;
+    /* Final compositor frame (incl. band effects / luma alpha, without
+     * debug overlay) for video wall sources. Graphics thread only. */
+    gs_texture_t    *compositor_output;
     uint32_t         compositor_width;
     uint32_t         compositor_height;
 
@@ -92,7 +93,11 @@ struct vjlink_context {
     /* LFO values (updated on render thread) */
     float            lfo_values[VJLINK_NUM_LFOS];
 
-    /* Elapsed time for shaders (tick-based accumulation, no wrapping) */
+    /* Elapsed time for shaders (tick-based accumulation, no wrapping).
+     * Accumulated in double: summing ~16 ms steps into a float lost
+     * precision after a few hours (time ran several % too slow and
+     * jittered). elapsed_time is the float copy handed to shaders. */
+    double           elapsed_time_d;
     float            elapsed_time;
     uint64_t         last_tick_frame_ts; /* dedupe ticks of multiple sources */
 

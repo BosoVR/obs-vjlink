@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vjlink_context.h"
+#include "presets/preset_manager.h"
 #include <stdbool.h>
 
 #ifdef __cplusplus
@@ -11,7 +12,9 @@ extern "C" {
  * Parameter Animator
  *
  * Generates time-varying values from LFOs, audio bands, beat envelopes,
- * and sequencers. These values are used to modulate effect parameters.
+ * RMS and sequencers and drives effect parameters with them. Bindings
+ * come from the active preset's "animations" and are evaluated once per
+ * rendered frame on the graphics thread.
  */
 
 /* LFO waveform types */
@@ -23,57 +26,48 @@ enum vjlink_lfo_waveform {
 	VJLINK_LFO_RANDOM,
 };
 
-/* LFO state */
-struct vjlink_lfo {
-	enum vjlink_lfo_waveform waveform;
-	float frequency;      /* Hz */
-	float phase_offset;   /* 0.0 - 1.0 */
-	bool  sync_to_beat;
-	float current_value;  /* output: -1.0 to 1.0 */
-	float random_value;   /* for random waveform */
-	float random_timer;
-};
-
-/* Beat envelope state */
-struct vjlink_beat_envelope {
-	float decay_rate;     /* 0.01 - 1.0 (lower = longer tail) */
-	float current_value;  /* output: 0.0 to 1.0 */
-	float prev_beat_phase;
-};
-
 /* Sequencer: list of values clocked by beats */
 #define VJLINK_SEQ_MAX_STEPS 16
 
-struct vjlink_sequencer {
-	float steps[VJLINK_SEQ_MAX_STEPS];
-	int   step_count;
-	int   current_step;
-	float prev_beat_phase;
-	bool  active;
-};
+/* Maximum simultaneously active animation bindings */
+#define VJLINK_MAX_ACTIVE_ANIMS 64
 
-/* Initialize/update all LFOs (call once per frame from render thread) */
-void vjlink_animator_update(float dt);
+struct vjlink_compositor;
 
-/* Get LFO value (output: 0.0 - 1.0, remapped from -1..1) */
+/* Update global LFOs (ctx->lfo_values) and sequencers.
+ * Call once per OBS frame. Thread: graphics/tick. */
+void vjlink_animator_update(void);
+
+/* Get global LFO value (0.0 - 1.0) */
 float vjlink_lfo_get_value(int lfo_index);
 
-/* Set LFO parameters */
+/* Set global LFO parameters */
 void vjlink_lfo_set(int index, enum vjlink_lfo_waveform waveform,
                     float frequency, float phase_offset, bool sync_to_beat);
-
-/* Get beat envelope value (decaying pulse on each beat) */
-float vjlink_beat_envelope_get(float decay_rate);
-
-/* Compute animated parameter value from source type */
-float vjlink_animate_param(const char *source_type, int band_index,
-                           int lfo_index, float scale, float offset,
-                           float decay_rate);
 
 /* Sequencer: set step values and enable */
 void vjlink_sequencer_set(int seq_index, const float *steps,
                           int step_count);
 float vjlink_sequencer_get_value(int seq_index);
+
+/* Evaluate one binding's source -> parameter value (unclamped) */
+float vjlink_animate_binding(const struct vjlink_anim_binding *b);
+
+/* Replace the active bindings with those of a preset. chain_slot maps the
+ * preset node to its compositor chain slot. Thread-safe. */
+void vjlink_animator_begin_bindings(void);
+void vjlink_animator_add_binding(int chain_slot, const char *effect_id,
+                                 const struct vjlink_anim_binding *b);
+
+/* Remove all bindings (a non-preset chain/effect change). Thread-safe. */
+void vjlink_animator_clear(void);
+
+/* A manual param change takes over: stop animating that param.
+ * Thread-safe. */
+void vjlink_animator_release_param(int chain_slot, const char *param_name);
+
+/* Write animated values into the compositor chain (graphics thread) */
+void vjlink_animator_apply(struct vjlink_compositor *comp);
 
 #ifdef __cplusplus
 }

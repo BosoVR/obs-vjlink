@@ -113,6 +113,132 @@ void vjlink_props_add_effect_list(obs_properties_t *props,
 	}
 }
 
+void vjlink_props_param_key(char *out, size_t out_size, const char *effect_id,
+                            const char *param_name, const char *suffix)
+{
+	snprintf(out, out_size, "ep_%s.%s%s", effect_id ? effect_id : "",
+	         param_name ? param_name : "", suffix ? suffix : "");
+}
+
+/* Resolve the key holding a user value; NULL-terminated out = none */
+static bool resolve_param_key(obs_data_t *settings, const char *effect_id,
+                              const char *param, const char *suffix,
+                              bool legacy_ok, char *out, size_t out_size)
+{
+	vjlink_props_param_key(out, out_size, effect_id, param, suffix);
+	if (obs_data_has_user_value(settings, out))
+		return true;
+	if (legacy_ok) {
+		snprintf(out, out_size, "ep_%s%s", param, suffix ? suffix : "");
+		if (obs_data_has_user_value(settings, out))
+			return true;
+	}
+	return false;
+}
+
+void vjlink_props_read_effect_params(obs_data_t *settings,
+                                     const struct vjlink_effect_entry *entry,
+                                     float values[][4])
+{
+	if (!settings || !entry || !values)
+		return;
+
+	const char *stored = obs_data_get_string(settings, "effect");
+	bool legacy_ok = stored && strcmp(stored, entry->id) == 0;
+	char key[192];
+
+	for (uint32_t i = 0; i < entry->param_count; i++) {
+		const struct vjlink_param_def *p = &entry->params[i];
+
+		switch (p->type) {
+		case VJLINK_PARAM_FLOAT:
+			if (resolve_param_key(settings, entry->id, p->name, "",
+			                      legacy_ok, key, sizeof(key)))
+				values[i][0] = (float)obs_data_get_double(settings, key);
+			break;
+		case VJLINK_PARAM_INT:
+			if (resolve_param_key(settings, entry->id, p->name, "",
+			                      legacy_ok, key, sizeof(key)))
+				values[i][0] = (float)obs_data_get_int(settings, key);
+			break;
+		case VJLINK_PARAM_BOOL:
+			if (resolve_param_key(settings, entry->id, p->name, "",
+			                      legacy_ok, key, sizeof(key)))
+				values[i][0] = obs_data_get_bool(settings, key) ? 1.0f : 0.0f;
+			break;
+		case VJLINK_PARAM_COLOR:
+			if (resolve_param_key(settings, entry->id, p->name, "",
+			                      legacy_ok, key, sizeof(key))) {
+				long long col = obs_data_get_int(settings, key);
+				values[i][0] = ((col >>  0) & 0xFF) / 255.0f;
+				values[i][1] = ((col >>  8) & 0xFF) / 255.0f;
+				values[i][2] = ((col >> 16) & 0xFF) / 255.0f;
+				values[i][3] = ((col >> 24) & 0xFF) / 255.0f;
+			}
+			break;
+		case VJLINK_PARAM_VEC2: {
+			const char *sfx[2] = {"_x", "_y"};
+			for (int c = 0; c < 2; c++) {
+				if (resolve_param_key(settings, entry->id, p->name,
+				                      sfx[c], legacy_ok, key, sizeof(key)))
+					values[i][c] = (float)obs_data_get_double(settings, key);
+			}
+			break;
+		}
+		case VJLINK_PARAM_VEC4: {
+			const char *sfx[4] = {"_0", "_1", "_2", "_3"};
+			for (int c = 0; c < 4; c++) {
+				if (resolve_param_key(settings, entry->id, p->name,
+				                      sfx[c], legacy_ok, key, sizeof(key)))
+					values[i][c] = (float)obs_data_get_double(settings, key);
+			}
+			break;
+		}
+		}
+	}
+}
+
+void vjlink_props_set_effect_param_defaults(obs_data_t *settings)
+{
+	uint32_t count = vjlink_effect_system_get_count();
+	char key[192];
+
+	for (uint32_t e = 0; e < count; e++) {
+		struct vjlink_effect_entry *entry = vjlink_effect_system_get_entry(e);
+		if (!entry || entry->hidden)
+			continue;
+		for (uint32_t i = 0; i < entry->param_count; i++) {
+			const struct vjlink_param_def *p = &entry->params[i];
+			switch (p->type) {
+			case VJLINK_PARAM_INT:
+				vjlink_props_param_key(key, sizeof(key), entry->id, p->name, "");
+				obs_data_set_default_int(settings, key, (long long)p->default_val[0]);
+				break;
+			case VJLINK_PARAM_BOOL:
+				vjlink_props_param_key(key, sizeof(key), entry->id, p->name, "");
+				obs_data_set_default_bool(settings, key, p->default_val[0] > 0.5f);
+				break;
+			case VJLINK_PARAM_FLOAT:
+				vjlink_props_param_key(key, sizeof(key), entry->id, p->name, "");
+				obs_data_set_default_double(settings, key, (double)p->default_val[0]);
+				break;
+			default:
+				break;
+			}
+		}
+	}
+}
+
+bool vjlink_props_effect_modified(obs_properties_t *props, obs_property_t *p,
+                                  obs_data_t *settings)
+{
+	UNUSED_PARAMETER(p);
+	obs_properties_remove_by_name(props, "effect_params");
+	vjlink_props_add_effect_params(props,
+		obs_data_get_string(settings, "effect"));
+	return true;
+}
+
 void vjlink_props_add_effect_params(obs_properties_t *props,
                                      const char *effect_id)
 {
@@ -129,8 +255,9 @@ void vjlink_props_add_effect_params(obs_properties_t *props,
 
 	for (uint32_t i = 0; i < entry->param_count; i++) {
 		struct vjlink_param_def *p = &entry->params[i];
-		char prop_id[128];
-		snprintf(prop_id, sizeof(prop_id), "ep_%s", p->name);
+		char prop_id[192];
+		vjlink_props_param_key(prop_id, sizeof(prop_id), entry->id,
+		                       p->name, "");
 
 		switch (p->type) {
 		case VJLINK_PARAM_FLOAT:
@@ -161,15 +288,15 @@ void vjlink_props_add_effect_params(obs_properties_t *props,
 			/* Two float sliders */
 			{
 				char label_x[140], label_y[140];
-				char id_x[140], id_y[140];
+				char id_x[192], id_y[192];
 				snprintf(label_x, sizeof(label_x),
 				         "%s X", p->label);
 				snprintf(label_y, sizeof(label_y),
 				         "%s Y", p->label);
-				snprintf(id_x, sizeof(id_x),
-				         "ep_%s_x", p->name);
-				snprintf(id_y, sizeof(id_y),
-				         "ep_%s_y", p->name);
+				vjlink_props_param_key(id_x, sizeof(id_x),
+				                       entry->id, p->name, "_x");
+				vjlink_props_param_key(id_y, sizeof(id_y),
+				                       entry->id, p->name, "_y");
 
 				obs_properties_add_float_slider(param_group,
 					id_x, label_x,
@@ -186,10 +313,11 @@ void vjlink_props_add_effect_params(obs_properties_t *props,
 			/* Four float sliders */
 			{
 				const char *comp_names[] = {"X", "Y", "Z", "W"};
+				const char *sfx[] = {"_0", "_1", "_2", "_3"};
 				for (int c = 0; c < 4; c++) {
-					char id_c[140], label_c[140];
-					snprintf(id_c, sizeof(id_c),
-					         "ep_%s_%d", p->name, c);
+					char id_c[192], label_c[140];
+					vjlink_props_param_key(id_c, sizeof(id_c),
+					                       entry->id, p->name, sfx[c]);
 					snprintf(label_c, sizeof(label_c),
 					         "%s %s", p->label,
 					         comp_names[c]);

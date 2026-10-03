@@ -757,8 +757,10 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 
 	/* Nothing to render: return media base if present, otherwise NULL
 	 * (compositor stays transparent). */
-	if (!has_chain && !has_band_fx)
+	if (!has_chain && !has_band_fx) {
+		comp->wall_output = base_tex;
 		return base_tex;
+	}
 
 	/* When transparent_bg is on and only band effects are active (no chain),
 	 * use NULL as prev_output so band effects render over transparency
@@ -915,6 +917,8 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 			}
 		}
 	}
+
+	comp->wall_output = prev_output;
 
 	/* Debug overlay: band bars, beat indicator, BPM, FPS */
 	if (comp->debug_overlay && prev_output) {

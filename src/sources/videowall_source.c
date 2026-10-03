@@ -175,9 +175,7 @@ static void vjlink_videowall_video_render(void *data, gs_effect_t *obs_effect)
 	}
 
 	/* Get compositor output texture */
-	gs_texture_t *comp_tex = NULL;
-	if (ctx->compositor_output)
-		comp_tex = gs_texrender_get_texture(ctx->compositor_output);
+	gs_texture_t *comp_tex = ctx->compositor_output;
 
 	if (!comp_tex) {
 		/* No compositor output yet - draw black */

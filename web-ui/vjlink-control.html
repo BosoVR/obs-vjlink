@@ -6920,7 +6920,8 @@ function buildVJLinkFilterSettings(effectId) {
       if (slider) value = parseFloat(slider.value);
       if (select) value = parseFloat(select.value);
     }
-    settings['ep_' + p.name] = value;
+    /* Per-effect key, matches vjlink_props_param_key() in the plugin */
+    settings['ep_' + effectId + '.' + p.name] = value;
   });
 
   return settings;

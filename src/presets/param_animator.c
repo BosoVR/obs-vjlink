@@ -1,127 +1,98 @@
 
 #include "param_animator.h"
+#include "rendering/compositor.h"
+#include <util/threading.h>
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
 
-static struct vjlink_lfo g_lfos[VJLINK_NUM_LFOS];
-static struct vjlink_beat_envelope g_beat_env;
-static struct vjlink_sequencer g_sequencers[VJLINK_NUM_LFOS]; /* one per LFO slot */
-static bool g_initialized = false;
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
-static void init_defaults(void)
+struct vjlink_lfo {
+	enum vjlink_lfo_waveform waveform;
+	float frequency;      /* Hz (or cycles per beat when synced) */
+	float phase_offset;   /* 0.0 - 1.0 */
+	bool  sync_to_beat;
+};
+
+struct vjlink_sequencer {
+	float steps[VJLINK_SEQ_MAX_STEPS];
+	int   step_count;
+	bool  active;
+};
+
+struct active_anim {
+	int                        chain_slot;
+	char                       effect_id[64];
+	struct vjlink_anim_binding b;
+};
+
+static struct vjlink_lfo g_lfos[VJLINK_NUM_LFOS] = {
+	{VJLINK_LFO_SINE, 0.5f, 0.0f, false},
+	{VJLINK_LFO_SINE, 0.5f, 0.0f, false},
+	{VJLINK_LFO_SINE, 0.5f, 0.0f, false},
+	{VJLINK_LFO_SINE, 0.5f, 0.0f, false},
+};
+static struct vjlink_sequencer g_sequencers[VJLINK_NUM_LFOS];
+
+static pthread_mutex_t g_anim_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct active_anim g_active[VJLINK_MAX_ACTIVE_ANIMS];
+static int g_active_count = 0;
+
+/* Deterministic pseudo-random value in -1..1 for a step index */
+static float hash_noise(uint32_t n)
 {
-	if (g_initialized)
-		return;
-
-	for (int i = 0; i < VJLINK_NUM_LFOS; i++) {
-		g_lfos[i].waveform = VJLINK_LFO_SINE;
-		g_lfos[i].frequency = 0.5f;
-		g_lfos[i].phase_offset = 0.0f;
-		g_lfos[i].sync_to_beat = false;
-		g_lfos[i].current_value = 0.0f;
-		g_lfos[i].random_value = 0.0f;
-		g_lfos[i].random_timer = 0.0f;
-	}
-
-	g_beat_env.decay_rate = 0.1f;
-	g_beat_env.current_value = 0.0f;
-	g_beat_env.prev_beat_phase = 0.0f;
-
-	memset(g_sequencers, 0, sizeof(g_sequencers));
-
-	g_initialized = true;
+	n = (n << 13) ^ n;
+	n = n * (n * n * 15731u + 789221u) + 1376312589u;
+	return 1.0f - (float)(n & 0x7fffffffu) / 1073741824.0f;
 }
 
-static float lfo_evaluate(struct vjlink_lfo *lfo, float phase)
+/* Waveform value in -1..1 for a phase (cycles, may exceed 1) */
+static float waveform_eval(int waveform, double cycles)
 {
-	/* phase is 0.0 to 1.0 */
-	float p = fmodf(phase + lfo->phase_offset, 1.0f);
-	if (p < 0.0f) p += 1.0f;
+	double whole = floor(cycles);
+	float p = (float)(cycles - whole);
 
-	switch (lfo->waveform) {
-	case VJLINK_LFO_SINE:
-		return sinf(p * 2.0f * (float)M_PI);
-
+	switch (waveform) {
 	case VJLINK_LFO_TRIANGLE:
 		if (p < 0.25f) return p * 4.0f;
 		if (p < 0.75f) return 2.0f - p * 4.0f;
 		return p * 4.0f - 4.0f;
-
 	case VJLINK_LFO_SAWTOOTH:
 		return 2.0f * p - 1.0f;
-
 	case VJLINK_LFO_SQUARE:
 		return p < 0.5f ? 1.0f : -1.0f;
-
 	case VJLINK_LFO_RANDOM:
-		return lfo->random_value;
-
+		return hash_noise((uint32_t)(int64_t)whole);
+	case VJLINK_LFO_SINE:
 	default:
-		return 0.0f;
+		return sinf(p * 2.0f * (float)M_PI);
 	}
 }
 
-void vjlink_animator_update(float dt)
+/* Clock position for an LFO: seconds * Hz, or beats * cycles-per-beat */
+static double lfo_cycles(float frequency, bool sync_to_beat)
 {
-	init_defaults();
-
 	struct vjlink_context *ctx = vjlink_get_context();
-	float elapsed = ctx->elapsed_time;
-	float beat_phase = ctx->beat_phase;
-	float bpm = ctx->bpm;
+	if (sync_to_beat && ctx->bpm > 0.0f) {
+		double beats = (double)ctx->beat_count + (double)ctx->beat_phase;
+		return beats * (double)frequency;
+	}
+	return ctx->elapsed_time_d * (double)frequency;
+}
 
-	/* Update LFOs */
+void vjlink_animator_update(void)
+{
+	struct vjlink_context *ctx = vjlink_get_context();
+
 	for (int i = 0; i < VJLINK_NUM_LFOS; i++) {
 		struct vjlink_lfo *lfo = &g_lfos[i];
-		float phase;
-
-		if (lfo->sync_to_beat && bpm > 0.0f) {
-			/* Sync to beat: frequency is relative to beat rate */
-			float beats_per_sec = bpm / 60.0f;
-			phase = fmodf(elapsed * beats_per_sec * lfo->frequency, 1.0f);
-		} else {
-			phase = fmodf(elapsed * lfo->frequency, 1.0f);
-		}
-
-		/* Update random waveform periodically */
-		if (lfo->waveform == VJLINK_LFO_RANDOM) {
-			lfo->random_timer += dt;
-			float period = 1.0f / (lfo->frequency + 0.001f);
-			if (lfo->random_timer >= period) {
-				lfo->random_timer -= period;
-				lfo->random_value = ((float)rand() / (float)RAND_MAX) * 2.0f - 1.0f;
-			}
-		}
-
-		lfo->current_value = lfo_evaluate(lfo, phase);
-
-		/* Write to global context for shader access */
-		ctx->lfo_values[i] = (lfo->current_value + 1.0f) * 0.5f; /* remap to 0..1 */
-	}
-
-	/* Update beat envelope */
-	if (beat_phase < g_beat_env.prev_beat_phase - 0.5f) {
-		/* Beat phase wrapped around (new beat detected) */
-		g_beat_env.current_value = 1.0f;
-	}
-	g_beat_env.prev_beat_phase = beat_phase;
-
-	/* Exponential decay */
-	g_beat_env.current_value *= (1.0f - g_beat_env.decay_rate);
-	if (g_beat_env.current_value < 0.001f)
-		g_beat_env.current_value = 0.0f;
-
-	/* Update sequencers: advance step on beat */
-	for (int i = 0; i < VJLINK_NUM_LFOS; i++) {
-		struct vjlink_sequencer *seq = &g_sequencers[i];
-		if (!seq->active || seq->step_count <= 0)
-			continue;
-
-		if (beat_phase < seq->prev_beat_phase - 0.5f) {
-			seq->current_step = (seq->current_step + 1) % seq->step_count;
-		}
-		seq->prev_beat_phase = beat_phase;
+		double cycles = lfo_cycles(lfo->frequency, lfo->sync_to_beat) +
+		                (double)lfo->phase_offset;
+		float v = waveform_eval(lfo->waveform, cycles);
+		ctx->lfo_values[i] = (v + 1.0f) * 0.5f; /* remap to 0..1 */
 	}
 }
 
@@ -129,13 +100,12 @@ float vjlink_lfo_get_value(int lfo_index)
 {
 	if (lfo_index < 0 || lfo_index >= VJLINK_NUM_LFOS)
 		return 0.0f;
-	return (g_lfos[lfo_index].current_value + 1.0f) * 0.5f; /* 0..1 */
+	return vjlink_get_context()->lfo_values[lfo_index];
 }
 
 void vjlink_lfo_set(int index, enum vjlink_lfo_waveform waveform,
                     float frequency, float phase_offset, bool sync_to_beat)
 {
-	init_defaults();
 	if (index < 0 || index >= VJLINK_NUM_LFOS)
 		return;
 
@@ -145,58 +115,8 @@ void vjlink_lfo_set(int index, enum vjlink_lfo_waveform waveform,
 	g_lfos[index].sync_to_beat = sync_to_beat;
 }
 
-float vjlink_beat_envelope_get(float decay_rate)
+void vjlink_sequencer_set(int seq_index, const float *steps, int step_count)
 {
-	/* Use custom decay rate if provided, otherwise use default */
-	if (decay_rate > 0.0f && decay_rate != g_beat_env.decay_rate) {
-		/* Compute independent envelope with this decay rate */
-		/* Simplified: just return current value scaled */
-		return g_beat_env.current_value;
-	}
-	return g_beat_env.current_value;
-}
-
-float vjlink_animate_param(const char *source_type, int band_index,
-                           int lfo_index, float scale, float offset,
-                           float decay_rate)
-{
-	struct vjlink_context *ctx = vjlink_get_context();
-
-	if (strcmp(source_type, "lfo") == 0) {
-		float val = vjlink_lfo_get_value(lfo_index);
-		return val * scale + offset;
-	}
-
-	if (strcmp(source_type, "audio_band") == 0) {
-		if (band_index >= 0 && band_index < VJLINK_NUM_BANDS) {
-			float val = ctx->bands[band_index];
-			return val * scale + offset;
-		}
-		return offset;
-	}
-
-	if (strcmp(source_type, "beat_env") == 0) {
-		float val = vjlink_beat_envelope_get(decay_rate);
-		return val * scale + offset;
-	}
-
-	if (strcmp(source_type, "rms") == 0) {
-		float val = ctx->rms;
-		return val * scale + offset;
-	}
-
-	if (strcmp(source_type, "sequencer") == 0) {
-		float val = vjlink_sequencer_get_value(lfo_index);
-		return val * scale + offset;
-	}
-
-	return offset;
-}
-
-void vjlink_sequencer_set(int seq_index, const float *steps,
-                          int step_count)
-{
-	init_defaults();
 	if (seq_index < 0 || seq_index >= VJLINK_NUM_LFOS)
 		return;
 	if (!steps || step_count <= 0)
@@ -205,12 +125,8 @@ void vjlink_sequencer_set(int seq_index, const float *steps,
 	struct vjlink_sequencer *seq = &g_sequencers[seq_index];
 	seq->step_count = step_count > VJLINK_SEQ_MAX_STEPS
 		? VJLINK_SEQ_MAX_STEPS : step_count;
-
 	for (int i = 0; i < seq->step_count; i++)
 		seq->steps[i] = steps[i];
-
-	seq->current_step = 0;
-	seq->prev_beat_phase = 0.0f;
 	seq->active = true;
 }
 
@@ -223,5 +139,131 @@ float vjlink_sequencer_get_value(int seq_index)
 	if (!seq->active || seq->step_count <= 0)
 		return 0.0f;
 
-	return seq->steps[seq->current_step];
+	/* One step per beat, from the shared beat counter */
+	uint32_t beat = vjlink_get_context()->beat_count;
+	return seq->steps[beat % (uint32_t)seq->step_count];
+}
+
+/* Normalized 0..1 source value for a binding */
+static float binding_source(const struct vjlink_anim_binding *b)
+{
+	struct vjlink_context *ctx = vjlink_get_context();
+	const char *src = b->source_type;
+
+	if (strcmp(src, "audio_band") == 0) {
+		int band = b->band_index;
+		if (band < 0 || band >= VJLINK_NUM_BANDS)
+			band = 0;
+		return ctx->bands[band];
+	}
+
+	if (strcmp(src, "beat_env") == 0) {
+		/* Decaying pulse on every beat: exp(-decay * beats since beat) */
+		if (ctx->bpm <= 0.0f || ctx->beat_confidence < 0.05f)
+			return 0.0f;
+		float decay = b->decay_rate > 0.0f ? b->decay_rate : 4.0f;
+		return expf(-decay * ctx->beat_phase);
+	}
+
+	if (strcmp(src, "lfo") == 0) {
+		if (b->lfo_index >= 0 && b->lfo_index < VJLINK_NUM_LFOS)
+			return ctx->lfo_values[b->lfo_index];
+		double cycles = lfo_cycles(b->frequency, b->sync_to_beat);
+		return (waveform_eval(b->waveform, cycles) + 1.0f) * 0.5f;
+	}
+
+	if (strcmp(src, "rms") == 0)
+		return ctx->rms;
+
+	if (strcmp(src, "sequencer") == 0)
+		return vjlink_sequencer_get_value(b->lfo_index);
+
+	return 0.0f;
+}
+
+float vjlink_animate_binding(const struct vjlink_anim_binding *b)
+{
+	if (!b)
+		return 0.0f;
+
+	float v = binding_source(b);
+	if (b->has_range)
+		return b->range_min + v * (b->range_max - b->range_min);
+	return v * b->scale + b->offset;
+}
+
+void vjlink_animator_begin_bindings(void)
+{
+	pthread_mutex_lock(&g_anim_mutex);
+	g_active_count = 0;
+	pthread_mutex_unlock(&g_anim_mutex);
+}
+
+void vjlink_animator_add_binding(int chain_slot, const char *effect_id,
+                                 const struct vjlink_anim_binding *b)
+{
+	if (!b || !effect_id || b->param_index < 0)
+		return;
+
+	pthread_mutex_lock(&g_anim_mutex);
+	if (g_active_count < VJLINK_MAX_ACTIVE_ANIMS) {
+		struct active_anim *a = &g_active[g_active_count++];
+		a->chain_slot = chain_slot;
+		strncpy(a->effect_id, effect_id, sizeof(a->effect_id) - 1);
+		a->effect_id[sizeof(a->effect_id) - 1] = '\0';
+		a->b = *b;
+	}
+	pthread_mutex_unlock(&g_anim_mutex);
+}
+
+void vjlink_animator_clear(void)
+{
+	vjlink_animator_begin_bindings();
+}
+
+void vjlink_animator_release_param(int chain_slot, const char *param_name)
+{
+	if (!param_name)
+		return;
+
+	pthread_mutex_lock(&g_anim_mutex);
+	for (int i = 0; i < g_active_count; i++) {
+		if (g_active[i].chain_slot == chain_slot &&
+		    strcmp(g_active[i].b.param_name, param_name) == 0) {
+			g_active[i] = g_active[--g_active_count];
+			i--;
+		}
+	}
+	pthread_mutex_unlock(&g_anim_mutex);
+}
+
+void vjlink_animator_apply(struct vjlink_compositor *comp)
+{
+	if (!comp)
+		return;
+
+	pthread_mutex_lock(&g_anim_mutex);
+	for (int i = 0; i < g_active_count; i++) {
+		const struct active_anim *a = &g_active[i];
+		if (a->chain_slot < 0 || (uint32_t)a->chain_slot >= comp->chain_length)
+			continue;
+
+		struct vjlink_effect_node *node = &comp->chain[a->chain_slot];
+		/* The preset chain may not be on the renderer yet */
+		if (!node->entry || strcmp(node->effect_id, a->effect_id) != 0)
+			continue;
+
+		int pi = a->b.param_index;
+		if (pi < 0 || (uint32_t)pi >= node->entry->param_count)
+			continue;
+
+		float v = vjlink_animate_binding(&a->b);
+		const struct vjlink_param_def *def = &node->entry->params[pi];
+		if (def->max_val > def->min_val) {
+			if (v < def->min_val) v = def->min_val;
+			if (v > def->max_val) v = def->max_val;
+		}
+		node->param_values[pi][0] = v;
+	}
+	pthread_mutex_unlock(&g_anim_mutex);
 }

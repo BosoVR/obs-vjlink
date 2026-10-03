@@ -1,6 +1,7 @@
 #include "preset_manager.h"
 #include "rendering/compositor.h"
 #include "vjlink_context.h"
+#include "param_animator.h"
 #include "cjson/cJSON.h"
 #include <obs-module.h>
 #include <util/dstr.h>
@@ -46,6 +47,16 @@ static enum vjlink_blend_mode parse_blend_mode(const char *str)
 	if (strcmp(str, "Multiply") == 0 || strcmp(str, "multiply") == 0) return VJLINK_BLEND_MULTIPLY;
 	if (strcmp(str, "Screen") == 0 || strcmp(str, "screen") == 0) return VJLINK_BLEND_SCREEN;
 	return VJLINK_BLEND_NORMAL;
+}
+
+static int parse_waveform(const char *w)
+{
+	if (!w) return 0;
+	if (strcmp(w, "triangle") == 0) return 1;
+	if (strcmp(w, "sawtooth") == 0 || strcmp(w, "saw") == 0) return 2;
+	if (strcmp(w, "square") == 0) return 3;
+	if (strcmp(w, "random") == 0) return 4;
+	return 0; /* sine */
 }
 
 static const char *blend_mode_to_string(enum vjlink_blend_mode mode)
@@ -153,18 +164,36 @@ bool vjlink_preset_load_file(const char *path)
 			cJSON *anims = cJSON_GetObjectItem(node, "animations");
 			if (anims && cJSON_IsArray(anims)) {
 				int acount = cJSON_GetArraySize(anims);
-				if (acount > VJLINK_MAX_PARAMS) acount = VJLINK_MAX_PARAMS;
+				if (acount > VJLINK_MAX_ANIMS) acount = VJLINK_MAX_ANIMS;
 
 				for (int a = 0; a < acount; a++) {
 					cJSON *anim = cJSON_GetArrayItem(anims, a);
 					if (!anim) continue;
 
-					struct vjlink_anim_binding *ab = &preset->chain[i].anims[a];
+					struct vjlink_anim_binding *ab =
+						&preset->chain[i].anims[preset->chain[i].anim_count];
+					ab->scale = 1.0f;
+					ab->lfo_index = -1;
+					ab->param_index = -1;
 
 					j = cJSON_GetObjectItem(anim, "param");
 					if (j && cJSON_IsString(j))
 						strncpy(ab->param_name, j->valuestring,
 						        sizeof(ab->param_name) - 1);
+					if (fx) {
+						for (uint32_t pi = 0; pi < fx->param_count; pi++) {
+							if (strcmp(fx->params[pi].name, ab->param_name) == 0) {
+								ab->param_index = (int)pi;
+								break;
+							}
+						}
+					}
+					if (ab->param_index < 0) {
+						blog(LOG_WARNING, "[VJLink] Preset %s: animated param "
+						     "'%s' not found in '%s'", path, ab->param_name,
+						     preset->chain[i].effect_id);
+						continue;
+					}
 
 					j = cJSON_GetObjectItem(anim, "source");
 					if (j && cJSON_IsString(j))
@@ -191,7 +220,25 @@ bool vjlink_preset_load_file(const char *path)
 						if (j && cJSON_IsNumber(j)) ab->lfo_index = j->valueint;
 
 						j = cJSON_GetObjectItem(config, "decay_rate");
+						if (!j) j = cJSON_GetObjectItem(config, "decay");
 						if (j && cJSON_IsNumber(j)) ab->decay_rate = (float)j->valuedouble;
+
+						j = cJSON_GetObjectItem(config, "waveform");
+						if (j && cJSON_IsString(j))
+							ab->waveform = parse_waveform(j->valuestring);
+						j = cJSON_GetObjectItem(config, "freq");
+						if (!j) j = cJSON_GetObjectItem(config, "frequency");
+						if (j && cJSON_IsNumber(j)) ab->frequency = (float)j->valuedouble;
+						j = cJSON_GetObjectItem(config, "sync_to_beat");
+						ab->sync_to_beat = j && cJSON_IsTrue(j);
+
+						cJSON *jmin = cJSON_GetObjectItem(config, "min");
+						cJSON *jmax = cJSON_GetObjectItem(config, "max");
+						if (cJSON_IsNumber(jmin) && cJSON_IsNumber(jmax)) {
+							ab->has_range = true;
+							ab->range_min = (float)jmin->valuedouble;
+							ab->range_max = (float)jmax->valuedouble;
+						}
 					}
 
 					preset->chain[i].anim_count++;
@@ -213,14 +260,8 @@ bool vjlink_preset_load_file(const char *path)
 			if (!lfo) continue;
 
 			j = cJSON_GetObjectItem(lfo, "waveform");
-			if (j && cJSON_IsString(j)) {
-				const char *w = j->valuestring;
-				if (strcmp(w, "sine") == 0) preset->lfo_config[i].waveform = 0;
-				else if (strcmp(w, "triangle") == 0) preset->lfo_config[i].waveform = 1;
-				else if (strcmp(w, "sawtooth") == 0) preset->lfo_config[i].waveform = 2;
-				else if (strcmp(w, "square") == 0) preset->lfo_config[i].waveform = 3;
-				else if (strcmp(w, "random") == 0) preset->lfo_config[i].waveform = 4;
-			}
+			if (j && cJSON_IsString(j))
+				preset->lfo_config[i].waveform = parse_waveform(j->valuestring);
 
 			j = cJSON_GetObjectItem(lfo, "freq");
 			if (!j) j = cJSON_GetObjectItem(lfo, "frequency");
@@ -462,6 +503,23 @@ bool vjlink_preset_apply_by_index(int index)
 	/* A quantized single-effect switch must not override the preset */
 	ctx->effect_pending = false;
 	pthread_mutex_unlock(&ctx->mutex);
+
+	/* Preset animations (audio_band / beat_env / lfo ...) and LFOs */
+	vjlink_animator_begin_bindings();
+	for (int slot = 0; slot < n; slot++) {
+		uint32_t i = node_of_slot[slot];
+		for (uint32_t a = 0; a < preset->chain[i].anim_count; a++)
+			vjlink_animator_add_binding(slot, preset->chain[i].effect_id,
+			                            &preset->chain[i].anims[a]);
+	}
+	for (int l = 0; l < VJLINK_NUM_LFOS; l++) {
+		if (preset->lfo_config[l].frequency > 0.0f)
+			vjlink_lfo_set(l,
+				(enum vjlink_lfo_waveform)preset->lfo_config[l].waveform,
+				preset->lfo_config[l].frequency,
+				preset->lfo_config[l].phase,
+				preset->lfo_config[l].sync_to_beat);
+	}
 
 	for (int slot = 0; slot < n; slot++) {
 		uint32_t i = node_of_slot[slot];

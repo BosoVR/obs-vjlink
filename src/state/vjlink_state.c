@@ -4,6 +4,7 @@
 
 #include <obs-module.h>
 #include <util/platform.h>
+#include <util/threading.h>
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -11,6 +12,14 @@
 static struct vjlink_state g_state;
 static char g_state_path[1024];
 static bool g_initialized = false;
+
+/* Serializes state file writes (WebSocket threads, UI thread, unload) */
+static pthread_mutex_t g_save_mutex = PTHREAD_MUTEX_INITIALIZER;
+static volatile bool g_save_dirty = false;
+static volatile bool g_save_queued = false;
+static uint64_t g_dirty_since_ns = 0;
+
+#define STATE_SAVE_DELAY_NS 1000000000ULL
 
 static void copy_string(char *dst, size_t dst_size, const char *src)
 {
@@ -694,16 +703,45 @@ bool vjlink_state_save_default(void)
 	if (!g_initialized && !vjlink_state_init())
 		return false;
 
-	if (!ensure_state_dir())
-		return false;
+	pthread_mutex_lock(&g_save_mutex);
+	g_save_dirty = false;
 
-	if (!vjlink_state_export_json(&json) || !json)
-		return false;
+	if (ensure_state_dir() && vjlink_state_export_json(&json) && json)
+		ok = atomic_write_file(g_state_path, json);
 
-	ok = atomic_write_file(g_state_path, json);
-
+	pthread_mutex_unlock(&g_save_mutex);
 	bfree(json);
 	return ok;
+}
+
+void vjlink_state_request_save(void)
+{
+	pthread_mutex_lock(&g_save_mutex);
+	if (!g_save_dirty) {
+		g_save_dirty = true;
+		g_dirty_since_ns = os_gettime_ns();
+	}
+	pthread_mutex_unlock(&g_save_mutex);
+}
+
+static void save_task(void *param)
+{
+	UNUSED_PARAMETER(param);
+	g_save_queued = false;
+	if (g_save_dirty && !vjlink_state_save_default())
+		blog(LOG_WARNING, "[VJLink] Deferred state save failed");
+}
+
+void vjlink_state_tick(void)
+{
+	if (!g_save_dirty || g_save_queued)
+		return;
+	if (os_gettime_ns() - g_dirty_since_ns < STATE_SAVE_DELAY_NS)
+		return;
+
+	/* Write on the UI thread, not the graphics thread */
+	g_save_queued = true;
+	obs_queue_task(OBS_TASK_UI, save_task, NULL, false);
 }
 
 bool vjlink_state_export_json(char **out_json)

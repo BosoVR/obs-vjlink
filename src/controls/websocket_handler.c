@@ -2,6 +2,7 @@
 #include "hotkey_manager.h"
 #include "vjlink_context.h"
 #include "presets/preset_manager.h"
+#include "presets/param_animator.h"
 #include "rendering/band_effects.h"
 #include "controls/source_trigger.h"
 #include "controls/osc_sender.h"
@@ -130,6 +131,7 @@ static void handle_set_preset(obs_data_t *request_data,
 		ctx->effect_pending = true;
 		ctx->active_preset_index = -1;
 		vjlink_preset_set_index(-1); /* Clear hotkey index too */
+		vjlink_animator_clear();
 		obs_data_set_bool(response_data, "success", true);
 		blog(LOG_INFO, "[VJLink] WebSocket: preset/effect cleared");
 		return;
@@ -183,6 +185,7 @@ static void handle_set_effect_direct(obs_data_t *request_data,
 		ctx->pending_effect_beat_anchor = ctx->beat_count;
 		ctx->active_preset_index = -1;
 		vjlink_preset_set_index(-1);
+		vjlink_animator_clear();
 		obs_data_set_bool(response_data, "success", true);
 		obs_data_set_int(response_data, "quantize", quantize);
 		blog(LOG_INFO, "[VJLink] WebSocket: effect cleared (q=%d)", quantize);
@@ -196,6 +199,7 @@ static void handle_set_effect_direct(obs_data_t *request_data,
 	ctx->pending_effect_beat_anchor = ctx->beat_count;
 	ctx->active_preset_index = -1;
 	vjlink_preset_set_index(-1);
+	vjlink_animator_clear();
 	obs_data_set_bool(response_data, "success", true);
 	obs_data_set_int(response_data, "quantize", quantize);
 	blog(LOG_INFO, "[VJLink] WebSocket: effect '%s' (q=%d)", effect_id, quantize);
@@ -225,6 +229,8 @@ static void handle_set_param(obs_data_t *request_data,
 			                    "chain_index out of range");
 			return;
 		}
+		/* A manual value takes over from a preset animation */
+		vjlink_animator_release_param(chain_index, param);
 		bool queued = vjlink_queue_param(chain_index, param, (float)value);
 		obs_data_set_bool(response_data, "success", queued);
 		if (!queued)
@@ -1144,7 +1150,8 @@ static void handle_set_audio_controls(obs_data_t *request_data,
 	                                (double)ctx->hat_onset_threshold,
 	                                (double)ctx->onset_boost,
 	                                (double)ctx->peak_decay_rate);
-	vjlink_state_save_default();
+	/* Slider drags send many requests: coalesce the file write */
+	vjlink_state_request_save();
 
 	obs_data_set_bool(response_data, "success", true);
 	obs_data_set_double(response_data, "audio_master_gain",
@@ -1223,7 +1230,8 @@ static void handle_set_audio_response(obs_data_t *request_data,
 	                                kick_threshold, snare_threshold,
 	                                hat_threshold, onset_boost,
 	                                peak_decay);
-	vjlink_state_save_default();
+	/* Slider drags send many requests: coalesce the file write */
+	vjlink_state_request_save();
 
 	obs_data_set_bool(response_data, "success", true);
 	obs_data_set_string(response_data, "profile",
@@ -1291,6 +1299,7 @@ static void handle_set_chain(obs_data_t *request_data,
 	pthread_mutex_unlock(&ctx->mutex);
 	ctx->active_preset_index = -1;
 	vjlink_preset_set_index(-1);
+	vjlink_animator_clear();
 	obs_data_array_release(arr);
 
 	obs_data_set_bool(response_data, "success", true);
@@ -1377,6 +1386,7 @@ static void handle_set_macros(obs_data_t *request_data,
 	 * were reset to defaults on every OBS restart before. */
 	vjlink_state_set_strobe((double)ctx->strobe_safety_max,
 	                        (double)ctx->strobe_rate_limit_hz);
+	vjlink_state_request_save();
 
 	obs_data_set_bool(response_data, "success", true);
 }

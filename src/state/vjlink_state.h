@@ -99,6 +99,13 @@ bool vjlink_state_load_profile(const char *name, char **out_json);
 bool vjlink_state_delete_profile(const char *name);
 bool vjlink_state_list_profiles(char ***out_names, uint32_t *out_count);
 void vjlink_state_free_profile_list(char **names, uint32_t count);
+/* Throttled save: marks the state dirty; vjlink_state_tick() writes it
+ * on the OBS UI thread at most about once per second. Thread-safe. */
+void vjlink_state_request_save(void);
+
+/* Call once per frame (video tick) to schedule pending saves */
+void vjlink_state_tick(void);
+
 /* Update the persisted strobe safety values (max brightness 0..1 and
  * rate limit in Hz, 0 = off). Does not write the file. */
 void vjlink_state_set_strobe(double safety, double rate_limit_hz);

@@ -100,62 +100,9 @@ static void vjlink_effect_filter_destroy(void *data)
 static void read_custom_params(struct vjlink_effect_filter_data *filter,
                                obs_data_t *settings)
 {
-	if (!filter->entry)
-		return;
-
-	for (uint32_t i = 0; i < filter->entry->param_count; i++) {
-		struct vjlink_param_def *p = &filter->entry->params[i];
-		char prop_id[128];
-		snprintf(prop_id, sizeof(prop_id), "ep_%s", p->name);
-
-		/* Only read if user has set this value in OBS UI,
-		 * otherwise keep metadata defaults */
-		if (!obs_data_has_user_value(settings, prop_id))
-			continue;
-
-		switch (p->type) {
-		case VJLINK_PARAM_FLOAT:
-			filter->param_values[i][0] =
-				(float)obs_data_get_double(settings, prop_id);
-			break;
-		case VJLINK_PARAM_INT:
-			filter->param_values[i][0] =
-				(float)obs_data_get_int(settings, prop_id);
-			break;
-		case VJLINK_PARAM_BOOL:
-			filter->param_values[i][0] =
-				obs_data_get_bool(settings, prop_id) ? 1.0f : 0.0f;
-			break;
-		case VJLINK_PARAM_COLOR: {
-			long col = (long)obs_data_get_int(settings, prop_id);
-			filter->param_values[i][0] = ((col >>  0) & 0xFF) / 255.0f;
-			filter->param_values[i][1] = ((col >>  8) & 0xFF) / 255.0f;
-			filter->param_values[i][2] = ((col >> 16) & 0xFF) / 255.0f;
-			filter->param_values[i][3] = ((col >> 24) & 0xFF) / 255.0f;
-			break;
-		}
-		case VJLINK_PARAM_VEC2: {
-			char id_x[140], id_y[140];
-			snprintf(id_x, sizeof(id_x), "ep_%s_x", p->name);
-			snprintf(id_y, sizeof(id_y), "ep_%s_y", p->name);
-			filter->param_values[i][0] =
-				(float)obs_data_get_double(settings, id_x);
-			filter->param_values[i][1] =
-				(float)obs_data_get_double(settings, id_y);
-			break;
-		}
-		case VJLINK_PARAM_VEC4: {
-			for (int c = 0; c < 4; c++) {
-				char id_c[140];
-				snprintf(id_c, sizeof(id_c),
-				         "ep_%s_%d", p->name, c);
-				filter->param_values[i][c] =
-					(float)obs_data_get_double(settings, id_c);
-			}
-			break;
-		}
-		}
-	}
+	/* Only user-set values are read; metadata defaults stay otherwise */
+	vjlink_props_read_effect_params(settings, filter->entry,
+	                                filter->param_values);
 }
 
 static void vjlink_effect_filter_update(void *data, obs_data_t *settings)
@@ -168,8 +115,10 @@ static void vjlink_effect_filter_update(void *data, obs_data_t *settings)
 		filter->needs_update = true;
 	}
 
-	/* Read custom parameter values from UI sliders */
-	read_custom_params(filter, settings);
+	/* Read custom parameter values from UI sliders (effect changes are
+	 * read on the render thread after the new entry is resolved) */
+	if (!filter->needs_update)
+		read_custom_params(filter, settings);
 
 	/* Transparent background toggle */
 	filter->transparent_bg = obs_data_get_bool(settings, "transparent_bg");
@@ -188,6 +137,8 @@ static obs_properties_t *vjlink_effect_filter_properties(void *data)
 	/* Categorized effect dropdown */
 	vjlink_props_add_effect_list(props, "effect",
 		obs_module_text("VJLinkEffectFilter.Effect"));
+	obs_property_set_modified_callback(obs_properties_get(props, "effect"),
+		vjlink_props_effect_modified);
 
 	/* Dynamic effect parameters */
 	if (filter && filter->effect_id[0])
@@ -201,21 +152,8 @@ static void vjlink_effect_filter_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "effect", "");
 	obs_data_set_default_bool(settings, "transparent_bg", true);
 
-	/* Set defaults for all effect params across all effects.
-	 * OBS ignores defaults for keys that don't appear in properties. */
-	uint32_t count = vjlink_effect_system_get_count();
-	for (uint32_t e = 0; e < count; e++) {
-		struct vjlink_effect_entry *entry =
-			vjlink_effect_system_get_entry(e);
-		if (!entry) continue;
-		for (uint32_t i = 0; i < entry->param_count; i++) {
-			struct vjlink_param_def *p = &entry->params[i];
-			char prop_id[128];
-			snprintf(prop_id, sizeof(prop_id), "ep_%s", p->name);
-			obs_data_set_default_double(settings, prop_id,
-				(double)p->default_val[0]);
-		}
-	}
+	/* Defaults for all effect params (per-effect keys) */
+	vjlink_props_set_effect_param_defaults(settings);
 }
 
 /* Create or reset a texrender (never allocate per-frame) */

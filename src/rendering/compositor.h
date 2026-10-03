@@ -79,6 +79,9 @@ struct vjlink_compositor {
 	uint64_t        fps_window_start_ns;
 	float           current_fps;
 
+	/* Last rendered frame before the debug overlay (video wall feed) */
+	gs_texture_t   *wall_output;
+
 	/* Initialized flag */
 	bool initialized;
 };

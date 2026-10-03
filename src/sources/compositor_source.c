@@ -8,6 +8,9 @@
 #include "audio/audio_texture.h"
 #include "ui/properties_builder.h"
 #include "controls/hotkey_manager.h"
+#include "presets/preset_manager.h"
+#include "presets/param_animator.h"
+#include "state/vjlink_state.h"
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <stdio.h>
@@ -66,6 +69,17 @@ struct vjlink_compositor_data {
 	bool                       frame_dirty;
 	bool                       has_cached_output;
 	gs_texture_t              *cached_output;
+
+	/* Last "preset" dropdown value seen in update() */
+	char                       preset_setting[64];
+
+	/* Band slot values last applied from the OBS settings. Only bands
+	 * whose OBS settings changed are re-applied, so editing any other
+	 * property no longer overwrites band effects set from the Web UI. */
+	char                       band_applied_effect[VJLINK_NUM_BANDS][64];
+	float                      band_applied_threshold[VJLINK_NUM_BANDS];
+	float                      band_applied_intensity[VJLINK_NUM_BANDS];
+	bool                       band_applied_valid[VJLINK_NUM_BANDS];
 };
 
 static const char *vjlink_compositor_name(void *unused)
@@ -169,6 +183,26 @@ static void vjlink_compositor_update(void *data, obs_data_t *settings)
 	if (effect && strcmp(effect, comp->active_effect) != 0) {
 		strncpy(comp->active_effect, effect, sizeof(comp->active_effect) - 1);
 		comp->needs_effect_update = true;
+		vjlink_animator_clear();
+	}
+
+	/* Preset dropdown: apply when the selection changes (also restores
+	 * the saved preset when the source is loaded). */
+	const char *preset = obs_data_get_string(settings, "preset");
+	if (preset && strcmp(preset, comp->preset_setting) != 0) {
+		strncpy(comp->preset_setting, preset, sizeof(comp->preset_setting) - 1);
+		comp->preset_setting[sizeof(comp->preset_setting) - 1] = '\0';
+		if (preset[0]) {
+			uint32_t count = vjlink_preset_get_count();
+			for (uint32_t i = 0; i < count; i++) {
+				struct vjlink_preset *pr = vjlink_preset_get(i);
+				if (pr && strcmp(pr->id, preset) == 0) {
+					vjlink_preset_set_index((int)i);
+					comp->needs_effect_update = false;
+					break;
+				}
+			}
+		}
 	}
 
 	/* Transparent background toggle */
@@ -216,65 +250,15 @@ static void vjlink_compositor_update(void *data, obs_data_t *settings)
 	}
 
 	/* Read custom effect parameters from OBS UI sliders.
-	 * Only read if the key actually exists in settings,
-	 * otherwise keep the metadata defaults from chain_add. */
-	if (comp->renderer && comp->renderer->chain_length > 0) {
+	 * Only keys the user actually set are applied, otherwise the
+	 * metadata defaults (and WebSocket-set values) are kept. If the
+	 * effect changes, the new node is filled on the render thread. */
+	if (comp->renderer && comp->renderer->chain_length > 0 &&
+	    !comp->needs_effect_update) {
 		struct vjlink_effect_node *node = &comp->renderer->chain[0];
-		if (node->entry) {
-			for (uint32_t i = 0; i < node->entry->param_count; i++) {
-				struct vjlink_param_def *p = &node->entry->params[i];
-				char prop_id[128];
-				snprintf(prop_id, sizeof(prop_id), "ep_%s", p->name);
-
-				/* Skip if key doesn't exist in settings
-				 * (preserves defaults and WebSocket-set values) */
-				if (!obs_data_has_user_value(settings, prop_id))
-					continue;
-
-				switch (p->type) {
-				case VJLINK_PARAM_FLOAT:
-					node->param_values[i][0] =
-						(float)obs_data_get_double(settings, prop_id);
-					break;
-				case VJLINK_PARAM_INT:
-					node->param_values[i][0] =
-						(float)obs_data_get_int(settings, prop_id);
-					break;
-				case VJLINK_PARAM_BOOL:
-					node->param_values[i][0] =
-						obs_data_get_bool(settings, prop_id)
-						? 1.0f : 0.0f;
-					break;
-				case VJLINK_PARAM_COLOR: {
-					long col = (long)obs_data_get_int(settings, prop_id);
-					node->param_values[i][0] = ((col >>  0) & 0xFF) / 255.0f;
-					node->param_values[i][1] = ((col >>  8) & 0xFF) / 255.0f;
-					node->param_values[i][2] = ((col >> 16) & 0xFF) / 255.0f;
-					node->param_values[i][3] = ((col >> 24) & 0xFF) / 255.0f;
-					break;
-				}
-				case VJLINK_PARAM_VEC2: {
-					char id_x[140], id_y[140];
-					snprintf(id_x, sizeof(id_x), "ep_%s_x", p->name);
-					snprintf(id_y, sizeof(id_y), "ep_%s_y", p->name);
-					node->param_values[i][0] =
-						(float)obs_data_get_double(settings, id_x);
-					node->param_values[i][1] =
-						(float)obs_data_get_double(settings, id_y);
-					break;
-				}
-				case VJLINK_PARAM_VEC4:
-					for (int c = 0; c < 4; c++) {
-						char id_c[140];
-						snprintf(id_c, sizeof(id_c),
-						         "ep_%s_%d", p->name, c);
-						node->param_values[i][c] =
-							(float)obs_data_get_double(settings, id_c);
-					}
-					break;
-				}
-			}
-		}
+		if (node->entry)
+			vjlink_props_read_effect_params(settings, node->entry,
+				node->param_values);
 	}
 
 	/* Mark band effects for update */
@@ -334,9 +318,12 @@ static obs_properties_t *vjlink_compositor_properties(void *data)
 		"Image Files (*.png *.jpg *.jpeg *.gif *.bmp);;All Files (*.*)",
 		NULL);
 
-	/* Effect selection (categorized dropdown) */
+	/* Effect selection (categorized dropdown). Rebuild the param
+	 * sliders when the selection changes. */
 	vjlink_props_add_effect_list(props, "effect",
 		obs_module_text("VJLinkCompositor.Effect"));
+	obs_property_set_modified_callback(obs_properties_get(props, "effect"),
+		vjlink_props_effect_modified);
 
 	/* Preset selection */
 	vjlink_props_add_preset_list(props, "preset",
@@ -406,27 +393,17 @@ static void vjlink_compositor_defaults(obs_data_t *settings)
 		obs_data_set_default_double(settings, key, 1.0);
 	}
 
-	/* Set defaults for all effect params */
-	uint32_t count = vjlink_effect_system_get_count();
-	for (uint32_t e = 0; e < count; e++) {
-		struct vjlink_effect_entry *entry =
-			vjlink_effect_system_get_entry(e);
-		if (!entry) continue;
-		for (uint32_t p = 0; p < entry->param_count; p++) {
-			char prop_id[128];
-			snprintf(prop_id, sizeof(prop_id), "ep_%s",
-			         entry->params[p].name);
-			obs_data_set_default_double(settings, prop_id,
-				(double)entry->params[p].default_val[0]);
-		}
-	}
+	/* Set defaults for all effect params (per-effect keys) */
+	vjlink_props_set_effect_param_defaults(settings);
 }
 
 static void vjlink_compositor_tick(void *data, float seconds)
 {
 	struct vjlink_compositor_data *comp = data;
 	vjlink_tick_time(seconds);
+	vjlink_animator_update();
 	vjlink_osc_tick();
+	vjlink_state_tick();
 
 	if (comp) {
 		comp->frame_dirty = true;
@@ -454,6 +431,8 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		comp->needs_resize = false;
 		vjlink_compositor_resize(comp->renderer, comp->width, comp->height);
 		comp->has_cached_output = false;
+		/* Old render targets are gone */
+		ctx->compositor_output = NULL;
 	}
 
 	/* Lazy-init renderer (must be in graphics context) */
@@ -669,6 +648,13 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		if (comp->active_effect[0]) {
 			vjlink_compositor_set_effect(comp->renderer,
 				comp->active_effect);
+			/* Apply the user's saved OBS slider values for it */
+			struct vjlink_effect_node *node = &comp->renderer->chain[0];
+			obs_data_t *settings = obs_source_get_settings(comp->source);
+			if (settings && comp->renderer->chain_length > 0 && node->entry)
+				vjlink_props_read_effect_params(settings, node->entry,
+					node->param_values);
+			obs_data_release(settings);
 		} else {
 			vjlink_compositor_chain_clear(comp->renderer);
 		}
@@ -694,6 +680,10 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		pthread_mutex_unlock(&ctx->mutex);
 	}
 
+	/* Preset animations drive their params once per rendered frame */
+	if (do_render && comp->renderer)
+		vjlink_animator_apply(comp->renderer);
+
 	/* Update per-band effect assignments */
 	if (comp->needs_band_update && comp->renderer) {
 		comp->needs_band_update = false;
@@ -708,6 +698,20 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 				snprintf(key, sizeof(key), "band_%s_intensity", band_keys[i]);
 				float intens = (float)obs_data_get_double(settings, key);
 
+				if (!eff)
+					eff = "";
+				if (comp->band_applied_valid[i] &&
+				    strcmp(comp->band_applied_effect[i], eff) == 0 &&
+				    comp->band_applied_threshold[i] == thresh &&
+				    comp->band_applied_intensity[i] == intens)
+					continue;
+
+				strncpy(comp->band_applied_effect[i], eff,
+				        sizeof(comp->band_applied_effect[i]) - 1);
+				comp->band_applied_threshold[i] = thresh;
+				comp->band_applied_intensity[i] = intens;
+				comp->band_applied_valid[i] = true;
+
 				vjlink_band_effects_set_slot(
 					&comp->renderer->band_fx, i,
 					eff, thresh, intens);
@@ -718,6 +722,7 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 
 	/* Blackout: render black and skip everything */
 	if (vjlink_is_blackout()) {
+		ctx->compositor_output = NULL; /* video walls go black too */
 		gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
 		gs_eparam_t *color_param = gs_effect_get_param_by_name(solid, "color");
 		struct vec4 black;
@@ -778,11 +783,11 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 
 			gs_blend_state_pop();
 
-			/* Store in global context for video wall sources */
+			/* Final frame for video wall sources (it used to be the
+			 * feedback buffer: no band effects, and stale when only
+			 * band effects were active) */
 			if (do_render)
-				ctx->compositor_output = comp->renderer->feedback_current
-					? comp->renderer->feedback_a
-					: comp->renderer->feedback_b;
+				ctx->compositor_output = comp->renderer->wall_output;
 		} else {
 			/* No output from compositor.
 			 * When transparent_bg is on: don't draw anything — OBS

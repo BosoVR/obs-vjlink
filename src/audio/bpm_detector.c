@@ -448,7 +448,13 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 				/* Large jump: accept on clearly higher confidence,
 				 * or once the new tempo has been stable for a few
 				 * runs. Without the second path a tempo change of
-				 * more than 20% (next track) never locked in. */
+				 * more than 20% (next track) never locked in.
+				 * While the analysis window still mixes both tracks
+				 * the new tempo often reads as its half; fold such
+				 * candidates up like the half-tempo rescue does. */
+				if (new_bpm < TEMPO_TECHNO_FLOOR &&
+				    new_bpm * 2.0f <= MAX_BPM)
+					new_bpm *= 2.0f;
 				if (det->jump_candidate_runs > 0 &&
 				    fabsf(new_bpm - det->jump_candidate_bpm) <
 				    det->jump_candidate_bpm * TEMPO_JUMP_TOLERANCE) {
@@ -458,7 +464,12 @@ static void run_autocorrelation(struct vjlink_bpm_detector *det)
 					det->jump_candidate_runs = 1;
 				}
 
-				if (max_corr > det->confidence * 1.5f ||
+				/* Even a high-confidence jump must repeat a few
+				 * times: during a mix-over single runs produce
+				 * transient octave/mixture values (e.g. 86 BPM
+				 * on a 128 -> 174 transition). */
+				if ((max_corr > det->confidence * 1.5f &&
+				     det->jump_candidate_runs >= 3) ||
 				    det->jump_candidate_runs >= TEMPO_JUMP_CONFIRM_RUNS) {
 					det->bpm = new_bpm;
 					det->jump_candidate_runs = 0;
