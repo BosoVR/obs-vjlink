@@ -1,4 +1,4 @@
-﻿{
+{
     "effect_id":  "rgb_split",
     "name":  "RGB Split",
     "category":  "glitch",
@@ -53,5 +53,9 @@
                        "max":  2,
                        "step":  1
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "split_amount", "amount": 0.3, "curve": "punch"},
+    {"on": "drop", "param": "split_amount", "amount": 0.6}
+  ]
 }

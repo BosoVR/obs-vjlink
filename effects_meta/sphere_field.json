@@ -19,5 +19,9 @@
     { "id": "glow_intensity", "name": "Glow", "type": "float", "default": 1.5, "min": 0.0, "max": 5.0, "step": 0.1 },
     { "id": "audio_drive", "name": "Audio Drive", "type": "float", "default": 1.0, "min": 0.0, "max": 2.0, "step": 0.05 },
     { "id": "ray_steps", "name": "Ray Steps", "type": "float", "default": 72.0, "min": 24.0, "max": 96.0, "step": 4.0 }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "glow_intensity", "amount": 0.15, "curve": "punch"},
+    {"on": "drop", "param": "glow_intensity", "amount": 0.4}
   ]
 }

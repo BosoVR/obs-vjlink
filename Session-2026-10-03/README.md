@@ -225,3 +225,44 @@ Alle `pow()`-Aufrufe mit möglicherweise negativer Basis (NaN-Gefahr → schwarz
 - **Web-UI:** Die Batch-Requests senden jetzt den aktiven Chain-Slot mit (`getActiveChainBackendIndex`).
 - **Fehlende Includes:** `strobe_limiter.h` wird jetzt in `compositor.c` und `band_effects.c` eingebunden. `vjlink_strobe_reapply_requested` war vorher implizit deklariert.
 - **Tests:** `tests/core_regressions.c` und `tests/web_ui_regressions.test.js` laufen durch.
+
+## Runde 7: Bessere Audio-Erkennung und Effekt-Anbindung
+
+### Audio-Analyse
+| Vorher | Jetzt |
+|--------|-------|
+| Bänder hingen direkt von der Lautstärke ab: Leise Quellen bewegten Effekte kaum, laute waren dauerhaft „voll“ | **Auto-Level** (Standard: an): Jedes Band wird an seinem eigenen Dynamikbereich der letzten Sekunden gemessen. Im Test hat der Bass bei jeder Lautstärke 94–96 % Hub (vorher 28–71 %). Abschaltbar im PRO-Audio-Panel |
+| Kick-Erkennung mit festem Schwellwert: In einem Test-Groove (128 BPM) wurde **0 von 59** Kicks erkannt | Adaptiver Schwellwert (Mittelwert + 1,5 σ), Flanken-Erkennung, Sperrzeit gegen Doppel-Trigger, Kick muss ein Bass-Ereignis sein: **42–49 von 59** erkannt, kaum Fehltreffer, unabhängig von der Lautstärke. HiHats: 77/77 |
+| Bandgrenzen fest für 48 kHz (bei 44,1 kHz ~9 % verschoben) | Aus der echten Samplerate berechnet |
+| – | Neu: **Beat-Puls** (1 auf dem Schlag, klingt über den Beat ab), **Energie**, **Helligkeit** (Spektral-Schwerpunkt), **Trend** (Breakdown ↔ Build-up), **Drop-Erkennung** (Bass kommt nach ≥ 1,5 s Breakdown zurück) |
+
+### Anbindung an die Effekte: Jeder Effekt entscheidet selbst
+- **Eigene Reaktionen pro Effekt** (`effects_meta/<effekt>.json` → `"reactions"`): Jeder Effekt legt fest, welcher seiner Regler auf welches Ereignis reagiert. Beispiele:
+  - Plasma: Kick → Distortion, Helligkeit → Sättigung, Drop → stärkere Distortion
+  - Tunnel: Kick → Farbintensität, Drop → Aufleuchten
+  - Laser-Rig: Kick → Intensität, HiHat → Flackern, Drop → Nebel-Glow
+  - 58 Effekte haben eigene Reaktionen. Strobes, Flashes, Spektrum/Waveform und Logo-Pulse haben schon eigene Beat-Logik und bleiben unverändert.
+- **Wirkt überall**, wo der Effekt läuft: in der Chain, als Band-Effekt und als OBS-Filter.
+- **Der Regler bleibt die Basis**: Die Reaktion kommt oben drauf und wird auf den Bereich des Reglers begrenzt. Presets, Regler und Mappings funktionieren weiter.
+- Es reagieren nur Regler wie Glow, Distortion oder Größe, nie Geschwindigkeiten (die Animation würde sonst springen) und keine Anzahl- oder Modus-Regler.
+- **Stärke**:
+  - pro Effekt über seinen eigenen „Audio Drive“-Regler, dessen Standardwert „wie gedacht“ bedeutet;
+  - global über **REACT** (PRO → Performance Macros): 0 = aus, 50 = wie gedacht, 100 = doppelt.
+- In der Web-UI zeigt jeder Effekt unter seinem Namen, worauf er reagiert, z. B. „Kick → Distortion“.
+- Reaktionen werden mit `python tools/effect_reactions.py` gepflegt. Das Skript prüft auch, dass jeder Regler existiert und kein Geschwindigkeits-Regler ist.
+- **Eigene Audio-Mappings** laufen zusätzlich im Plugin (`SetParamMappings`): jeden Frame, ohne Netzwerk-Jitter, auch bei geschlossenem Browser-Tab. Neue Quellen: Kick, Snare, HiHat, Beat, Energie, Drop, Helligkeit.
+- **Anzeigen** im PRO-Audio-Panel: Kick, Snare, HiHat, Beat, Energie und Drop live.
+
+### Für Effekt-Autoren: neue Shader-Uniforms
+Werden automatisch gesetzt, sobald ein Shader sie deklariert:
+
+```hlsl
+uniform float4 audio_bands_norm;  // auto-gelevelte Bänder (bass, lowmid, highmid, treble)
+uniform float  audio_beat_pulse;  // 1 auf dem Schlag, klingt über den Beat ab
+uniform float  audio_energy;      // Gesamtenergie 0..1
+uniform float  audio_brightness;  // 0 = dunkel/bassig .. 1 = hell
+uniform float  audio_trend;       // -1 Breakdown .. 0 stabil .. +1 Build-up
+uniform float  audio_drop;        // 1 beim Drop, klingt über ~2 s ab
+```
+
+Zusätzlich in `audio_tex` Zeile 2: Pixel 9 = (beat_pulse, energy, brightness, drop), Pixel 10 = auto-gelevelte Bänder, Pixel 11 = (trend·0,5+0,5, kick, snare, hat). Die bestehenden Uniforms (`bands`, `kick_onset`, …) bleiben; `bands` folgt bei aktivem Auto-Level den gelevelten Werten.

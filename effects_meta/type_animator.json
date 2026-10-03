@@ -36,5 +36,9 @@
     { "name": "text_char_9", "label": "Hidden Char 9", "type": "float", "default": 0, "min": 0, "max": 37, "step": 1 },
     { "name": "text_char_10", "label": "Hidden Char 10", "type": "float", "default": 0, "min": 0, "max": 37, "step": 1 },
     { "name": "text_char_11", "label": "Hidden Char 11", "type": "float", "default": 0, "min": 0, "max": 37, "step": 1 }
+  ],
+  "reactions": [
+    {"on": "hat", "param": "jitter_amount", "amount": 0.2},
+    {"on": "drop", "param": "glow_amount", "amount": 0.4}
   ]
 }

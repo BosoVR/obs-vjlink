@@ -8,6 +8,7 @@
 #include <util/dstr.h>
 #include <util/platform.h>
 #include <string.h>
+#include <math.h>
 #include <stdio.h>
 #ifdef _WIN32
 #include <sys/types.h>
@@ -142,7 +143,9 @@ static bool is_internal_param_name(const char *n)
 	static const char *const internal[] = {
 		"input_tex", "image", "prev_tex", "audio_tex", "has_input_source",
 		"rms", "chronotensity", "band_activation", "pad_trigger",
-		"pad_velocity", "media_tex", NULL
+		"pad_velocity", "media_tex", "audio_bands_norm",
+		"audio_beat_pulse", "audio_energy", "audio_brightness",
+		"audio_trend", "audio_drop", NULL
 	};
 	for (int i = 0; internal[i]; i++)
 		if (strcmp(n, internal[i]) == 0)
@@ -153,6 +156,78 @@ static bool is_internal_param_name(const char *n)
 	if (strncmp(n, "ring", 4) == 0 && strstr(n, "_char_"))
 		return true;
 	return false;
+}
+
+static int find_param_index(const struct vjlink_effect_entry *entry,
+                            const char *name)
+{
+	for (uint32_t i = 0; name && i < entry->param_count; i++)
+		if (strcmp(entry->params[i].name, name) == 0)
+			return (int)i;
+	return -1;
+}
+
+static int parse_reaction_source(const char *s)
+{
+	static const char *const names[VJLINK_REACT_COUNT] = {
+		"kick", "snare", "hat", "beat", "drop", "energy",
+		"brightness", "build", "bass", "mid", "treble", "onset"
+	};
+	for (int i = 0; s && i < VJLINK_REACT_COUNT; i++)
+		if (strcmp(s, names[i]) == 0)
+			return i;
+	return -1;
+}
+
+static int parse_reaction_curve(const cJSON *c)
+{
+	if (cJSON_IsNumber(c))
+		return c->valueint;
+	if (cJSON_IsString(c)) {
+		if (!strcmp(c->valuestring, "punch")) return 1;
+		if (!strcmp(c->valuestring, "soft")) return 2;
+		if (!strcmp(c->valuestring, "gate")) return 3;
+		if (!strcmp(c->valuestring, "stomp")) return 4;
+	}
+	return 0;
+}
+
+/* "reactions": [ { "on": "kick", "param": "distortion", "amount": 0.25,
+ *                  "curve": "punch", "smoothing": 0.2 }, ... ] */
+static void parse_reactions(struct vjlink_effect_entry *entry, cJSON *root)
+{
+	entry->reaction_count = 0;
+	entry->drive_index = find_param_index(entry, "audio_drive");
+	if (entry->drive_index < 0)
+		entry->drive_index = find_param_index(entry, "audio_react");
+	if (entry->drive_index < 0)
+		entry->drive_index = find_param_index(entry, "audio_reactivity");
+
+	cJSON *list = cJSON_GetObjectItem(root, "reactions");
+	cJSON *r;
+	cJSON_ArrayForEach(r, list) {
+		if (entry->reaction_count >= VJLINK_MAX_REACTIONS)
+			break;
+		cJSON *on = cJSON_GetObjectItem(r, "on");
+		cJSON *param = cJSON_GetObjectItem(r, "param");
+		int src = parse_reaction_source(cJSON_GetStringValue(on));
+		int pi = find_param_index(entry, cJSON_GetStringValue(param));
+		if (src < 0 || pi < 0) {
+			blog(LOG_WARNING, "[VJLink] '%s': ignoring reaction %s -> %s",
+			     entry->id, cJSON_GetStringValue(on) ? cJSON_GetStringValue(on) : "?",
+			     cJSON_GetStringValue(param) ? cJSON_GetStringValue(param) : "?");
+			continue;
+		}
+		struct vjlink_reaction *x = &entry->reactions[entry->reaction_count++];
+		memset(x, 0, sizeof(*x));
+		x->param_index = pi;
+		x->source = src;
+		cJSON *amount = cJSON_GetObjectItem(r, "amount");
+		x->amount = cJSON_IsNumber(amount) ? (float)amount->valuedouble : 0.25f;
+		x->curve = parse_reaction_curve(cJSON_GetObjectItem(r, "curve"));
+		cJSON *sm = cJSON_GetObjectItem(r, "smoothing");
+		x->smoothing = cJSON_IsNumber(sm) ? (float)sm->valuedouble : 0.0f;
+	}
 }
 
 static void load_effect_metadata(struct vjlink_effect_entry *entry)
@@ -266,6 +341,8 @@ static void load_effect_metadata(struct vjlink_effect_entry *entry)
 		}
 		entry->param_count = (uint32_t)count;
 	}
+
+	parse_reactions(entry, root);
 
 	cJSON_Delete(root);
 	blog(LOG_INFO, "[VJLink] Loaded metadata for '%s': %u params",
@@ -523,6 +600,12 @@ static void cache_standard_params(struct vjlink_effect_entry *entry)
 	entry->p_beat_2_1   = gs_effect_get_param_by_name(e, "beat_2_1");
 	entry->p_beat_4_1   = gs_effect_get_param_by_name(e, "beat_4_1");
 	entry->p_beat_count = gs_effect_get_param_by_name(e, "beat_count");
+	entry->p_bands_norm = gs_effect_get_param_by_name(e, "audio_bands_norm");
+	entry->p_beat_pulse = gs_effect_get_param_by_name(e, "audio_beat_pulse");
+	entry->p_energy = gs_effect_get_param_by_name(e, "audio_energy");
+	entry->p_brightness = gs_effect_get_param_by_name(e, "audio_brightness");
+	entry->p_energy_trend = gs_effect_get_param_by_name(e, "audio_trend");
+	entry->p_drop = gs_effect_get_param_by_name(e, "audio_drop");
 	entry->p_palette_id = gs_effect_get_param_by_name(e, "palette_id");
 	entry->p_quality    = gs_effect_get_param_by_name(e, "quality");
 	entry->p_band_activation = gs_effect_get_param_by_name(e, "band_activation");
@@ -734,6 +817,22 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 		gs_effect_set_float(entry->p_beat_4_1, ctx->beat_4_1);
 	if (entry->p_beat_count)
 		gs_effect_set_float(entry->p_beat_count, (float)(ctx->beat_count & 0xFFFF));
+	if (entry->p_bands_norm) {
+		struct vec4 bn;
+		vec4_set(&bn, ctx->bands_norm[0], ctx->bands_norm[1],
+		         ctx->bands_norm[2], ctx->bands_norm[3]);
+		gs_effect_set_vec4(entry->p_bands_norm, &bn);
+	}
+	if (entry->p_beat_pulse)
+		gs_effect_set_float(entry->p_beat_pulse, ctx->beat_pulse);
+	if (entry->p_energy)
+		gs_effect_set_float(entry->p_energy, ctx->energy);
+	if (entry->p_brightness)
+		gs_effect_set_float(entry->p_brightness, ctx->brightness);
+	if (entry->p_energy_trend)
+		gs_effect_set_float(entry->p_energy_trend, ctx->energy_trend);
+	if (entry->p_drop)
+		gs_effect_set_float(entry->p_drop, ctx->drop);
 	if (entry->p_palette_id)
 		gs_effect_set_float(entry->p_palette_id, (float)ctx->palette_id);
 
@@ -791,11 +890,117 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 	}
 }
 
+static float reaction_source_value(int src)
+{
+	struct vjlink_context *ctx = vjlink_get_context();
+	switch (src) {
+	case VJLINK_REACT_KICK:       return ctx->kick_onset;
+	case VJLINK_REACT_SNARE:      return ctx->snare_onset;
+	case VJLINK_REACT_HAT:        return ctx->hat_onset;
+	case VJLINK_REACT_BEAT:       return ctx->beat_pulse;
+	case VJLINK_REACT_DROP:       return ctx->drop;
+	case VJLINK_REACT_ENERGY:     return ctx->energy;
+	case VJLINK_REACT_BRIGHTNESS: return ctx->brightness;
+	case VJLINK_REACT_BUILD:      return ctx->energy_trend > 0.0f ? ctx->energy_trend : 0.0f;
+	case VJLINK_REACT_BASS:       return ctx->bands_norm[0];
+	case VJLINK_REACT_MID:        return (ctx->bands_norm[1] + ctx->bands_norm[2]) * 0.5f;
+	case VJLINK_REACT_TREBLE:     return ctx->bands_norm[3];
+	case VJLINK_REACT_ONSET:      return ctx->onset_strength;
+	default:                      return 0.0f;
+	}
+}
+
+/* Evaluates the entry's reactions for the current audio frame. Returns
+ * how many params got a reacted value (out arrays). The current value
+ * stays the base, so sliders, presets and mappings keep working. */
+static uint32_t compute_reactions(struct vjlink_effect_entry *entry,
+                                  const float values[][4],
+                                  float *out, int *out_param)
+{
+	if (!entry->reaction_count)
+		return 0;
+	struct vjlink_context *ctx = vjlink_get_context();
+
+	/* REACT macro: 0 = off, 0.5 = as designed, 1 = double */
+	float global = ctx->macro_react * 2.0f;
+	if (global <= 0.001f)
+		return 0;
+
+	/* The effect's own "Audio Drive" scales its reactions too
+	 * (relative to its default, so the default means "as designed") */
+	float drive = 1.0f;
+	if (entry->drive_index >= 0) {
+		const struct vjlink_param_def *d = &entry->params[entry->drive_index];
+		float cur = values ? values[entry->drive_index][0] : d->default_val[0];
+		float def = d->default_val[0] > 0.0f ? d->default_val[0] : 1.0f;
+		drive = cur / def;
+		if (drive < 0.0f) drive = 0.0f;
+	}
+	if (drive <= 0.001f)
+		return 0;
+
+	uint64_t now = os_gettime_ns();
+	float dt = entry->reaction_last_ns
+		? (float)((double)(now - entry->reaction_last_ns) * 1e-9) : 0.0f;
+	if (dt < 0.0f || dt > 0.25f)
+		dt = 0.0f;
+	entry->reaction_last_ns = now;
+
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < entry->reaction_count; i++) {
+		struct vjlink_reaction *r = &entry->reactions[i];
+		const struct vjlink_param_def *def = &entry->params[r->param_index];
+		float v = reaction_source_value(r->source);
+		if (v < 0.0f) v = 0.0f;
+		if (v > 1.0f) v = 1.0f;
+		switch (r->curve) {
+		case 1: v = v * v; break;
+		case 2: v = sqrtf(v); break;
+		case 3: v = v > 0.5f ? 1.0f : 0.0f; break;
+		case 4: v = v * v * v; break;
+		default: break;
+		}
+		if (r->smoothing > 0.0f && dt > 0.0f) {
+			float keep = powf(r->smoothing > 0.95f ? 0.95f : r->smoothing,
+			                  dt / 0.05f);
+			r->state = v + (r->state - v) * keep;
+			v = r->state;
+		} else {
+			r->state = v;
+		}
+
+		/* Several reactions may target the same param: they add up */
+		float base = values ? values[r->param_index][0]
+		                    : def->default_val[0];
+		int slot = -1;
+		for (uint32_t k = 0; k < n; k++)
+			if (out_param[k] == r->param_index)
+				slot = (int)k;
+		if (slot < 0) {
+			slot = (int)n++;
+			out_param[slot] = r->param_index;
+			out[slot] = base;
+		}
+		out[slot] += v * (def->max_val - def->min_val) * r->amount *
+		             drive * global;
+		if (def->max_val > def->min_val) {
+			if (out[slot] < def->min_val) out[slot] = def->min_val;
+			if (out[slot] > def->max_val) out[slot] = def->max_val;
+		}
+	}
+	return n;
+}
+
 void vjlink_effect_bind_custom_params(struct vjlink_effect_entry *entry,
                                        const float values[][4])
 {
 	if (!entry)
 		return;
+
+	/* The effect's own audio reactions on top of the current values */
+	float reacted[VJLINK_MAX_REACTIONS];
+	int reacted_param[VJLINK_MAX_REACTIONS];
+	uint32_t nreact = compute_reactions(entry, values, reacted, reacted_param);
 
 	for (uint32_t p = 0; p < entry->param_count; p++) {
 		gs_eparam_t *handle = entry->param_handles[p];
@@ -803,6 +1008,14 @@ void vjlink_effect_bind_custom_params(struct vjlink_effect_entry *entry,
 			continue;
 
 		const float *v = values ? values[p] : entry->params[p].default_val;
+		float rv[4];
+		for (uint32_t k = 0; k < nreact; k++) {
+			if (reacted_param[k] == (int)p) {
+				memcpy(rv, v, sizeof(rv));
+				rv[0] = reacted[k];
+				v = rv;
+			}
+		}
 
 		switch (entry->params[p].type) {
 		case VJLINK_PARAM_FLOAT:
@@ -898,6 +1111,12 @@ bool vjlink_effect_check_hot_reload(struct vjlink_effect_entry *entry)
 	entry->p_beat_2_1 = NULL;
 	entry->p_beat_4_1 = NULL;
 	entry->p_beat_count = NULL;
+	entry->p_bands_norm = NULL;
+	entry->p_beat_pulse = NULL;
+	entry->p_energy = NULL;
+	entry->p_brightness = NULL;
+	entry->p_energy_trend = NULL;
+	entry->p_drop = NULL;
 	entry->p_palette_id = NULL;
 	entry->p_quality = NULL;
 	entry->p_band_activation = NULL;

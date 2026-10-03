@@ -1,4 +1,4 @@
-﻿{
+{
     "id":  "witch_sigil",
     "name":  "Witch Sigil",
     "category":  "geometric",
@@ -66,5 +66,9 @@
                        "max":  1,
                        "step":  1
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "drip_amount", "amount": 0.25, "curve": "punch"},
+    {"on": "drop", "param": "sigil_size", "amount": 0.2}
+  ]
 }

@@ -5,6 +5,7 @@
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
+#include <util/platform.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -27,6 +28,8 @@ struct active_anim {
 	int                        chain_slot;
 	char                       effect_id[64];
 	struct vjlink_anim_binding b;
+	float                      smooth;      /* UI mapping smoothing state */
+	bool                       smooth_init;
 };
 
 static struct vjlink_lfo g_lfos[VJLINK_NUM_LFOS] = {
@@ -172,6 +175,27 @@ static float binding_source(const struct vjlink_anim_binding *b)
 		return (waveform_eval(b->waveform, cycles) + 1.0f) * 0.5f;
 	}
 
+	if (strcmp(src, "band_norm") == 0) {
+		int band = b->band_index;
+		if (band < 0 || band >= VJLINK_NUM_BANDS)
+			band = 0;
+		return ctx->bands_norm[band];
+	}
+	if (strcmp(src, "kick") == 0)
+		return ctx->kick_onset;
+	if (strcmp(src, "snare") == 0)
+		return ctx->snare_onset;
+	if (strcmp(src, "hat") == 0)
+		return ctx->hat_onset;
+	if (strcmp(src, "beat_pulse") == 0)
+		return ctx->beat_pulse;
+	if (strcmp(src, "energy") == 0)
+		return ctx->energy;
+	if (strcmp(src, "brightness") == 0)
+		return ctx->brightness;
+	if (strcmp(src, "drop") == 0)
+		return ctx->drop;
+
 	if (strcmp(src, "rms") == 0)
 		return ctx->rms;
 
@@ -192,10 +216,25 @@ float vjlink_animate_binding(const struct vjlink_anim_binding *b)
 	return v * b->scale + b->offset;
 }
 
+/* Remove entries matching a predicate (caller holds the mutex) */
+static void remove_where(bool ui, int chain_slot)
+{
+	for (int i = 0; i < g_active_count; i++) {
+		struct active_anim *a = &g_active[i];
+		bool match = a->b.ui_mapping == ui &&
+		             (chain_slot < 0 || a->chain_slot == chain_slot);
+		if (match) {
+			g_active[i] = g_active[--g_active_count];
+			i--;
+		}
+	}
+}
+
 void vjlink_animator_begin_bindings(void)
 {
+	/* Preset animations only: the user's live audio mappings stay */
 	pthread_mutex_lock(&g_anim_mutex);
-	g_active_count = 0;
+	remove_where(false, -1);
 	pthread_mutex_unlock(&g_anim_mutex);
 }
 
@@ -212,6 +251,55 @@ void vjlink_animator_add_binding(int chain_slot, const char *effect_id,
 		strncpy(a->effect_id, effect_id, sizeof(a->effect_id) - 1);
 		a->effect_id[sizeof(a->effect_id) - 1] = '\0';
 		a->b = *b;
+		a->b.ui_mapping = false;
+		a->smooth_init = false;
+	}
+	pthread_mutex_unlock(&g_anim_mutex);
+}
+
+int vjlink_animator_set_ui_mappings(int chain_slot, const char *effect_id,
+                                    const struct vjlink_anim_binding *list,
+                                    int count)
+{
+	if (!effect_id)
+		return 0;
+	int added = 0;
+	pthread_mutex_lock(&g_anim_mutex);
+	remove_where(true, chain_slot);
+	for (int i = 0; i < count && list; i++) {
+		if (g_active_count >= VJLINK_MAX_ACTIVE_ANIMS)
+			break;
+		if (list[i].param_index < 0)
+			continue;
+		struct active_anim *a = &g_active[g_active_count++];
+		memset(a, 0, sizeof(*a));
+		a->chain_slot = chain_slot;
+		strncpy(a->effect_id, effect_id, sizeof(a->effect_id) - 1);
+		a->b = list[i];
+		a->b.ui_mapping = true;
+		added++;
+	}
+	pthread_mutex_unlock(&g_anim_mutex);
+	return added;
+}
+
+void vjlink_animator_manual_value(int chain_slot, const char *param_name,
+                                  float value)
+{
+	if (!param_name)
+		return;
+	pthread_mutex_lock(&g_anim_mutex);
+	for (int i = 0; i < g_active_count; i++) {
+		struct active_anim *a = &g_active[i];
+		if (a->chain_slot != chain_slot ||
+		    strcmp(a->b.param_name, param_name) != 0)
+			continue;
+		if (a->b.ui_mapping) {
+			a->b.base = value; /* the mapping now swings around it */
+		} else {
+			g_active[i] = g_active[--g_active_count];
+			i--;
+		}
 	}
 	pthread_mutex_unlock(&g_anim_mutex);
 }
@@ -229,6 +317,7 @@ void vjlink_animator_release_param(int chain_slot, const char *param_name)
 	pthread_mutex_lock(&g_anim_mutex);
 	for (int i = 0; i < g_active_count; i++) {
 		if (g_active[i].chain_slot == chain_slot &&
+		    !g_active[i].b.ui_mapping &&
 		    strcmp(g_active[i].b.param_name, param_name) == 0) {
 			g_active[i] = g_active[--g_active_count];
 			i--;
@@ -237,14 +326,67 @@ void vjlink_animator_release_param(int chain_slot, const char *param_name)
 	pthread_mutex_unlock(&g_anim_mutex);
 }
 
+/* Same shaping as the Web UI's audio mappings, evaluated every frame
+ * (the browser did it at 20 Hz over WebSocket, with network jitter) */
+static float ui_mapping_value(struct active_anim *a, float dt)
+{
+	const struct vjlink_anim_binding *b = &a->b;
+	float v = binding_source(b);
+	if (v < 0.0f) v = 0.0f;
+	if (v > 1.0f) v = 1.0f;
+
+	float thr = b->threshold;
+	if (thr > 0.0f) {
+		if (v < thr) v = 0.0f;
+		else if (thr < 1.0f) v = (v - thr) / (1.0f - thr);
+	}
+	switch (b->curve) {
+	case 1: v = v * v; break;
+	case 2: v = sqrtf(v); break;
+	case 3: v = v > 0.5f ? 1.0f : 0.0f; break;
+	case 4: v = v * v * v; break;
+	default: break;
+	}
+
+	/* smoothing s per 50 ms (Web UI poll) -> frame-rate independent */
+	float s = b->smoothing;
+	if (s < 0.0f) s = 0.0f;
+	if (s > 0.95f) s = 0.95f;
+	if (!a->smooth_init) {
+		a->smooth = v;
+		a->smooth_init = true;
+	} else if (s > 0.0f) {
+		float keep = powf(s, dt / 0.05f);
+		a->smooth = v + (a->smooth - v) * keep;
+	} else {
+		a->smooth = v;
+	}
+
+	float lo = b->range_min, hi = b->range_max;
+	float out = b->base + a->smooth * (hi - lo) * b->amount;
+	if (hi > lo) {
+		if (out < lo) out = lo;
+		if (out > hi) out = hi;
+	}
+	return out;
+}
+
 void vjlink_animator_apply(struct vjlink_compositor *comp)
 {
 	if (!comp)
 		return;
 
+	/* Frame time for UI-mapping smoothing */
+	static uint64_t last_ns = 0;
+	uint64_t now = os_gettime_ns();
+	float dt = last_ns ? (float)((double)(now - last_ns) * 1e-9) : 0.016f;
+	if (dt <= 0.0f || dt > 0.25f)
+		dt = 0.016f;
+	last_ns = now;
+
 	pthread_mutex_lock(&g_anim_mutex);
 	for (int i = 0; i < g_active_count; i++) {
-		const struct active_anim *a = &g_active[i];
+		struct active_anim *a = &g_active[i];
 		if (a->chain_slot < 0 || (uint32_t)a->chain_slot >= comp->chain_length)
 			continue;
 
@@ -257,7 +399,8 @@ void vjlink_animator_apply(struct vjlink_compositor *comp)
 		if (pi < 0 || (uint32_t)pi >= node->entry->param_count)
 			continue;
 
-		float v = vjlink_animate_binding(&a->b);
+		float v = a->b.ui_mapping ? ui_mapping_value(a, dt)
+		                          : vjlink_animate_binding(&a->b);
 		const struct vjlink_param_def *def = &node->entry->params[pi];
 		if (def->max_val > def->min_val) {
 			if (v < def->min_val) v = def->min_val;

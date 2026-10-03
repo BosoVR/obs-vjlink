@@ -1,4 +1,4 @@
-﻿{
+{
     "id":  "beat_rings",
     "name":  "Beat Rings",
     "category":  "geometric",
@@ -87,5 +87,8 @@
                        "max":  2,
                        "step":  0.05
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "glow_amount", "amount": 0.3, "curve": "punch"}
+  ]
 }

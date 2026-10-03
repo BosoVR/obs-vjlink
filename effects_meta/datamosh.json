@@ -1,4 +1,4 @@
-﻿{
+{
     "effect_id":  "datamosh",
     "name":  "Datamosh",
     "category":  "glitch",
@@ -62,5 +62,9 @@
                        "max":  2,
                        "step":  1
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "snare", "param": "intensity", "amount": 0.3, "curve": "punch"},
+    {"on": "drop", "param": "displacement", "amount": 0.5}
+  ]
 }

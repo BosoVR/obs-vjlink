@@ -1,4 +1,4 @@
-﻿{
+{
     "id":  "feedback",
     "name":  "Feedback Loop",
     "category":  "postprocess",
@@ -70,5 +70,9 @@
                        "max":  2,
                        "step":  1
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "drop", "param": "fb_mix", "amount": 0.3},
+    {"on": "kick", "param": "fb_zoom", "amount": 0.15, "curve": "punch"}
+  ]
 }

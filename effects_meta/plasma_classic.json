@@ -1,4 +1,4 @@
-﻿{
+{
     "id":  "plasma_classic",
     "name":  "Classic Plasma",
     "category":  "plasma",
@@ -61,5 +61,10 @@
                        "max":  2,
                        "step":  1
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "distortion", "amount": 0.25, "curve": "punch"},
+    {"on": "brightness", "param": "saturation", "amount": 0.15, "smoothing": 0.6},
+    {"on": "drop", "param": "distortion", "amount": 0.5}
+  ]
 }

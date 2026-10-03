@@ -17,5 +17,9 @@
     { "name": "kernel_size", "label": "Kernel", "type": "int", "default": 0, "min": 0, "max": 1, "options": ["Fast 3x3","Clean 5x5"] },
     { "name": "wall_cut", "label": "LED Wall Cut", "type": "float", "default": 0.25, "min": 0.0, "max": 1.0, "step": 0.05 },
     { "name": "poster_steps", "label": "Poster Steps", "type": "float", "default": 4.0, "min": 2.0, "max": 8.0, "step": 1.0 }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "edge_thickness", "amount": 0.25, "curve": "punch"},
+    {"on": "snare", "param": "wall_cut", "amount": 0.3}
   ]
 }

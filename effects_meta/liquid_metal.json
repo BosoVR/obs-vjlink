@@ -1,4 +1,4 @@
-﻿{
+{
     "effect_id":  "liquid_metal",
     "name":  "Liquid Metal",
     "category":  "plasma",
@@ -53,5 +53,9 @@
                        "max":  2,
                        "step":  0.05
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "distortion", "amount": 0.2, "curve": "punch"},
+    {"on": "brightness", "param": "reflectivity", "amount": 0.2, "smoothing": 0.6}
+  ]
 }
