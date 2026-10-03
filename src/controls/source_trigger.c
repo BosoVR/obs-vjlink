@@ -36,6 +36,14 @@ void vjlink_source_trigger_set(struct vjlink_source_triggers *st, int slot,
 		return;
 	}
 
+	/* Retargeting to another source: show the old one again */
+	if (trig->enabled && trig->source_name[0] && !trig->currently_visible &&
+	    strcmp(trig->source_name, source_name) != 0) {
+		strncpy(trig->restore_name, trig->source_name,
+		        sizeof(trig->restore_name) - 1);
+		trig->restore_name[sizeof(trig->restore_name) - 1] = '\0';
+		trig->restore_visible = true;
+	}
 	strncpy(trig->source_name, source_name, sizeof(trig->source_name) - 1);
 	trig->trigger_mode = mode;
 	trig->trigger_band = (trigger_band >= 0 && trigger_band < VJLINK_NUM_BANDS)
@@ -55,9 +63,17 @@ void vjlink_source_trigger_clear(struct vjlink_source_triggers *st, int slot)
 		return;
 
 	struct vjlink_source_trigger *trig = &st->triggers[slot];
+	/* Turning a trigger off must not leave its source hidden */
+	if (trig->enabled && trig->source_name[0] && !trig->currently_visible) {
+		strncpy(trig->restore_name, trig->source_name,
+		        sizeof(trig->restore_name) - 1);
+		trig->restore_name[sizeof(trig->restore_name) - 1] = '\0';
+		trig->restore_visible = true;
+	}
 	trig->source_name[0] = '\0';
 	trig->effect_id[0] = '\0';
 	trig->enabled = false;
+	trig->currently_visible = true;
 }
 
 void vjlink_source_trigger_set_effect(struct vjlink_source_triggers *st,
@@ -188,6 +204,10 @@ void vjlink_source_triggers_update(struct vjlink_source_triggers *st,
 
 	for (int i = 0; i < VJLINK_MAX_SOURCE_TRIGGERS; i++) {
 		struct vjlink_source_trigger *trig = &st->triggers[i];
+		if (trig->restore_visible) {
+			trig->restore_visible = false;
+			set_source_visible(trig->restore_name, true);
+		}
 		if (!trig->enabled || !trig->source_name[0])
 			continue;
 

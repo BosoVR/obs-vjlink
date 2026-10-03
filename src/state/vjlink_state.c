@@ -10,6 +10,28 @@
 #include <ctype.h>
 
 static struct vjlink_state g_state;
+
+/* Everything the Web UI stores in the state that the backend schema
+ * doesn't model (active effect, params, band slots, palette, macros,
+ * logos, pads, mappings ...). Kept verbatim and written back on export -
+ * before, parse_state() dropped it and the UI lost its whole setup on
+ * every reload / OBS restart. */
+static cJSON *g_ui_extra = NULL;
+
+static const char *const k_schema_keys[] = {
+	"schema_version", "ui_mode", "ai_mode", "strobe_safety",
+	"strobe_rate_limit", "state_path", "audio_response", "chain",
+	"audio_mappings", "band_slots", "pads", "profiles", NULL
+};
+
+static bool is_schema_key(const char *key)
+{
+	for (int i = 0; key && k_schema_keys[i]; i++) {
+		if (strcmp(key, k_schema_keys[i]) == 0)
+			return true;
+	}
+	return false;
+}
 static char g_state_path[1024];
 static bool g_initialized = false;
 
@@ -188,14 +210,28 @@ static void safe_profile_name(char *dst, size_t dst_size, const char *name)
 	if (!name || !*name)
 		name = "default";
 
-	for (size_t i = 0; name[i] && out + 1 < dst_size; i++) {
+	/* Keep the display name as the file name: UTF-8 (umlauts), spaces and
+	 * punctuation stay, only characters Windows forbids in file names are
+	 * replaced. Before, "Bühne 2" became "Bhne_2" and the list showed a
+	 * different name than the one saved. */
+	size_t i = 0;
+	for (; name[i] && out + 1 < dst_size; i++) {
 		unsigned char c = (unsigned char)name[i];
-		if (isalnum(c) || c == '-' || c == '_') {
-			dst[out++] = (char)c;
-		} else if (c == ' ' || c == '.') {
+		if (c < 0x20 || strchr("\\/:*?\"<>|", c))
 			dst[out++] = '_';
-		}
+		else
+			dst[out++] = (char)c;
 	}
+	/* Truncated: don't leave half a UTF-8 sequence at the end */
+	if (name[i]) {
+		while (out > 0 && ((unsigned char)dst[out - 1] & 0xC0) == 0x80)
+			out--;
+		if (out > 0 && (unsigned char)dst[out - 1] >= 0xC0)
+			out--;
+	}
+	/* No trailing dots/spaces (invalid on Windows) */
+	while (out > 0 && (dst[out - 1] == '.' || dst[out - 1] == ' '))
+		out--;
 
 	if (out == 0)
 		dst[out++] = 'p';
@@ -335,6 +371,17 @@ static cJSON *state_to_json(void)
 		cJSON_AddItemToArray(pads, node);
 	}
 
+	/* UI-owned fields, written back unchanged */
+	if (g_ui_extra) {
+		for (cJSON *it = g_ui_extra->child; it; it = it->next) {
+			if (!it->string || cJSON_GetObjectItem(root, it->string))
+				continue;
+			cJSON *dup = cJSON_Duplicate(it, true);
+			if (dup)
+				cJSON_AddItemToObject(root, it->string, dup);
+		}
+	}
+
 	cJSON *profiles = cJSON_AddArrayToObject(root, "profiles");
 	for (uint32_t i = 0; profiles && i < g_state.profile_count &&
 	     i < VJLINK_STATE_MAX_PROFILES; i++) {
@@ -376,6 +423,18 @@ static void parse_state(cJSON *root)
 	cJSON *item;
 
 	set_default_state();
+
+	/* Keep all UI-owned fields */
+	if (g_ui_extra)
+		cJSON_Delete(g_ui_extra);
+	g_ui_extra = cJSON_CreateObject();
+	for (cJSON *it = root->child; g_ui_extra && it; it = it->next) {
+		if (!it->string || is_schema_key(it->string))
+			continue;
+		cJSON *dup = cJSON_Duplicate(it, true);
+		if (dup)
+			cJSON_AddItemToObject(g_ui_extra, it->string, dup);
+	}
 
 	item = cJSON_GetObjectItem(root, "ui_mode");
 	if (cJSON_IsString(item))
@@ -606,6 +665,10 @@ bool vjlink_state_init(void)
 
 void vjlink_state_shutdown(void)
 {
+	if (g_ui_extra) {
+		cJSON_Delete(g_ui_extra);
+		g_ui_extra = NULL;
+	}
 	memset(&g_state, 0, sizeof(g_state));
 	g_initialized = false;
 }
@@ -712,6 +775,169 @@ bool vjlink_state_save_default(void)
 	pthread_mutex_unlock(&g_save_mutex);
 	bfree(json);
 	return ok;
+}
+
+static double json_num(cJSON *obj, const char *key, double def)
+{
+	cJSON *it = obj ? cJSON_GetObjectItem(obj, key) : NULL;
+	return cJSON_IsNumber(it) ? it->valuedouble : def;
+}
+
+static const char *json_str(cJSON *obj, const char *key)
+{
+	cJSON *it = obj ? cJSON_GetObjectItem(obj, key) : NULL;
+	return (cJSON_IsString(it) && it->valuestring) ? it->valuestring : NULL;
+}
+
+static float clampf01(double v)
+{
+	return (float)clamp_double(v, 0.0, 1.0);
+}
+
+void vjlink_state_restore_live(void)
+{
+	struct vjlink_context *ctx = vjlink_get_context();
+	cJSON *ui = g_ui_extra;
+	if (!ctx || !ui)
+		return;
+
+	/* Palette + Pro macros */
+	cJSON *item = cJSON_GetObjectItem(ui, "palette_id");
+	if (cJSON_IsNumber(item))
+		ctx->palette_id = (int)clamp_double(item->valuedouble, 0, 5);
+	cJSON *macros = cJSON_GetObjectItem(ui, "macros");
+	if (cJSON_IsObject(macros)) {
+		ctx->macro_energy = clampf01(json_num(macros, "energy", 0.5));
+		ctx->macro_chaos = clampf01(json_num(macros, "chaos", 0.0));
+		ctx->macro_speed = clampf01(json_num(macros, "speed", 0.5));
+		ctx->macro_color = clampf01(json_num(macros, "color", 0.5));
+	}
+
+	/* Audio gain + band sensitivity */
+	item = cJSON_GetObjectItem(ui, "audio_master_gain");
+	if (cJSON_IsNumber(item))
+		ctx->audio_master_gain = (float)clamp_double(item->valuedouble, 0.01, 5.0);
+	cJSON *sens = cJSON_GetObjectItem(ui, "band_sensitivity");
+	if (cJSON_IsArray(sens)) {
+		for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
+			cJSON *v = cJSON_GetArrayItem(sens, i);
+			if (cJSON_IsNumber(v))
+				ctx->band_sensitivity[i] = (float)clamp_double(v->valuedouble, 0.0, 5.0);
+		}
+	}
+
+	/* GPU quality */
+	item = cJSON_GetObjectItem(ui, "gpu_quality");
+	if (cJSON_IsNumber(item))
+		ctx->gpu_quality = (int)clamp_double(item->valuedouble, 0, 2);
+
+	/* Toggles (applied by the compositor on its next frame) */
+	item = cJSON_GetObjectItem(ui, "transparent_bg");
+	if (cJSON_IsBool(item)) {
+		ctx->pending_transparent_bg = cJSON_IsTrue(item);
+		ctx->transparent_bg_pending = true;
+	}
+	item = cJSON_GetObjectItem(ui, "debug_overlay");
+	if (cJSON_IsBool(item)) {
+		ctx->pending_debug_overlay = cJSON_IsTrue(item);
+		ctx->debug_overlay_pending = true;
+	}
+
+	/* Logos */
+	{
+		const char *keys[3] = {"logo_path", "logo_path2", "logo_path3"};
+		char *dst[3] = {ctx->pending_logo_path, ctx->pending_logo_path2,
+		                ctx->pending_logo_path3};
+		volatile bool *flag[3] = {&ctx->logo_pending, &ctx->logo_pending2,
+		                          &ctx->logo_pending3};
+		for (int i = 0; i < 3; i++) {
+			const char *p = json_str(ui, keys[i]);
+			if (!p || !*p)
+				continue;
+			copy_string(dst[i], sizeof(ctx->pending_logo_path), p);
+			*flag[i] = true;
+		}
+	}
+
+	/* Effect chain (Pro stack) or single active effect + its params */
+	cJSON *chain = cJSON_GetObjectItem(ui, "effect_chain");
+	int chain_n = 0;
+	pthread_mutex_lock(&ctx->mutex);
+	if (cJSON_IsArray(chain)) {
+		cJSON *node;
+		cJSON_ArrayForEach(node, chain) {
+			const char *id = json_str(node, "effect");
+			if (!id) id = json_str(node, "effect_id");
+			if (!id || !*id || chain_n >= VJLINK_MAX_CHAIN)
+				continue;
+			copy_string(ctx->pending_chain[chain_n].effect_id,
+			            sizeof(ctx->pending_chain[chain_n].effect_id), id);
+			ctx->pending_chain[chain_n].blend_mode =
+				(int)clamp_double(json_num(node, "blend", json_num(node, "blend_mode", 0)), 0, 3);
+			ctx->pending_chain[chain_n].blend_alpha =
+				clampf01(json_num(node, "alpha", json_num(node, "blend_alpha", 1.0)));
+			chain_n++;
+		}
+	}
+	const char *active = json_str(ui, "active_effect");
+	if (chain_n < 2 && active && *active) {
+		/* Single effect: a one-slot chain with the saved effect */
+		copy_string(ctx->pending_chain[0].effect_id,
+		            sizeof(ctx->pending_chain[0].effect_id), active);
+		ctx->pending_chain[0].blend_mode = 0;
+		ctx->pending_chain[0].blend_alpha = 1.0f;
+		chain_n = 1;
+	}
+	if (chain_n > 0) {
+		ctx->pending_chain_count = chain_n;
+		ctx->pending_chain_replace = true;
+	}
+
+	/* Band slots */
+	cJSON *bands = cJSON_GetObjectItem(ui, "bands");
+	if (cJSON_IsArray(bands)) {
+		for (int b = 0; b < VJLINK_NUM_BANDS; b++) {
+			cJSON *bs = cJSON_GetArrayItem(bands, b);
+			memset(&ctx->restore_bands[b], 0, sizeof(ctx->restore_bands[b]));
+			if (!cJSON_IsObject(bs))
+				continue;
+			const char *eff = json_str(bs, "effect");
+			copy_string(ctx->restore_bands[b].effect_id,
+			            sizeof(ctx->restore_bands[b].effect_id), eff ? eff : "");
+			ctx->restore_bands[b].threshold = clampf01(json_num(bs, "threshold", 0.3));
+			ctx->restore_bands[b].intensity = (float)clamp_double(json_num(bs, "intensity", 1.0), 0, 2);
+			ctx->restore_bands[b].attack = (float)clamp_double(json_num(bs, "attack", 0.65), 0.01, 1);
+			ctx->restore_bands[b].release = (float)clamp_double(json_num(bs, "release", 0.18), 0.01, 1);
+			ctx->restore_bands[b].hold = (float)clamp_double(json_num(bs, "hold", 6), 0, 60);
+			ctx->restore_bands[b].blend_mode = (int)clamp_double(json_num(bs, "blend_mode", 1), 0, 3);
+			ctx->restore_bands[b].blend_alpha = clampf01(json_num(bs, "blend_alpha", 1.0));
+			cJSON *pc = cJSON_GetObjectItem(bs, "paramCache");
+			int n = 0;
+			for (cJSON *p = pc ? pc->child : NULL; p && n < VJLINK_RESTORE_BAND_PARAMS; p = p->next) {
+				if (!p->string || p->string[0] == '_' || !cJSON_IsNumber(p))
+					continue;
+				copy_string(ctx->restore_bands[b].params[n].name,
+				            sizeof(ctx->restore_bands[b].params[n].name), p->string);
+				ctx->restore_bands[b].params[n].value = (float)p->valuedouble;
+				n++;
+			}
+			ctx->restore_bands[b].param_count = n;
+		}
+		ctx->restore_bands_pending = true;
+	}
+	pthread_mutex_unlock(&ctx->mutex);
+
+	/* Main effect params (slot 0) - queued after the chain */
+	cJSON *mp = cJSON_GetObjectItem(ui, "main_params");
+	if (chain_n > 0 && cJSON_IsObject(mp)) {
+		for (cJSON *p = mp->child; p; p = p->next) {
+			if (p->string && p->string[0] != '_' && cJSON_IsNumber(p))
+				vjlink_queue_param(0, p->string, (float)p->valuedouble);
+		}
+	}
+
+	blog(LOG_INFO, "[VJLink] Restored live state (chain %d, palette %d)",
+	     chain_n, ctx->palette_id);
 }
 
 void vjlink_state_request_save(void)

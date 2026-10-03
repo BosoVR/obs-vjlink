@@ -179,11 +179,14 @@ void vjlink_band_effects_set_slot(struct vjlink_band_effects *bfx,
 		}
 	}
 
-	if (slot->enabled) {
+	/* Log only real changes: the UI resends the slot on every slider
+	 * step, which used to flood the OBS log. */
+	if (!effect_changed) {
+		/* nothing */
+	} else if (slot->enabled) {
 		blog(LOG_INFO,
-		     "[VJLink] Band %d: effect='%s', threshold=%.2f, intensity=%.2f%s",
-		     band, effect_id, threshold, intensity,
-		     effect_changed ? " (new)" : "");
+		     "[VJLink] Band %d: effect='%s', threshold=%.2f, intensity=%.2f",
+		     band, effect_id, threshold, intensity);
 	} else {
 		blog(LOG_WARNING,
 		     "[VJLink] Band %d: effect '%s' not found", band, effect_id);
@@ -252,7 +255,7 @@ void vjlink_band_effects_update(struct vjlink_band_effects *bfx)
 			for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
 				struct vjlink_band_slot *s = &bfx->slots[i];
 				if (s->enabled) {
-					blog(LOG_INFO,
+					blog(LOG_DEBUG,
 					     "[VJLink] Band %d: val=%.3f "
 					     "thresh=%.3f activation=%.3f "
 					     "effect='%s'",

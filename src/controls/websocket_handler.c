@@ -10,6 +10,7 @@
 #include "state/vjlink_state.h"
 #include "presets/cjson/cJSON.h"
 #include <obs-module.h>
+#include <util/platform.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -183,6 +184,7 @@ static void handle_set_effect_direct(obs_data_t *request_data,
 		ctx->effect_pending = true;
 		ctx->pending_effect_quantize = quantize;
 		ctx->pending_effect_beat_anchor = ctx->beat_count;
+		ctx->pending_effect_since_ns = os_gettime_ns();
 		ctx->active_preset_index = -1;
 		vjlink_preset_set_index(-1);
 		vjlink_animator_clear();
@@ -197,6 +199,7 @@ static void handle_set_effect_direct(obs_data_t *request_data,
 	ctx->effect_pending = true;
 	ctx->pending_effect_quantize = quantize;
 	ctx->pending_effect_beat_anchor = ctx->beat_count;
+	ctx->pending_effect_since_ns = os_gettime_ns();
 	ctx->active_preset_index = -1;
 	vjlink_preset_set_index(-1);
 	vjlink_animator_clear();
@@ -406,6 +409,38 @@ static void handle_get_state(obs_data_t *request_data,
 	                 ctx->pending_effect_quantize);
 
 	obs_data_set_int(response_data, "quality", ctx->gpu_quality);
+
+	/* Diagnostics + toggle state for the Web UI */
+	obs_data_set_double(response_data, "render_fps", (double)ctx->render_fps);
+	obs_data_set_double(response_data, "audio_hop_hz", (double)ctx->audio_hop_hz);
+	obs_data_set_bool(response_data, "transparent_bg", ctx->state_transparent_bg);
+	obs_data_set_bool(response_data, "debug_overlay", ctx->state_debug_overlay);
+	{
+		/* Real FFT spectrum: 64 bins as 2-digit hex (0..255) */
+		static const char hex[] = "0123456789abcdef";
+		char spec[VJLINK_SPECTRUM_BINS * 2 + 1];
+		for (int i = 0; i < VJLINK_SPECTRUM_BINS; i++) {
+			float v = ctx->spectrum[i];
+			int b = (int)(v * 255.0f + 0.5f);
+			if (b < 0) b = 0;
+			if (b > 255) b = 255;
+			spec[i * 2] = hex[b >> 4];
+			spec[i * 2 + 1] = hex[b & 15];
+		}
+		spec[VJLINK_SPECTRUM_BINS * 2] = '\0';
+		obs_data_set_string(response_data, "spectrum", spec);
+	}
+	{
+		bool osc_on = false;
+		char osc_host[64];
+		int osc_port = 0, osc_rate = 0;
+		vjlink_osc_get_config(&osc_on, osc_host, sizeof(osc_host),
+		                      &osc_port, &osc_rate);
+		obs_data_set_bool(response_data, "osc_enabled", osc_on);
+		obs_data_set_string(response_data, "osc_host", osc_host);
+		obs_data_set_int(response_data, "osc_port", osc_port);
+		obs_data_set_int(response_data, "osc_rate", osc_rate);
+	}
 
 	/* LFO values */
 	obs_data_t *lfo_data = obs_data_create();
@@ -1499,6 +1534,18 @@ static void handle_set_logo(obs_data_t *request_data,
 	}
 }
 
+static void handle_set_debug_overlay(obs_data_t *request_data,
+                                     obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	/* Applied on the render thread like SetTransparentBg; works for any
+	 * compositor source name (the UI used to guess the name). */
+	struct vjlink_context *ctx = vjlink_get_context();
+	ctx->pending_debug_overlay = obs_data_get_bool(request_data, "enabled");
+	ctx->debug_overlay_pending = true;
+	obs_data_set_bool(response_data, "success", true);
+}
+
 static void handle_set_transparent_bg(obs_data_t *request_data,
                                        obs_data_t *response_data, void *priv)
 {
@@ -1584,6 +1631,8 @@ static void register_all_requests(void)
 	                        handle_set_logo, NULL);
 	vendor_request_register(g_vendor, "SetTransparentBg",
 	                        handle_set_transparent_bg, NULL);
+	vendor_request_register(g_vendor, "SetDebugOverlay",
+	                        handle_set_debug_overlay, NULL);
 	vendor_request_register(g_vendor, "SetBandParam",
 	                        handle_set_band_param, NULL);
 	vendor_request_register(g_vendor, "SetBandOrder",
@@ -1608,7 +1657,7 @@ void vjlink_websocket_init(void)
 	g_ws_available = true;
 
 	blog(LOG_INFO,
-	     "[VJLink] WebSocket vendor registered (30 request types)");
+	     "[VJLink] WebSocket vendor registered");
 }
 
 /* Called after all OBS modules have loaded (from plugin post-load event) */
@@ -1629,7 +1678,7 @@ void vjlink_websocket_late_init(void)
 	g_ws_available = true;
 
 	blog(LOG_INFO,
-	     "[VJLink] WebSocket vendor registered late (30 request types)");
+	     "[VJLink] WebSocket vendor registered late");
 }
 
 void vjlink_websocket_shutdown(void)

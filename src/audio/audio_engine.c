@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <obs-module.h>
+#include <util/platform.h>
 
 /* Band bin ranges for 48kHz sample rate, 2048-point FFT (23.4Hz per bin) */
 #define BAND_BASS_START     1
@@ -65,6 +66,10 @@ struct vjlink_audio_engine {
 
 	/* Sample rate */
 	uint32_t         sample_rate;
+
+	/* Analysis rate measurement */
+	uint64_t         hop_window_start_ns;
+	uint32_t         hop_window_count;
 
 	/* History buffer (for audio texture row 3) */
 	float            band_history[VJLINK_AUDIO_TEX_WIDTH][VJLINK_NUM_BANDS];
@@ -377,6 +382,27 @@ static void write_audio_texture(struct vjlink_audio_engine *engine)
 		buf[px + 3] = engine->band_history[hist_idx][3]; /* A = treble */
 	}
 
+	/* Display spectrum for the Web UI: 64 log-spaced bins (~23 Hz..12 kHz)
+	 * from the real FFT, peak per bin, same dB mapping as the bands. */
+	{
+		float gain = ctx->audio_master_gain;
+		if (gain < 0.01f) gain = 0.01f;
+		for (int b = 0; b < VJLINK_SPECTRUM_BINS; b++) {
+			int lo = (int)(powf(512.0f, (float)b / VJLINK_SPECTRUM_BINS));
+			int hi = (int)(powf(512.0f, (float)(b + 1) / VJLINK_SPECTRUM_BINS));
+			if (lo < 1) lo = 1;
+			if (hi <= lo) hi = lo + 1;
+			if (hi > half) hi = half;
+			float peak = 0.0f;
+			for (int k = lo; k < hi; k++)
+				if (engine->fft_magnitudes[k] > peak)
+					peak = engine->fft_magnitudes[k];
+			/* Treble needs a tilt like the band gains (pink noise) */
+			float tilt = 1.0f + 4.0f * (float)b / VJLINK_SPECTRUM_BINS;
+			ctx->spectrum[b] = db_to_normalized(peak * tilt * gain);
+		}
+	}
+
 	/* Update global context bands */
 	float raw_mix = ctx->audio_raw_mix;
 	if (raw_mix < 0.0f) raw_mix = 0.0f;
@@ -396,6 +422,21 @@ static void write_audio_texture(struct vjlink_audio_engine *engine)
  * update. Called every VJLINK_FFT_HOP samples. */
 static void process_hop(struct vjlink_audio_engine *engine)
 {
+	/* Measure the real analysis rate for the diagnostics panel */
+	{
+		uint64_t now = os_gettime_ns();
+		if (!engine->hop_window_start_ns)
+			engine->hop_window_start_ns = now;
+		engine->hop_window_count++;
+		uint64_t dt = now - engine->hop_window_start_ns;
+		if (dt >= 1000000000ULL) {
+			vjlink_get_context()->audio_hop_hz =
+				(float)((double)engine->hop_window_count * 1e9 / (double)dt);
+			engine->hop_window_count = 0;
+			engine->hop_window_start_ns = now;
+		}
+	}
+
 	run_fft(engine);
 	extract_bands(engine);
 

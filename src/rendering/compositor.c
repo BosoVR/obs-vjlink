@@ -163,6 +163,14 @@ void vjlink_compositor_destroy_renderer(struct vjlink_compositor *comp)
 		gs_effect_destroy(comp->blend_effect);
 		comp->blend_effect = NULL;
 	}
+	if (comp->master_effect) {
+		gs_effect_destroy(comp->master_effect);
+		comp->master_effect = NULL;
+	}
+	if (comp->master_target) {
+		gs_texrender_destroy(comp->master_target);
+		comp->master_target = NULL;
+	}
 	for (int i = 0; i < 2; i++) {
 		if (comp->blend_targets[i]) {
 			gs_texrender_destroy(comp->blend_targets[i]);
@@ -703,6 +711,115 @@ static gs_texture_t *blend_chain_layer(struct vjlink_compositor *comp,
 	return out ? out : layer;
 }
 
+static void set_master_float(gs_effect_t *e, const char *name, float v)
+{
+	gs_eparam_t *p = gs_effect_get_param_by_name(e, name);
+	if (p)
+		gs_effect_set_float(p, v);
+}
+
+/*
+ * Pro macros (energy/chaos/color) and the genre palette as a global post
+ * pass. Most shaders don't read macro_* / palette_id, so these controls
+ * used to change nothing for them. A part is skipped when any active
+ * chain shader already applies it itself (no double effect), and the
+ * whole pass is skipped while everything is neutral.
+ */
+static gs_texture_t *apply_master_pass(struct vjlink_compositor *comp,
+                                       gs_texture_t *input)
+{
+	struct vjlink_context *ctx = vjlink_get_context();
+	if (!input)
+		return input;
+
+	bool own_energy = false, own_chaos = false, own_color = false;
+	bool own_palette = false;
+	for (uint32_t i = 0; i < comp->chain_length; i++) {
+		const struct vjlink_effect_entry *e = comp->chain[i].entry;
+		if (!e || !comp->chain[i].enabled)
+			continue;
+		own_energy |= e->p_macro_energy != NULL;
+		own_chaos |= e->p_macro_chaos != NULL;
+		own_color |= e->p_macro_color != NULL;
+		own_palette |= e->p_palette_id != NULL;
+	}
+
+	bool do_energy = !own_energy && fabsf(ctx->macro_energy - 0.5f) > 0.005f;
+	bool do_chaos = !own_chaos && ctx->macro_chaos > 0.001f;
+	bool do_color = !own_color && fabsf(ctx->macro_color - 0.5f) > 0.005f;
+	bool do_palette = !own_palette && ctx->palette_id > 0;
+	if (!do_energy && !do_chaos && !do_color && !do_palette)
+		return input;
+
+	if (!comp->master_effect && !comp->master_load_failed) {
+		char *path = obs_module_file("effects/common/vjlink_master.effect");
+		if (path) {
+			char *errors = NULL;
+			comp->master_effect = gs_effect_create_from_file(path, &errors);
+			if (!comp->master_effect)
+				blog(LOG_ERROR, "[VJLink] Failed to load vjlink_master: %s",
+				     errors ? errors : "unknown");
+			bfree(errors);
+			bfree(path);
+		}
+		if (!comp->master_effect)
+			comp->master_load_failed = true;
+	}
+	if (!comp->master_effect)
+		return input;
+	if (!comp->master_target)
+		comp->master_target = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	if (!comp->master_target)
+		return input;
+
+	gs_texrender_reset(comp->master_target);
+	if (!gs_texrender_begin(comp->master_target, comp->width, comp->height))
+		return input;
+
+	struct vec4 clear;
+	vec4_zero(&clear);
+	gs_clear(GS_CLEAR_COLOR, &clear, 0.0f, 0);
+	gs_ortho(0.0f, (float)comp->width, 0.0f, (float)comp->height, -1.0f, 1.0f);
+	gs_matrix_identity();
+
+	gs_blend_state_push();
+	gs_enable_blending(false);
+
+	gs_effect_t *e = comp->master_effect;
+	gs_effect_set_texture(gs_effect_get_param_by_name(e, "image"), input);
+	{
+		struct vec2 res;
+		vec2_set(&res, (float)comp->width, (float)comp->height);
+		gs_eparam_t *p = gs_effect_get_param_by_name(e, "resolution");
+		if (p)
+			gs_effect_set_vec2(p, &res);
+		struct vec4 b;
+		vec4_set(&b, ctx->bands[0], ctx->bands[1], ctx->bands[2], ctx->bands[3]);
+		p = gs_effect_get_param_by_name(e, "bands");
+		if (p)
+			gs_effect_set_vec4(p, &b);
+	}
+	set_master_float(e, "time", ctx->elapsed_time);
+	set_master_float(e, "macro_energy", ctx->macro_energy);
+	set_master_float(e, "macro_chaos", ctx->macro_chaos);
+	set_master_float(e, "macro_color", ctx->macro_color);
+	set_master_float(e, "palette_id", (float)ctx->palette_id);
+	set_master_float(e, "apply_energy", do_energy ? 1.0f : 0.0f);
+	set_master_float(e, "apply_chaos", do_chaos ? 1.0f : 0.0f);
+	set_master_float(e, "apply_color", do_color ? 1.0f : 0.0f);
+	set_master_float(e, "apply_palette", do_palette ? 1.0f : 0.0f);
+
+	while (gs_effect_loop(e, "Draw")) {
+		gs_draw_sprite(input, 0, comp->width, comp->height);
+	}
+
+	gs_blend_state_pop();
+	gs_texrender_end(comp->master_target);
+
+	gs_texture_t *out = gs_texrender_get_texture(comp->master_target);
+	return out ? out : input;
+}
+
 gs_texture_t *vjlink_compositor_get_feedback_tex(struct vjlink_compositor *comp)
 {
 	if (!comp)
@@ -857,6 +974,11 @@ gs_texture_t *vjlink_compositor_render(struct vjlink_compositor *comp,
 		/* Swap feedback buffers */
 		comp->feedback_current = !comp->feedback_current;
 	}
+
+	/* Pro macros + palette (after the feedback copy so they don't
+	 * accumulate frame over frame, before the band overlays) */
+	if (has_chain)
+		prev_output = apply_master_pass(comp, prev_output);
 
 	/* Render per-band effects (flash/strobe overlays) AFTER feedback copy.
 	 * These are ephemeral: visible only while audio exceeds threshold,

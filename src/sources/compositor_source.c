@@ -13,6 +13,7 @@
 #include "state/vjlink_state.h"
 #include <obs-module.h>
 #include <graphics/graphics.h>
+#include <util/platform.h>
 #include <stdio.h>
 
 /*
@@ -70,6 +71,10 @@ struct vjlink_compositor_data {
 	bool                       has_cached_output;
 	gs_texture_t              *cached_output;
 
+	/* render_fps measurement */
+	uint64_t                   fps_window_start_ns;
+	uint32_t                   fps_window_frames;
+
 	/* Last "preset" dropdown value seen in update() */
 	char                       preset_setting[64];
 
@@ -116,6 +121,11 @@ static void *vjlink_compositor_create(obs_data_t *settings, obs_source_t *source
 	vjlink_media_layers_init(&comp->media_layers, comp->width, comp->height);
 	vjlink_source_triggers_init(&comp->source_triggers);
 
+	/* Weak ref for video wall sources */
+	if (ctx->compositor_weak)
+		obs_weak_source_release(ctx->compositor_weak);
+	ctx->compositor_weak = obs_source_get_weak_source(source);
+
 	/* Set context pointers for WebSocket access */
 	ctx->active_media_layers = &comp->media_layers;
 	ctx->active_source_triggers = &comp->source_triggers;
@@ -132,6 +142,11 @@ static void vjlink_compositor_destroy(void *data)
 
 	/* Clear context pointers */
 	struct vjlink_context *ctx = vjlink_get_context();
+	if (ctx->compositor_weak &&
+	    obs_weak_source_references_source(ctx->compositor_weak, comp->source)) {
+		obs_weak_source_release(ctx->compositor_weak);
+		ctx->compositor_weak = NULL;
+	}
 	ctx->active_band_fx = NULL;
 	ctx->active_media_layers = NULL;
 	ctx->active_source_triggers = NULL;
@@ -263,6 +278,9 @@ static void vjlink_compositor_update(void *data, obs_data_t *settings)
 
 	/* Mark band effects for update */
 	comp->needs_band_update = true;
+
+	comp->media_layers.width = comp->width;
+	comp->media_layers.height = comp->height;
 
 	struct vjlink_context *ctx = vjlink_get_context();
 	ctx->compositor_width = comp->width;
@@ -416,6 +434,22 @@ static void vjlink_compositor_tick(void *data, float seconds)
 	}
 }
 
+/* Internal render size for the GPU quality level: every effect renders at
+ * this resolution and the result is scaled to the source size. Only three
+ * shaders read the `quality` uniform, so this is what makes LOW/MEDIUM
+ * actually save GPU time. */
+static void internal_render_size(const struct vjlink_compositor_data *comp,
+                                 uint32_t *w, uint32_t *h)
+{
+	int q = vjlink_get_context()->gpu_quality;
+	float scale = q >= VJLINK_GPU_HIGH ? 1.0f :
+	              q == VJLINK_GPU_MEDIUM ? 0.75f : 0.5f;
+	uint32_t iw = (uint32_t)((float)comp->width * scale + 0.5f) & ~1u;
+	uint32_t ih = (uint32_t)((float)comp->height * scale + 0.5f) & ~1u;
+	*w = iw < 64 ? 64 : iw;
+	*h = ih < 64 ? 64 : ih;
+}
+
 static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 {
 	UNUSED_PARAMETER(obs_effect);
@@ -426,10 +460,14 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 	if (!ctx->gpu_checked)
 		vjlink_check_gpu_caps();
 
-	/* Apply a resolution change requested from update() */
-	if (comp->needs_resize && comp->renderer) {
+	/* Apply a resolution or GPU quality change */
+	uint32_t render_w, render_h;
+	internal_render_size(comp, &render_w, &render_h);
+	if (comp->renderer && (comp->needs_resize ||
+	    comp->renderer->width != render_w ||
+	    comp->renderer->height != render_h)) {
 		comp->needs_resize = false;
-		vjlink_compositor_resize(comp->renderer, comp->width, comp->height);
+		vjlink_compositor_resize(comp->renderer, render_w, render_h);
 		comp->has_cached_output = false;
 		/* Old render targets are gone */
 		ctx->compositor_output = NULL;
@@ -438,7 +476,7 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 	/* Lazy-init renderer (must be in graphics context) */
 	if (!comp->renderer) {
 		comp->renderer = vjlink_compositor_create_renderer(
-			comp->width, comp->height);
+			render_w, render_h);
 		if (!comp->renderer)
 			return;
 		comp->needs_resize = false;
@@ -488,6 +526,17 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		}
 	}
 
+	/* Check for WebSocket debug overlay override */
+	if (ctx->debug_overlay_pending && comp->renderer) {
+		ctx->debug_overlay_pending = false;
+		comp->renderer->debug_overlay = ctx->pending_debug_overlay;
+		obs_data_t *s = obs_source_get_settings(comp->source);
+		if (s) {
+			obs_data_set_bool(s, "debug_overlay", ctx->pending_debug_overlay);
+			obs_data_release(s);
+		}
+	}
+
 	/* Check for WebSocket transparent_bg override */
 	if (ctx->transparent_bg_pending && comp->renderer) {
 		ctx->transparent_bg_pending = false;
@@ -529,6 +578,26 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		comp->frame_dirty = false;
 		anim_ns = comp->pending_anim_ns;
 		comp->pending_anim_ns = 0;
+
+		ctx->compositor_frame_ts = obs_get_video_frame_time();
+
+		/* Real compositor frame rate for the diagnostics panel */
+		uint64_t now = os_gettime_ns();
+		if (!comp->fps_window_start_ns)
+			comp->fps_window_start_ns = now;
+		comp->fps_window_frames++;
+		uint64_t dt = now - comp->fps_window_start_ns;
+		if (dt >= 1000000000ULL) {
+			ctx->render_fps = (float)((double)comp->fps_window_frames * 1e9 / (double)dt);
+			comp->fps_window_frames = 0;
+			comp->fps_window_start_ns = now;
+		}
+
+		/* Mirror toggles for GetState (UI sync) */
+		if (comp->renderer) {
+			ctx->state_transparent_bg = comp->renderer->transparent_bg;
+			ctx->state_debug_overlay = comp->renderer->debug_overlay;
+		}
 	}
 
 	/* Update logo textures for GIF animation + sync to context (3 slots).
@@ -559,10 +628,19 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 	if (ctx->effect_pending && comp->renderer) {
 		bool apply_now = true;
 		int q = ctx->pending_effect_quantize;
-		if (q > 0) {
-			uint32_t target = ctx->pending_effect_beat_anchor + (uint32_t)q;
-			/* Wait until current beat_count crosses the target.
-			 * Use signed compare via subtraction for wrap safety. */
+		/* Without a usable beat (silence, BPM detection off) a quantized
+		 * switch would wait forever: apply it right away. Also never
+		 * wait longer than 8 s (2 bars at 60 BPM). */
+		bool beat_usable = ctx->bpm > 0.0f && ctx->beat_confidence >= 0.1f;
+		bool waited_too_long = ctx->pending_effect_since_ns &&
+			os_gettime_ns() - ctx->pending_effect_since_ns > 8000000000ULL;
+		if (q > 0 && beat_usable && !waited_too_long) {
+			/* Snap to the next multiple of q on the shared beat grid
+			 * (the same grid beat_2_1/beat_4_1 use): BAR = next bar
+			 * line, not "4 beats after the click". */
+			uint32_t anchor = ctx->pending_effect_beat_anchor;
+			uint32_t target = (anchor / (uint32_t)q + 1u) * (uint32_t)q;
+			/* Signed compare via subtraction for wrap safety */
 			int32_t diff = (int32_t)(ctx->beat_count - target);
 			apply_now = (diff >= 0);
 		}
@@ -665,8 +743,12 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		strncpy(ctx->active_effect_id, comp->active_effect,
 		        sizeof(ctx->active_effect_id) - 1);
 
-	/* Apply pending WebSocket param changes on render thread */
-	if (ctx->pending_param_count > 0 && comp->renderer) {
+	/* Apply pending WebSocket param changes on render thread. While a
+	 * beat-quantized effect switch is waiting, keep them queued: they
+	 * belong to the incoming effect (pads send effect + params at once)
+	 * and would otherwise hit the outgoing one and be lost. */
+	if (ctx->pending_param_count > 0 && comp->renderer &&
+	    !(ctx->effect_pending && ctx->pending_effect_quantize > 0)) {
 		pthread_mutex_lock(&ctx->mutex);
 		int count = ctx->pending_param_count;
 		ctx->pending_param_count = 0;
@@ -720,6 +802,39 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		}
 	}
 
+	/* Band slots restored from the saved state at startup (after the
+	 * OBS-settings bands above, so they win like they did when saved) */
+	if (ctx->restore_bands_pending && comp->renderer) {
+		pthread_mutex_lock(&ctx->mutex);
+		ctx->restore_bands_pending = false;
+		struct vjlink_band_effects *bfx = &comp->renderer->band_fx;
+		for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
+			const char *eff = ctx->restore_bands[i].effect_id;
+			if (!eff[0])
+				continue;
+			vjlink_band_effects_set_slot(bfx, i, eff,
+				ctx->restore_bands[i].threshold,
+				ctx->restore_bands[i].intensity);
+			vjlink_band_effects_set_slot_response(bfx, i,
+				ctx->restore_bands[i].attack,
+				ctx->restore_bands[i].release,
+				ctx->restore_bands[i].hold);
+			struct vjlink_band_slot *slot = &bfx->slots[i];
+			slot->blend_mode = (enum vjlink_blend_mode)ctx->restore_bands[i].blend_mode;
+			slot->blend_alpha = ctx->restore_bands[i].blend_alpha;
+			for (int p = 0; slot->entry && p < ctx->restore_bands[i].param_count; p++) {
+				for (uint32_t k = 0; k < slot->entry->param_count; k++) {
+					if (strcmp(slot->entry->params[k].name,
+					           ctx->restore_bands[i].params[p].name) == 0) {
+						slot->param_values[k][0] = ctx->restore_bands[i].params[p].value;
+						break;
+					}
+				}
+			}
+		}
+		pthread_mutex_unlock(&ctx->mutex);
+	}
+
 	/* Blackout: render black and skip everything */
 	if (vjlink_is_blackout()) {
 		ctx->compositor_output = NULL; /* video walls go black too */
@@ -743,8 +858,8 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 			 * datamosh, feedback) process user media instead of
 			 * being drawn before it. */
 			gs_texture_t *media_base = vjlink_media_layers_render_texture(
-				&comp->media_layers, comp->width, comp->height,
-				anim_ns);
+				&comp->media_layers, comp->renderer->width,
+				comp->renderer->height, anim_ns);
 
 			/* Render the effect chain (also handles band effects
 			 * when chain_length==0) */

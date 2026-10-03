@@ -44,6 +44,10 @@ bool obs_module_load(void)
 	} else if (!vjlink_state_load_default()) {
 		blog(LOG_WARNING,
 		     "[VJLink] Backend state load failed; using defaults");
+	} else {
+		/* Bring back the last show (effect, chain, bands, palette,
+		 * macros, logos ...) without waiting for the Web UI */
+		vjlink_state_restore_live();
 	}
 
 	/* Register OBS sources/filters */

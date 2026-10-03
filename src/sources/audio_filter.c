@@ -94,6 +94,9 @@ static void vjlink_audio_filter_destroy(void *data)
 	ctx->rms = 0.0f;
 	ctx->bpm = 0.0f;
 	ctx->beat_phase = 0.0f;
+	ctx->audio_hop_hz = 0.0f;
+	for (int i = 0; i < VJLINK_SPECTRUM_BINS; i++)
+		ctx->spectrum[i] = 0.0f;
 	ctx->beat_confidence = 0.0f;
 
 	free(filter);

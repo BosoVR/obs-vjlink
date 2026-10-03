@@ -110,3 +110,53 @@ Zusätzlich gefunden und behoben:
 - Nach einem Effektwechsel über die OBS-Eigenschaften wurden die gespeicherten Slider-Werte des neuen Effekts nicht angewendet.
 
 Getestet mit einem Harness, das die 12 Built-in-Presets lädt: alle Parameter werden per Namen zugeordnet, alle 23 Animationen liefern plausible, begrenzte Werte.
+
+## Runde 3: Basic / Normal / PRO + Hintergrund
+
+### Web UI (alle Modi)
+
+| Problem | Fix |
+|---------|-----|
+| Eingebaute Parameter-Tabelle wich an **131 Stellen** von den echten Effekt-Metadaten ab (z. B. Hex Tunnel `hex_scale` 0.5–5/Default 2 statt 2–20/8); Effekte ohne Eintrag zeigten generische Regler (speed/intensity …), die es im Effekt gar nicht gibt | `effects_meta` wird per `tools/gen_ui_effect_meta.py` ins HTML eingebettet und beim Start angewendet (auch offline / file://). `--check` prüft, ob die Einbettung aktuell ist |
+| Metadaten-Merge löschte UI-Optionen (Beat Cuts „Pattern“ zeigte 12 falsche Einträge) | Nur definierte Werte überschreiben |
+| Dropdown-Namenslisten ignorierten den Wertebereich (Voronoi Color Mode: 3 Optionen für 2 Werte) | Genau eine Option pro gültigem Wert |
+| **Backend verwarf den UI-Snapshot** (Effekt, Parameter, Bands, Palette, Makros, Logos, Mappings, Pads) → nach Reload/OBS-Neustart alles weg | Backend speichert alle UI-Felder unverändert mit |
+| OBS-Neustart stellte die Show nicht wieder her | Backend stellt Effekt/Chain + Parameter, Bands inkl. Parameter, Palette, Makros, Gain, Sensitivity, Logos, Transparent/Debug, GPU-Quality selbst wieder her |
+| Profil laden → direkt danach alter Stand zurückgeladen | Nach dem Laden wird gespeichert statt neu gelesen |
+| Profil: Strobe-Safety nur angezeigt, nie angewendet; Sensitivity, PRO-Chain, GPU-Quality, OSC nicht im Profil | Werden gespeichert und angewendet |
+| Profilnamen: „Bühne 2“ → Datei „Bhne_2“, Liste zeigte andere Namen, Kollisionen | Name = Dateiname (Umlaute, Leerzeichen bleiben) |
+| Einstellungen: Transparent/Debug-Schalter sprangen sofort zurück | Beide Checkboxen + Schalter synchron |
+| Debug Overlay nur bei Quellname „VJLink Compositor“/„VJLink“/„vjlink“ | Neuer Request `SetDebugOverlay` |
+| Pad-Tasten: Strg+R/Strg+W lösten Pads aus und blockierten den Browser; gehaltene Taste = Dauerfeuer; Tasten in Dropdowns | Modifier/Repeat/SELECT ignoriert |
+| Pad speicherte veralteten Chain-Slot statt aktuellem Effekt | Chain nur bei echtem Stack |
+| Pad mit Beat-Quantize: Parameter landeten im alten Effekt | Backend hält Parameter bis zum Wechsel |
+| Band-Alpha 0 % wurde als 100 % angezeigt | `??` statt `||` |
+| Source-Trigger aus → Quelle blieb unsichtbar; Slots wurden nie frei; >8 still ignoriert; >4 Media-Layer möglich | Sichtbarkeit wird wiederhergestellt, Slots wiederverwendet, Limits angezeigt |
+| Nach Reload kannte das UI aktive Trigger/Media-Layer nicht | Sync beim Verbinden |
+| Custom Words / Halo-Text: Umlaute verschwanden | ÄÖÜß → AE/OE/UE/SS |
+| Falsches Passwort: Endlos-Reconnect | Stop bei Auth-Fehler |
+| Spektrum im UI war Zufall aus 4 Bändern | Echtes 64-Band-FFT-Spektrum vom Plugin |
+| Audio-Mappings galten über Effektgrenzen (falscher Bereich) | Pro Effekt |
+| Sensitivity 0 wurde beim Sync ignoriert | behoben |
+
+### PRO
+
+| Problem | Fix |
+|---------|-----|
+| PRO-Regler wurden beim Verbinden **nie** vom Server übernommen (falsches Antwort-Format gelesen) | Korrekt entpackt; dazu Quality, OSC, Transparent, Debug |
+| Makros CHAOS/COLOR wirkten in 2 von 78 Effekten, ENERGY in 14, SPEED in 10, Palette in 38 | Globaler Master-Pass (`effects/common/vjlink_master.effect`) + SPEED als Zeitskala (0.25×–4×) für alle Effekte, ohne Doppelwirkung bei Effekten, die es selbst können |
+| GPU-Quality wirkte nur in 3 Shadern; UI zeigte MEDIUM, Backend lief HIGH | LOW/MEDIUM rendern intern mit 50 %/75 % Auflösung; Anzeige synchron |
+| Beat-Quantize „BAR“ = 4 Beats ab Klick statt Taktanfang; ohne BPM wechselte der Effekt **nie** | Taktraster; ohne Beat sofort, max. 8 s Wartezeit |
+| Diagnose: FPS = Browser, „Audio Hz“ = BPM, Latenz immer „—“ | Echte OBS-Render-FPS, Analyse-Rate, gemessene Latenz |
+| Auto-VJ/AI ignorierten Beat-Quantize; Auto-VJ schaltete unbeaufsichtigt den Hardtechno-Strobe ein | Quantize respektiert; Strobe + Post-FX aus dem Pool |
+
+### Hintergrund (Backend)
+
+- Config-Datei, Presets und HTTP-Server nutzten `fopen` → unter Windows scheiterten Pfade mit Umlauten (z. B. Benutzername „Jürgen“): Einstellungen wurden nie gespeichert. Jetzt `os_fopen` (UTF-8).
+- Videowall blieb schwarz/eingefroren, wenn der Compositor in keiner sichtbaren Szene liegt (der beschriebene Anwendungsfall) → die Wall rendert den Compositor bei Bedarf selbst. Sie zeigt jetzt außerdem das fertige Bild.
+- Log-Spam: jeder Band-Regler-Schritt und alle 5 s Band-Werte auf INFO → nur noch Änderungen bzw. DEBUG.
+- About-Dialog zeigte v1.4.0; DNA Helix war im OBS-Dropdown versteckt, obwohl er funktioniert.
+
+### Shader-Check
+
+Alle `pow()`-Aufrufe mit möglicherweise negativer Basis (NaN-Gefahr → schwarze/flackernde Pixel) wurden geprüft: keine echten Treffer.

@@ -237,10 +237,10 @@ static void scan_effects_directory(void)
 			    strcmp(id, "videowall_blit") == 0 ||
 			    strcmp(id, "luma_alpha") == 0 ||
 			    strcmp(id, "vjlink_blend") == 0 ||
+			    strcmp(id, "vjlink_master") == 0 ||
 			    strcmp(id, "debug_overlay") == 0 ||
 			    strcmp(id, "debug_solid") == 0 ||
-			    strcmp(id, "vjlink_test") == 0 ||
-			    strcmp(id, "dna_helix") == 0) {
+			    strcmp(id, "vjlink_test") == 0) {
 				g_effects[g_effect_count - 1].hidden = true;
 			}
 
@@ -558,9 +558,12 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 		gs_effect_set_vec2(entry->p_resolution, &res);
 	}
 
-	/* Time */
+	/* Time. Shaders that read macro_speed scale their own motion; all
+	 * others get the SPEED-macro scaled clock so the macro works
+	 * everywhere. */
 	if (entry->p_time)
-		gs_effect_set_float(entry->p_time, ctx->elapsed_time);
+		gs_effect_set_float(entry->p_time, entry->p_macro_speed
+			? ctx->elapsed_time : ctx->fx_time);
 
 	/* Bands */
 	if (entry->p_bands) {

@@ -204,6 +204,10 @@ static bool render_media_layers_internal(struct vjlink_media_layers *ml,
 
 	bool drew_any = false;
 
+	/* Images are sized in output pixels; the canvas may be the reduced
+	 * internal render size (GPU quality), so scale accordingly. */
+	float px_scale = ml->width ? (float)canvas_w / (float)ml->width : 1.0f;
+
 	for (int i = 0; i < VJLINK_MAX_MEDIA_LAYERS; i++) {
 		struct vjlink_media_layer *layer = &ml->layers[i];
 		if (!layer->enabled || !layer->loaded)
@@ -230,8 +234,9 @@ static bool render_media_layers_internal(struct vjlink_media_layers *ml,
 		 * scaled twice, i.e. by scale^2). */
 		float tex_w = (float)gs_texture_get_width(tex);
 		float tex_h = (float)gs_texture_get_height(tex);
-		float img_w = tex_w * layer->scale;
-		float img_h = tex_h * layer->scale;
+		float draw_scale = layer->scale * px_scale;
+		float img_w = tex_w * draw_scale;
+		float img_h = tex_h * draw_scale;
 		float x = layer->pos_x * (float)canvas_w - img_w * 0.5f;
 		float y = layer->pos_y * (float)canvas_h - img_h * 0.5f;
 
@@ -278,7 +283,7 @@ static bool render_media_layers_internal(struct vjlink_media_layers *ml,
 
 		gs_matrix_push();
 		gs_matrix_translate3f(x, y, 0.0f);
-		gs_matrix_scale3f(layer->scale, layer->scale, 1.0f);
+		gs_matrix_scale3f(draw_scale, draw_scale, 1.0f);
 
 		while (gs_effect_loop(effect, tech)) {
 			gs_draw_sprite(tex, 0, (uint32_t)tex_w, (uint32_t)tex_h);

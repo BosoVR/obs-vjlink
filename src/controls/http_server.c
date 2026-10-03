@@ -19,6 +19,7 @@ typedef int socket_t;
 #define closesocket_fn close
 #endif
 
+#include <util/platform.h>
 #include <pthread.h>
 #include <string.h>
 #include <stdio.h>
@@ -102,7 +103,8 @@ static void send_404(socket_t client)
 /* Read file and send as response */
 static void serve_file(socket_t client, const char *filepath)
 {
-	FILE *f = fopen(filepath, "rb");
+	/* os_fopen: UTF-8 paths (non-ASCII install/user dirs on Windows) */
+	FILE *f = os_fopen(filepath, "rb");
 	if (!f) {
 		send_404(client);
 		return;

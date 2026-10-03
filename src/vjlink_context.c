@@ -1,5 +1,6 @@
 #include "vjlink_context.h"
 #include <string.h>
+#include <math.h>
 #include <obs-module.h>
 
 #ifdef _WIN32
@@ -168,6 +169,14 @@ void vjlink_tick_time(float seconds)
 	if (seconds > 0.0f && seconds < 1.0f) {
 		ctx->elapsed_time_d += (double)seconds;
 		ctx->elapsed_time = (float)ctx->elapsed_time_d;
+
+		/* SPEED macro: 0 -> 0.25x, 0.5 -> 1x, 1 -> 4x */
+		float s = ctx->macro_speed;
+		if (s < 0.0f) s = 0.0f;
+		if (s > 1.0f) s = 1.0f;
+		double mult = pow(4.0, (double)(s * 2.0f - 1.0f));
+		ctx->fx_time_d += (double)seconds * mult;
+		ctx->fx_time = (float)ctx->fx_time_d;
 	}
 }
 

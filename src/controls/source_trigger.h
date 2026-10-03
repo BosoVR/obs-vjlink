@@ -30,6 +30,10 @@ struct vjlink_source_trigger {
 	bool             currently_visible;
 	bool             initial_synced;
 	float            hold_remaining;   /* seconds the source stays shown */
+	/* Trigger was cleared while it had the source hidden: make it
+	 * visible again on the next update (name kept for that) */
+	bool             restore_visible;
+	char             restore_name[256];
 };
 
 /* Source trigger system */

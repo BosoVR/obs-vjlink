@@ -59,6 +59,10 @@ struct vjlink_context {
     /* Final compositor frame (incl. band effects / luma alpha, without
      * debug overlay) for video wall sources. Graphics thread only. */
     gs_texture_t    *compositor_output;
+    /* The compositor source (weak) and the OBS frame it last rendered:
+     * video walls render it themselves when it isn't visible anywhere. */
+    obs_weak_source_t *compositor_weak;
+    volatile uint64_t compositor_frame_ts;
     uint32_t         compositor_width;
     uint32_t         compositor_height;
 
@@ -90,6 +94,32 @@ struct vjlink_context {
     volatile float   beat_4_1;       /* phase across 4 beats  (one bar)   */
     volatile uint32_t beat_count;    /* monotonic beat counter */
 
+    /* Display spectrum: 64 log-spaced bins, 0..1 (audio thread) */
+#define VJLINK_SPECTRUM_BINS 64
+    volatile float   spectrum[VJLINK_SPECTRUM_BINS];
+
+    /* Diagnostics */
+    volatile float   audio_hop_hz;   /* analysis hops per second */
+    volatile float   render_fps;     /* compositor frames rendered per second */
+    volatile bool    state_transparent_bg; /* mirrored from compositor */
+    volatile bool    state_debug_overlay;
+
+    /* Saved band slots restored at startup (state file), applied on the
+     * render thread once the compositor exists. Guarded by `mutex`. */
+#define VJLINK_RESTORE_BAND_PARAMS 32
+    struct {
+        char  effect_id[64];
+        float threshold, intensity, attack, release, hold, blend_alpha;
+        int   blend_mode;
+        int   param_count;
+        struct { char name[64]; float value; } params[VJLINK_RESTORE_BAND_PARAMS];
+    } restore_bands[VJLINK_NUM_BANDS];
+    volatile bool    restore_bands_pending;
+
+    /* WebSocket -> debug overlay override (like transparent_bg) */
+    volatile bool    pending_debug_overlay;
+    volatile bool    debug_overlay_pending;
+
     /* LFO values (updated on render thread) */
     float            lfo_values[VJLINK_NUM_LFOS];
 
@@ -99,6 +129,10 @@ struct vjlink_context {
      * jittered). elapsed_time is the float copy handed to shaders. */
     double           elapsed_time_d;
     float            elapsed_time;
+    /* Effect clock scaled by the SPEED macro (0.25x .. 4x). Used as
+     * `time` for shaders that do not read macro_speed themselves. */
+    double           fx_time_d;
+    float            fx_time;
     uint64_t         last_tick_frame_ts; /* dedupe ticks of multiple sources */
 
     /* GPU capability info */
@@ -142,6 +176,8 @@ struct vjlink_context {
     /* Beat counter snapshot when the request arrived; used to wait
      * until (snapshot + quantize) boundary. */
     volatile uint32_t pending_effect_beat_anchor;
+    /* os_gettime_ns() when the pending effect was requested (timeout) */
+    volatile uint64_t pending_effect_since_ns;
 
     /* Shader compile error log (last 8 entries, ring buffer) */
     char             shader_errors[8][256];

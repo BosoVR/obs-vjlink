@@ -79,6 +79,12 @@ struct vjlink_compositor {
 	uint64_t        fps_window_start_ns;
 	float           current_fps;
 
+	/* Master pass: Pro macros + palette for every effect
+	 * (effects/common/vjlink_master.effect, lazy-loaded) */
+	gs_effect_t    *master_effect;
+	bool            master_load_failed;
+	gs_texrender_t *master_target;
+
 	/* Last rendered frame before the debug overlay (video wall feed) */
 	gs_texture_t   *wall_output;
 

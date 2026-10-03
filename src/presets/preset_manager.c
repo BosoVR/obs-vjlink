@@ -15,7 +15,7 @@ static bool g_initialized = false;
 
 static char *read_file_contents(const char *path)
 {
-	FILE *f = fopen(path, "rb");
+	FILE *f = os_fopen(path, "rb");
 	if (!f)
 		return NULL;
 
@@ -338,7 +338,7 @@ bool vjlink_preset_save_file(const char *path, const struct vjlink_preset *prese
 	if (!json_str)
 		return false;
 
-	FILE *f = fopen(path, "w");
+	FILE *f = os_fopen(path, "w");
 	if (!f) {
 		cJSON_free(json_str);
 		return false;
