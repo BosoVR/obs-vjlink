@@ -14,6 +14,7 @@
 #include <util/platform.h>
 #include <string.h>
 #include <stdio.h>
+#include <ctype.h>
 
 /*
  * VJLink WebSocket Handler
@@ -1795,6 +1796,273 @@ static void handle_set_transparent_bg(obs_data_t *request_data,
 	obs_data_set_bool(response_data, "success", true);
 }
 
+/* --- Per-effect music routing (inputs + reactions) --- */
+
+/* True when the shader declares `uniform <type> name` */
+static bool shader_has_uniform(const char *src, const char *name)
+{
+	size_t n = strlen(name);
+	for (const char *p = strstr(src, name); p; p = strstr(p + 1, name)) {
+		bool left = p == src ||
+			!(isalnum((unsigned char)p[-1]) || p[-1] == '_');
+		bool right = !(isalnum((unsigned char)p[n]) || p[n] == '_');
+		if (!left || !right)
+			continue;
+		const char *line = p;
+		while (line > src && line[-1] != '\n')
+			line--;
+		const char *u = strstr(line, "uniform");
+		if (u && u < p)
+			return true;
+	}
+	return false;
+}
+
+/* Which music inputs this effect's shader really reads. A comma list:
+ * obs_data arrays only hold objects, an array of strings arrives empty. */
+static void add_used(char *list, size_t size, const char *name)
+{
+	size_t len = strlen(list);
+	snprintf(list + len, size - len, "%s%s", len ? "," : "", name);
+}
+
+static void add_inputs_used(cJSON *root,
+                            const struct vjlink_effect_entry *entry)
+{
+	char used[128] = "";
+	char *src = entry->effect_path[0]
+		? os_quick_read_utf8_file(entry->effect_path) : NULL;
+	if (!src) {
+		cJSON_AddStringToObject(root, "inputs_used", used);
+		return;
+	}
+	static const char *const band_names[] = {
+		"bands", "bands_raw", "audio_bands_norm", NULL};
+	static const char *const beat_names[] = {
+		"beat_phase", "beat_1_4", "beat_1_8", "beat_1_16",
+		"audio_beat_pulse", NULL};
+	bool bands = false, beat = false;
+	for (int i = 0; band_names[i]; i++)
+		bands = bands || shader_has_uniform(src, band_names[i]);
+	for (int i = 0; beat_names[i]; i++)
+		beat = beat || shader_has_uniform(src, beat_names[i]);
+
+	if (bands) {
+		add_used(used, sizeof(used), "bass");
+		add_used(used, sizeof(used), "lowmid");
+		add_used(used, sizeof(used), "highmid");
+		add_used(used, sizeof(used), "treble");
+	}
+	if (shader_has_uniform(src, "kick_onset"))
+		add_used(used, sizeof(used), "kick");
+	if (shader_has_uniform(src, "snare_onset"))
+		add_used(used, sizeof(used), "snare");
+	if (shader_has_uniform(src, "hat_onset"))
+		add_used(used, sizeof(used), "hat");
+	if (shader_has_uniform(src, "onset_strength"))
+		add_used(used, sizeof(used), "onset");
+	if (beat)
+		add_used(used, sizeof(used), "beat");
+	if (shader_has_uniform(src, "rms"))
+		add_used(used, sizeof(used), "level");
+	cJSON_AddStringToObject(root, "inputs_used", used);
+	cJSON_AddBoolToObject(root, "reads_spectrum",
+		shader_has_uniform(src, "audio_tex"));
+	bfree(src);
+}
+
+static void add_reaction_list(cJSON *root, const char *key,
+                              const struct vjlink_effect_entry *entry,
+                              const struct vjlink_reaction *list,
+                              uint32_t count)
+{
+	cJSON *arr = cJSON_AddArrayToObject(root, key);
+	for (uint32_t i = 0; arr && i < count; i++) {
+		const struct vjlink_reaction *r = &list[i];
+		if (r->param_index < 0 || (uint32_t)r->param_index >= entry->param_count)
+			continue;
+		cJSON *node = cJSON_CreateObject();
+		if (!node)
+			continue;
+		cJSON_AddStringToObject(node, "param",
+		                        entry->params[r->param_index].name);
+		cJSON_AddStringToObject(node, "on",
+		                        vjlink_react_source_name(r->source));
+		cJSON_AddNumberToObject(node, "amount", r->amount);
+		cJSON_AddStringToObject(node, "curve",
+		                        vjlink_react_curve_name(r->curve));
+		cJSON_AddNumberToObject(node, "smoothing", r->smoothing);
+		cJSON_AddItemToArray(arr, node);
+	}
+}
+
+static void effect_audio_response(const struct vjlink_effect_entry *entry,
+                                  obs_data_t *response_data)
+{
+	struct vjlink_effect_audio_cfg cfg;
+	vjlink_audio_routing_get(entry->id, &cfg);
+
+	cJSON *root = cJSON_CreateObject();
+	if (!root)
+		return;
+	cJSON_AddBoolToObject(root, "success", true);
+	cJSON_AddStringToObject(root, "effect_id", entry->id);
+	add_inputs_used(root, entry);
+
+	cJSON *inputs = cJSON_AddObjectToObject(root, "inputs");
+	for (int i = 0; inputs && i < VJLINK_IN_COUNT; i++) {
+		cJSON *node = cJSON_AddObjectToObject(inputs,
+			vjlink_route_input_name(i));
+		if (!node)
+			continue;
+		cJSON_AddStringToObject(node, "source",
+			vjlink_react_source_name(cfg.inputs[i].source));
+		cJSON_AddNumberToObject(node, "amount", cfg.inputs[i].amount);
+	}
+
+	/* Current list: the user's when set, else the effect's own */
+	cJSON_AddBoolToObject(root, "reactions_custom", cfg.reactions_set);
+	if (cfg.reactions_set) {
+		cJSON *arr = cJSON_AddArrayToObject(root, "reactions");
+		for (uint32_t i = 0; arr && i < cfg.reaction_count; i++) {
+			const struct vjlink_reaction_cfg *x = &cfg.reactions[i];
+			cJSON *node = cJSON_CreateObject();
+			if (!node)
+				continue;
+			cJSON_AddStringToObject(node, "param", x->param);
+			cJSON_AddStringToObject(node, "on",
+			                        vjlink_react_source_name(x->source));
+			cJSON_AddNumberToObject(node, "amount", x->amount);
+			cJSON_AddStringToObject(node, "curve",
+			                        vjlink_react_curve_name(x->curve));
+			cJSON_AddNumberToObject(node, "smoothing", x->smoothing);
+			cJSON_AddItemToArray(arr, node);
+		}
+	} else {
+		add_reaction_list(root, "reactions", entry,
+		                  entry->default_reactions,
+		                  entry->default_reaction_count);
+	}
+	add_reaction_list(root, "default_reactions", entry,
+	                  entry->default_reactions,
+	                  entry->default_reaction_count);
+
+	/* Params a reaction can drive */
+	cJSON *params = cJSON_AddArrayToObject(root, "params");
+	for (uint32_t i = 0; params && i < entry->param_count; i++) {
+		const struct vjlink_param_def *p = &entry->params[i];
+		if (p->hidden || (p->type != VJLINK_PARAM_FLOAT &&
+		                  p->type != VJLINK_PARAM_INT))
+			continue;
+		if (!(p->max_val > p->min_val))
+			continue;
+		cJSON *node = cJSON_CreateObject();
+		if (!node)
+			continue;
+		cJSON_AddStringToObject(node, "name", p->name);
+		cJSON_AddStringToObject(node, "label",
+		                        p->label[0] ? p->label : p->name);
+		cJSON_AddNumberToObject(node, "min", p->min_val);
+		cJSON_AddNumberToObject(node, "max", p->max_val);
+		cJSON_AddItemToArray(params, node);
+	}
+
+	char *json = cJSON_PrintUnformatted(root);
+	cJSON_Delete(root);
+	if (!json)
+		return;
+	obs_data_t *tmp = obs_data_create_from_json(json);
+	cJSON_free(json);
+	if (tmp) {
+		obs_data_apply(response_data, tmp);
+		obs_data_release(tmp);
+	}
+}
+
+static void handle_get_effect_audio(obs_data_t *request_data,
+                                    obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	const char *id = obs_data_get_string(request_data, "effect_id");
+	struct vjlink_effect_entry *entry =
+		(id && *id) ? vjlink_effect_system_find(id) : NULL;
+	if (!entry) {
+		obs_data_set_bool(response_data, "success", false);
+		obs_data_set_string(response_data, "error", "unknown effect");
+		return;
+	}
+	effect_audio_response(entry, response_data);
+}
+
+/* { effect_id, inputs: { kick: { source, amount } }, reactions: [...],
+ *   reset_reactions: bool, reset: bool } - only given parts change */
+static void handle_set_effect_audio(obs_data_t *request_data,
+                                    obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	const char *id = obs_data_get_string(request_data, "effect_id");
+	struct vjlink_effect_entry *entry =
+		(id && *id) ? vjlink_effect_system_find(id) : NULL;
+	cJSON *req = cJSON_Parse(obs_data_get_json(request_data));
+	if (!entry || !req) {
+		cJSON_Delete(req);
+		obs_data_set_bool(response_data, "success", false);
+		obs_data_set_string(response_data, "error",
+		                    entry ? "bad request" : "unknown effect");
+		return;
+	}
+
+	/* Patch the saved JSON form with the request, then parse it back:
+	 * one place validates and clamps everything */
+	struct vjlink_effect_audio_cfg cfg;
+	vjlink_audio_routing_get(entry->id, &cfg);
+	cJSON *cur = cJSON_IsTrue(cJSON_GetObjectItem(req, "reset"))
+		? cJSON_CreateObject() : vjlink_effect_audio_cfg_to_json(&cfg);
+	if (!cur) {
+		cJSON_Delete(req);
+		return;
+	}
+	if (!cJSON_GetObjectItem(cur, "inputs"))
+		cJSON_AddObjectToObject(cur, "inputs");
+	cJSON *cur_inputs = cJSON_GetObjectItem(cur, "inputs");
+	cJSON *req_inputs = cJSON_GetObjectItem(req, "inputs");
+	cJSON *node;
+	cJSON_ArrayForEach(node, req_inputs) {
+		if (!node->string || vjlink_route_input_parse(node->string) < 0)
+			continue;
+		cJSON_DeleteItemFromObject(cur_inputs, node->string);
+		cJSON_AddItemToObject(cur_inputs, node->string,
+		                      cJSON_Duplicate(node, true));
+	}
+	cJSON *req_reactions = cJSON_GetObjectItem(req, "reactions");
+	if (cJSON_IsArray(req_reactions)) {
+		cJSON_DeleteItemFromObject(cur, "reactions");
+		cJSON_AddItemToObject(cur, "reactions",
+		                      cJSON_Duplicate(req_reactions, true));
+	}
+	if (cJSON_IsTrue(cJSON_GetObjectItem(req, "reset_reactions")))
+		cJSON_DeleteItemFromObject(cur, "reactions");
+
+	vjlink_effect_audio_cfg_from_json(&cfg, entry->id, cur);
+	cJSON_Delete(cur);
+	cJSON_Delete(req);
+
+	/* Drop reactions on params this effect does not have */
+	uint32_t keep = 0;
+	for (uint32_t i = 0; i < cfg.reaction_count; i++) {
+		bool known = false;
+		for (uint32_t p = 0; p < entry->param_count && !known; p++)
+			known = strcmp(entry->params[p].name, cfg.reactions[i].param) == 0;
+		if (known)
+			cfg.reactions[keep++] = cfg.reactions[i];
+	}
+	cfg.reaction_count = keep;
+
+	vjlink_audio_routing_set(&cfg);
+	vjlink_state_request_save();
+	effect_audio_response(entry, response_data);
+}
+
 /* --- Init / Shutdown --- */
 
 static int g_request_count = 0;
@@ -1817,6 +2085,10 @@ static void register_all_requests(void)
 	                 handle_set_params, NULL);
 	register_request("SetParamMappings",
 	                 handle_set_param_mappings, NULL);
+	register_request("GetEffectAudio",
+	                 handle_get_effect_audio, NULL);
+	register_request("SetEffectAudio",
+	                 handle_set_effect_audio, NULL);
 	register_request("PrewarmEffects",
 	                 handle_prewarm_effects, NULL);
 	register_request("SetBandParams",

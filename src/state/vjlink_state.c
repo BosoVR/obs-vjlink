@@ -2,6 +2,7 @@
 #include "state_recovery.h"
 #include "../vjlink_context.h"
 #include "presets/cjson/cJSON.h"
+#include "rendering/audio_routing.h"
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -22,7 +23,8 @@ static cJSON *g_ui_extra = NULL;
 static const char *const k_schema_keys[] = {
 	"schema_version", "ui_mode", "ai_mode", "strobe_safety",
 	"strobe_rate_limit", "state_path", "audio_response", "chain",
-	"audio_mappings", "band_slots", "pads", "profiles", NULL
+	"audio_mappings", "band_slots", "pads", "profiles", "effect_audio",
+	NULL
 };
 
 static bool is_schema_key(const char *key)
@@ -400,6 +402,11 @@ static cJSON *state_to_json(void)
 		cJSON_AddItemToArray(profiles, node);
 	}
 
+	/* The user's music routing per effect (inputs + reactions) */
+	cJSON *effect_audio = vjlink_audio_routing_to_json();
+	if (effect_audio)
+		cJSON_AddItemToObject(root, "effect_audio", effect_audio);
+
 	return root;
 }
 
@@ -649,6 +656,12 @@ static void parse_state(cJSON *root)
 	}
 
 	apply_audio_response_to_context();
+
+	/* Only replace the music routing when the state carries it: a UI
+	 * state written before this existed must not wipe it */
+	item = cJSON_GetObjectItem(root, "effect_audio");
+	if (cJSON_IsObject(item))
+		vjlink_audio_routing_from_json(item);
 
 	/* Push strobe safety values live */
 	{

@@ -60,6 +60,8 @@ set(VJLINK_SOURCES
     src/audio/kissfft/kiss_fft.c
     # Rendering
     src/rendering/effect_system.c
+    src/rendering/audio_routing.c
+    src/rendering/audio_routing_store.c
     src/rendering/effect_load_guard.c
     src/rendering/compositor.c
     src/rendering/engine3d.c

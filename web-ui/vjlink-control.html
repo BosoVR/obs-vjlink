@@ -663,6 +663,74 @@
     background: var(--accent);
   }
 
+  .fx-audio {
+    margin: -4px 0 12px 0;
+    padding: 8px 10px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 11px;
+  }
+  .fx-audio summary {
+    cursor: pointer;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--text-dim);
+  }
+  .fx-audio-saved { font-weight: 400; text-transform: none; letter-spacing: 0; margin-left: 6px; }
+  .fx-audio-head {
+    margin: 10px 0 4px 0;
+    font-weight: 700;
+    color: var(--accent2);
+  }
+  .fx-audio-head span { font-weight: 400; color: var(--text-dim); margin-left: 4px; }
+  .fx-audio-row {
+    display: grid;
+    grid-template-columns: 58px minmax(0, 1.3fr) minmax(0, 1fr) 38px;
+    gap: 6px;
+    align-items: center;
+    margin: 3px 0;
+  }
+  /* Reaction rows wrap: [slider] [source] [x] / [amount] [value] [curve] */
+  .fx-audio-row.fx-audio-react {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    padding: 4px 0;
+    border-bottom: 1px dashed var(--border);
+  }
+  .fx-audio-react > select:nth-of-type(1) { order: 1; flex: 1 1 38%; }
+  .fx-audio-react > select:nth-of-type(2) { order: 1; flex: 1 1 30%; }
+  .fx-audio-react > .fx-audio-del { order: 2; flex: 0 0 22px; }
+  .fx-audio-react > input[type=range] { order: 3; flex: 1 1 40%; }
+  .fx-audio-react > .fx-audio-val { order: 3; flex: 0 0 38px; }
+  .fx-audio-react > select:nth-of-type(3) { order: 3; flex: 1 1 22%; }
+  .fx-audio-row select {
+    min-width: 0;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px 4px;
+    font-size: 11px;
+  }
+  .fx-audio-row input[type=range] { min-width: 0; width: 100%; }
+  .fx-audio-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fx-audio-val { text-align: right; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+  .fx-audio-del {
+    background: none; border: 1px solid var(--border); color: var(--text-dim);
+    border-radius: 6px; cursor: pointer; padding: 0; height: 22px;
+  }
+  .fx-audio-del:hover { color: var(--red); border-color: var(--red); }
+  .fx-audio-note { color: var(--text-dim); margin: 3px 0; }
+  .fx-audio-badge {
+    font-weight: 400; font-size: 10px; padding: 1px 6px; border-radius: 10px;
+    background: rgba(236,72,153,0.15); border: 1px solid rgba(236,72,153,0.4); color: var(--text);
+  }
+  .fx-audio-badge.dim { background: none; border-color: var(--border); color: var(--text-dim); }
+  .fx-audio-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .fx-audio-actions button[disabled] { opacity: 0.4; cursor: default; }
   .beat-gate-row {
     display: flex;
     align-items: center;
@@ -5728,6 +5796,220 @@ function renderEffectReactionsInfo(effectId) {
   return `<div style="font-size:10px;color:var(--text-dim);margin:-6px 0 10px 0" title="Built into the effect. Strength: REACT macro and the effect's Audio Drive">Reacts to: ${chips}</div>`;
 }
 
+/* === Music reaction per effect (GetEffectAudio / SetEffectAudio) ===
+ * Layers: every music input the effect's shader reads (bass, kick, beat,
+ * ...) drives one layer of it. Each can follow another part of the music,
+ * be scaled or switched off. Reactions: sliders the effect moves with the
+ * music. Everything is saved per effect in the plugin's live state. */
+const FX_AUDIO_INPUT_LABELS = {
+  bass: 'Bass', lowmid: 'Low-Mid', highmid: 'High-Mid', treble: 'Treble',
+  kick: 'Kick', snare: 'Snare', hat: 'HiHat', onset: 'Hits', beat: 'Beat',
+  level: 'Loudness',
+};
+const FX_AUDIO_INPUT_HINTS = {
+  onset: 'Any detected hit', beat: 'Beat grid from the BPM detection',
+  level: 'Overall loudness',
+};
+const FX_AUDIO_SOURCES = [
+  ['kick', 'Kick'], ['snare', 'Snare'], ['hat', 'HiHat'], ['beat', 'Beat'],
+  ['bass', 'Bass'], ['lowmid', 'Low-Mid'], ['highmid', 'High-Mid'],
+  ['mid', 'Mids'], ['treble', 'Treble'], ['energy', 'Energy'],
+  ['drop', 'Drop'], ['brightness', 'Brightness'], ['build', 'Build-up'],
+  ['onset', 'Any hit'], ['level', 'Loudness'],
+];
+const FX_AUDIO_CURVES = [
+  ['linear', 'Linear'], ['punch', 'Punch'], ['soft', 'Soft'],
+  ['gate', 'Gate'], ['stomp', 'Stomp'],
+];
+let fxAudioState = null;      /* last GetEffectAudio answer */
+let fxAudioInputTimer = null;
+let fxAudioReactTimer = null;
+let fxAudioPendingInputs = {};
+
+function fxAudioPanelOpen() {
+  try { return localStorage.getItem('vjlink_fx_audio_open') !== '0'; } catch (_) { return true; }
+}
+function fxAudioRememberOpen(open) {
+  try { localStorage.setItem('vjlink_fx_audio_open', open ? '1' : '0'); } catch (_) {}
+}
+
+function fxAudioSourceOptions(selected, ownLabel) {
+  let html = '';
+  if (ownLabel) {
+    html += `<option value="default"${selected === 'default' ? ' selected' : ''}>Normal (${escapeHtml(ownLabel)})</option>`;
+  }
+  html += FX_AUDIO_SOURCES.map(([v, l]) =>
+    `<option value="${v}"${selected === v ? ' selected' : ''}>${l}</option>`).join('');
+  if (ownLabel) {
+    html += `<option value="off"${selected === 'off' ? ' selected' : ''}>Off</option>`;
+  }
+  return html;
+}
+
+function fxAudioInputOwnLabel(name) {
+  const own = FX_AUDIO_SOURCES.find(([v]) => v === name);
+  if (name === 'beat') return 'Beat';
+  if (name === 'onset') return 'Any hit';
+  if (name === 'level') return 'Loudness';
+  return own ? own[1] : name;
+}
+
+function renderFxAudioPanel(state) {
+  const box = document.getElementById('fxAudioPanel');
+  if (!box) return;
+  if (!state || state.effect_id !== activeEffect) return;
+  fxAudioState = state;
+  const used = Array.isArray(state.inputs_used) ? state.inputs_used
+    : String(state.inputs_used || '').split(',').filter(Boolean);
+  const params = Array.isArray(state.params) ? state.params : [];
+  const reactions = Array.isArray(state.reactions) ? state.reactions : [];
+
+  let layers = '';
+  if (!used.length) {
+    layers = `<div class="fx-audio-note">This effect does not read the music directly${reactions.length ? ' - it moves only through the reactions below' : ''}.</div>`;
+  }
+  used.forEach(name => {
+    const cur = (state.inputs && state.inputs[name]) || { source: 'default', amount: 1 };
+    const pct = Math.round((cur.amount ?? 1) * 100);
+    layers += `<div class="fx-audio-row">
+      <span class="fx-audio-name" title="${escapeHtml((FX_AUDIO_INPUT_HINTS[name] || FX_AUDIO_INPUT_LABELS[name] || name) + ' layer: pick what it follows')}">${escapeHtml(FX_AUDIO_INPUT_LABELS[name] || name)}</span>
+      <select onchange="fxAudioSetInput('${name}', {source: this.value})">${fxAudioSourceOptions(cur.source || 'default', fxAudioInputOwnLabel(name))}</select>
+      <input type="range" min="0" max="300" step="5" value="${pct}" title="Strength"
+        oninput="this.nextElementSibling.textContent=this.value+'%';fxAudioSetInput('${name}', {amount: this.value/100})">
+      <span class="fx-audio-val">${pct}%</span>
+    </div>`;
+  });
+  if (state.reads_spectrum) {
+    layers += `<div class="fx-audio-note">Spectrum/waveform drawing always follows the full spectrum.</div>`;
+  }
+
+  const paramOptions = sel => params.map(p =>
+    `<option value="${escapeHtml(p.name)}"${p.name === sel ? ' selected' : ''}>${escapeHtml(p.label || p.name)}</option>`).join('');
+  let reacts = '';
+  reactions.forEach((r, i) => {
+    const pct = Math.round((r.amount ?? 0) * 100);
+    reacts += `<div class="fx-audio-row fx-audio-react">
+      <select title="Slider that moves" onchange="fxAudioEditReaction(${i}, {param: this.value})">${paramOptions(r.param)}</select>
+      <select title="Moves on" onchange="fxAudioEditReaction(${i}, {on: this.value})">${fxAudioSourceOptions(r.on, null)}</select>
+      <input type="range" min="-100" max="100" step="1" value="${pct}" title="How far (share of the slider range, negative = other direction)"
+        oninput="this.nextElementSibling.textContent=this.value+'%';fxAudioEditReaction(${i}, {amount: this.value/100}, true)">
+      <span class="fx-audio-val">${pct}%</span>
+      <select title="Response curve" onchange="fxAudioEditReaction(${i}, {curve: this.value})">${FX_AUDIO_CURVES.map(([v, l]) =>
+        `<option value="${v}"${(r.curve || 'linear') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+      <button class="fx-audio-del" title="Remove" onclick="fxAudioRemoveReaction(${i})">&times;</button>
+    </div>`;
+  });
+  if (!reactions.length) {
+    reacts = `<div class="fx-audio-note">No slider reacts to the music yet.</div>`;
+  }
+
+  const custom = state.reactions_custom
+    ? `<span class="fx-audio-badge">custom</span>` : `<span class="fx-audio-badge dim">effect default</span>`;
+  box.innerHTML = `<details class="fx-audio"${fxAudioPanelOpen() ? ' open' : ''} ontoggle="fxAudioRememberOpen(this.open)">
+    <summary>Music reaction <span class="fx-audio-saved" id="fxAudioSaved"></span></summary>
+    <div class="fx-audio-head">Layers <span>what each part of the effect reacts to</span></div>
+    ${layers}
+    <div class="fx-audio-head">Reactions ${custom} <span>sliders that move with the music</span></div>
+    ${reacts}
+    <div class="fx-audio-actions">
+      <button class="mini-btn" onclick="fxAudioAddReaction()"${params.length && reactions.length < 8 ? '' : ' disabled'}>+ Reaction</button>
+      <button class="mini-btn" onclick="fxAudioResetReactions()"${state.reactions_custom ? '' : ' disabled'}>Effect default reactions</button>
+      <button class="mini-btn" onclick="fxAudioResetAll()">Reset all</button>
+    </div>
+  </details>`;
+}
+
+async function loadFxAudioPanel(effectId) {
+  if (!effectId || !connected) return;
+  const resp = unwrapResponseData(await sendRequest('GetEffectAudio', { effect_id: effectId }));
+  if (resp && resp.success) renderFxAudioPanel(resp);
+}
+
+function fxAudioMarkSaved(ok) {
+  const el = document.getElementById('fxAudioSaved');
+  if (!el) return;
+  el.textContent = ok ? 'saved' : 'not saved';
+  el.style.color = ok ? 'var(--green)' : 'var(--red)';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.textContent = ''; }, 1500);
+}
+
+function fxAudioSetInput(name, change) {
+  if (!fxAudioState) return;
+  const cur = Object.assign({ source: 'default', amount: 1 },
+    (fxAudioState.inputs || {})[name] || {}, fxAudioPendingInputs[name] || {}, change);
+  fxAudioPendingInputs[name] = cur;
+  fxAudioState.inputs = Object.assign({}, fxAudioState.inputs, { [name]: cur });
+  clearTimeout(fxAudioInputTimer);
+  fxAudioInputTimer = setTimeout(async () => {
+    const inputs = fxAudioPendingInputs;
+    fxAudioPendingInputs = {};
+    const resp = unwrapResponseData(await sendRequest('SetEffectAudio',
+      { effect_id: fxAudioState.effect_id, inputs }));
+    fxAudioMarkSaved(!!(resp && resp.success));
+  }, 120);
+}
+
+function fxAudioSendReactions(rerender) {
+  if (!fxAudioState) return;
+  clearTimeout(fxAudioReactTimer);
+  fxAudioReactTimer = setTimeout(async () => {
+    const resp = unwrapResponseData(await sendRequest('SetEffectAudio', {
+      effect_id: fxAudioState.effect_id,
+      reactions: fxAudioState.reactions || [],
+    }));
+    if (resp && resp.success) {
+      if (rerender) renderFxAudioPanel(resp);
+      else fxAudioState = resp;
+    }
+    fxAudioMarkSaved(!!(resp && resp.success));
+  }, rerender ? 0 : 150);
+}
+
+function fxAudioEditReaction(index, change, dragging) {
+  const list = (fxAudioState && fxAudioState.reactions) || [];
+  if (!list[index]) return;
+  list[index] = Object.assign({}, list[index], change);
+  fxAudioState.reactions = list;
+  fxAudioSendReactions(!dragging && change.param !== undefined);
+}
+
+function fxAudioAddReaction() {
+  if (!fxAudioState) return;
+  const params = fxAudioState.params || [];
+  if (!params.length) return;
+  const list = (fxAudioState.reactions || []).slice();
+  if (list.length >= 8) return;
+  list.push({ param: params[0].name, on: 'kick', amount: 0.25, curve: 'punch', smoothing: 0 });
+  fxAudioState.reactions = list;
+  fxAudioSendReactions(true);
+}
+
+function fxAudioRemoveReaction(index) {
+  if (!fxAudioState) return;
+  const list = (fxAudioState.reactions || []).slice();
+  list.splice(index, 1);
+  fxAudioState.reactions = list;
+  fxAudioSendReactions(true);
+}
+
+async function fxAudioResetReactions() {
+  if (!fxAudioState) return;
+  const resp = unwrapResponseData(await sendRequest('SetEffectAudio',
+    { effect_id: fxAudioState.effect_id, reset_reactions: true }));
+  if (resp && resp.success) renderFxAudioPanel(resp);
+  fxAudioMarkSaved(!!(resp && resp.success));
+}
+
+async function fxAudioResetAll() {
+  if (!fxAudioState) return;
+  if (!confirm('Reset the music reaction of this effect to its defaults?')) return;
+  const resp = unwrapResponseData(await sendRequest('SetEffectAudio',
+    { effect_id: fxAudioState.effect_id, reset: true }));
+  if (resp && resp.success) renderFxAudioPanel(resp);
+  fxAudioMarkSaved(!!(resp && resp.success));
+}
+
 function renderParams() {
   /* Don't overwrite band params if a band tab is active */
   if (activeBandIndex >= 0) return;
@@ -5756,7 +6038,8 @@ function renderParams() {
 
   html += `<div style="font-size:13px;font-weight:700;color:var(--accent2);margin-bottom:12px;padding:6px 10px;background:rgba(0,217,255,0.08);border-radius:6px;border:1px solid rgba(0,217,255,0.24)">
     ${name}</div>`;
-  html += renderEffectReactionsInfo(activeEffect);
+  /* Music reaction editor (filled from the plugin), chips until then */
+  html += `<div id="fxAudioPanel">${renderEffectReactionsInfo(activeEffect)}</div>`;
 
   if (uiMode === 'basic') {
     html += `<div style="font-size:11px;color:var(--text-dim);margin:-4px 0 10px 0">
@@ -5856,6 +6139,10 @@ function renderParams() {
   if (activeEffect === 'screen_ring') {
     initHaloRingTextPanel();
   }
+  if (fxAudioState && fxAudioState.effect_id === activeEffect) {
+    renderFxAudioPanel(fxAudioState);
+  }
+  loadFxAudioPanel(activeEffect);
 }
 
 /* === TYPE ANIMATOR CUSTOM WORDS ===

@@ -194,14 +194,7 @@ static int find_param_index(const struct vjlink_effect_entry *entry,
 
 static int parse_reaction_source(const char *s)
 {
-	static const char *const names[VJLINK_REACT_COUNT] = {
-		"kick", "snare", "hat", "beat", "drop", "energy",
-		"brightness", "build", "bass", "mid", "treble", "onset"
-	};
-	for (int i = 0; s && i < VJLINK_REACT_COUNT; i++)
-		if (strcmp(s, names[i]) == 0)
-			return i;
-	return -1;
+	return vjlink_react_source_parse(s);
 }
 
 static int parse_reaction_curve(const cJSON *c)
@@ -252,6 +245,48 @@ static void parse_reactions(struct vjlink_effect_entry *entry, cJSON *root)
 		x->curve = parse_reaction_curve(cJSON_GetObjectItem(r, "curve"));
 		cJSON *sm = cJSON_GetObjectItem(r, "smoothing");
 		x->smoothing = cJSON_IsNumber(sm) ? (float)sm->valuedouble : 0.0f;
+	}
+
+	/* Keep the metadata list as the default the user can return to;
+	 * the user's routing is applied again on the next bind */
+	memcpy(entry->default_reactions, entry->reactions,
+	       sizeof(entry->default_reactions));
+	entry->default_reaction_count = entry->reaction_count;
+	entry->routing_version = 0;
+}
+
+/* Re-reads the user's music routing for this effect when it changed
+ * (audio_routing_store bumps a version on every change) */
+static void refresh_audio_routing(struct vjlink_effect_entry *entry)
+{
+	uint32_t version = vjlink_audio_routing_version();
+	if (entry->routing_version == version)
+		return;
+	entry->routing_version = version;
+
+	struct vjlink_effect_audio_cfg cfg;
+	vjlink_audio_routing_get(entry->id, &cfg);
+	memcpy(entry->routes, cfg.inputs, sizeof(entry->routes));
+
+	if (!cfg.reactions_set) {
+		memcpy(entry->reactions, entry->default_reactions,
+		       sizeof(entry->reactions));
+		entry->reaction_count = entry->default_reaction_count;
+		return;
+	}
+	entry->reaction_count = 0;
+	for (uint32_t i = 0; i < cfg.reaction_count; i++) {
+		const struct vjlink_reaction_cfg *c = &cfg.reactions[i];
+		int pi = find_param_index(entry, c->param);
+		if (pi < 0 || c->source < 0 || c->source >= VJLINK_REACT_COUNT)
+			continue;
+		struct vjlink_reaction *x = &entry->reactions[entry->reaction_count++];
+		memset(x, 0, sizeof(*x));
+		x->param_index = pi;
+		x->source = c->source;
+		x->amount = c->amount;
+		x->curve = c->curve;
+		x->smoothing = c->smoothing;
 	}
 }
 
@@ -729,6 +764,8 @@ bool vjlink_effect_ensure_loaded(struct vjlink_effect_entry *entry)
 	return true;
 }
 
+static float reaction_source_value(int src);
+
 void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
                                  gs_texture_t *input_tex,
                                  gs_texture_t *prev_tex,
@@ -738,6 +775,14 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 		return;
 
 	struct vjlink_context *ctx = vjlink_get_context();
+
+	/* The user's music routing for this effect: what feeds each audio
+	 * input (= each music-driven layer of the shader) */
+	refresh_audio_routing(entry);
+	float src[VJLINK_REACT_COUNT];
+	for (int s = 0; s < VJLINK_REACT_COUNT; s++)
+		src[s] = reaction_source_value(s);
+	const struct vjlink_input_route *rt = entry->routes;
 
 	/* Ensure fallback texture exists */
 	if (!g_fallback_tex)
@@ -794,15 +839,19 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 	if (entry->p_bands) {
 		struct vec4 bands;
 		vec4_set(&bands,
-			ctx->bands[0], ctx->bands[1],
-			ctx->bands[2], ctx->bands[3]);
+			vjlink_route_value(&rt[VJLINK_IN_BASS], ctx->bands[0], src),
+			vjlink_route_value(&rt[VJLINK_IN_LOWMID], ctx->bands[1], src),
+			vjlink_route_value(&rt[VJLINK_IN_HIGHMID], ctx->bands[2], src),
+			vjlink_route_value(&rt[VJLINK_IN_TREBLE], ctx->bands[3], src));
 		gs_effect_set_vec4(entry->p_bands, &bands);
 	}
 	if (entry->p_bands_raw) {
 		struct vec4 bands_raw;
 		vec4_set(&bands_raw,
-			ctx->bands_raw[0], ctx->bands_raw[1],
-			ctx->bands_raw[2], ctx->bands_raw[3]);
+			vjlink_route_value(&rt[VJLINK_IN_BASS], ctx->bands_raw[0], src),
+			vjlink_route_value(&rt[VJLINK_IN_LOWMID], ctx->bands_raw[1], src),
+			vjlink_route_value(&rt[VJLINK_IN_HIGHMID], ctx->bands_raw[2], src),
+			vjlink_route_value(&rt[VJLINK_IN_TREBLE], ctx->bands_raw[3], src));
 		gs_effect_set_vec4(entry->p_bands_raw, &bands_raw);
 	}
 	if (entry->p_chronotensity) {
@@ -814,8 +863,10 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 	}
 
 	/* Beat phase */
+	const struct vjlink_input_route *beat_rt = &rt[VJLINK_IN_BEAT];
 	if (entry->p_beat_phase)
-		gs_effect_set_float(entry->p_beat_phase, ctx->beat_phase);
+		gs_effect_set_float(entry->p_beat_phase,
+			vjlink_route_beat_phase(beat_rt, ctx->beat_phase, src));
 
 	/* BPM */
 	if (entry->p_bpm)
@@ -823,21 +874,29 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 	if (entry->p_beat_confidence)
 		gs_effect_set_float(entry->p_beat_confidence, ctx->beat_confidence);
 	if (entry->p_onset_strength)
-		gs_effect_set_float(entry->p_onset_strength, ctx->onset_strength);
+		gs_effect_set_float(entry->p_onset_strength,
+			vjlink_route_value(&rt[VJLINK_IN_ONSET], ctx->onset_strength, src));
 	if (entry->p_rms)
-		gs_effect_set_float(entry->p_rms, ctx->rms);
+		gs_effect_set_float(entry->p_rms,
+			vjlink_route_value(&rt[VJLINK_IN_LEVEL], ctx->rms, src));
 	if (entry->p_kick_onset)
-		gs_effect_set_float(entry->p_kick_onset, ctx->kick_onset);
+		gs_effect_set_float(entry->p_kick_onset,
+			vjlink_route_value(&rt[VJLINK_IN_KICK], ctx->kick_onset, src));
 	if (entry->p_snare_onset)
-		gs_effect_set_float(entry->p_snare_onset, ctx->snare_onset);
+		gs_effect_set_float(entry->p_snare_onset,
+			vjlink_route_value(&rt[VJLINK_IN_SNARE], ctx->snare_onset, src));
 	if (entry->p_hat_onset)
-		gs_effect_set_float(entry->p_hat_onset, ctx->hat_onset);
+		gs_effect_set_float(entry->p_hat_onset,
+			vjlink_route_value(&rt[VJLINK_IN_HAT], ctx->hat_onset, src));
 	if (entry->p_beat_1_4)
-		gs_effect_set_float(entry->p_beat_1_4, ctx->beat_1_4);
+		gs_effect_set_float(entry->p_beat_1_4,
+			vjlink_route_beat_phase(beat_rt, ctx->beat_1_4, src));
 	if (entry->p_beat_1_8)
-		gs_effect_set_float(entry->p_beat_1_8, ctx->beat_1_8);
+		gs_effect_set_float(entry->p_beat_1_8,
+			vjlink_route_beat_phase(beat_rt, ctx->beat_1_8, src));
 	if (entry->p_beat_1_16)
-		gs_effect_set_float(entry->p_beat_1_16, ctx->beat_1_16);
+		gs_effect_set_float(entry->p_beat_1_16,
+			vjlink_route_beat_phase(beat_rt, ctx->beat_1_16, src));
 	if (entry->p_beat_2_1)
 		gs_effect_set_float(entry->p_beat_2_1, ctx->beat_2_1);
 	if (entry->p_beat_4_1)
@@ -846,12 +905,16 @@ void vjlink_effect_bind_uniforms(struct vjlink_effect_entry *entry,
 		gs_effect_set_float(entry->p_beat_count, (float)(ctx->beat_count & 0xFFFF));
 	if (entry->p_bands_norm) {
 		struct vec4 bn;
-		vec4_set(&bn, ctx->bands_norm[0], ctx->bands_norm[1],
-		         ctx->bands_norm[2], ctx->bands_norm[3]);
+		vec4_set(&bn,
+			vjlink_route_value(&rt[VJLINK_IN_BASS], ctx->bands_norm[0], src),
+			vjlink_route_value(&rt[VJLINK_IN_LOWMID], ctx->bands_norm[1], src),
+			vjlink_route_value(&rt[VJLINK_IN_HIGHMID], ctx->bands_norm[2], src),
+			vjlink_route_value(&rt[VJLINK_IN_TREBLE], ctx->bands_norm[3], src));
 		gs_effect_set_vec4(entry->p_bands_norm, &bn);
 	}
 	if (entry->p_beat_pulse)
-		gs_effect_set_float(entry->p_beat_pulse, ctx->beat_pulse);
+		gs_effect_set_float(entry->p_beat_pulse,
+			vjlink_route_value(beat_rt, ctx->beat_pulse, src));
 	if (entry->p_energy)
 		gs_effect_set_float(entry->p_energy, ctx->energy);
 	if (entry->p_brightness)
@@ -942,6 +1005,9 @@ static float reaction_source_value(int src)
 	case VJLINK_REACT_MID:        return (ctx->bands_norm[1] + ctx->bands_norm[2]) * 0.5f;
 	case VJLINK_REACT_TREBLE:     return ctx->bands_norm[3];
 	case VJLINK_REACT_ONSET:      return ctx->onset_strength;
+	case VJLINK_REACT_LOWMID:     return ctx->bands_norm[1];
+	case VJLINK_REACT_HIGHMID:    return ctx->bands_norm[2];
+	case VJLINK_REACT_LEVEL:      return ctx->rms;
 	default:                      return 0.0f;
 	}
 }
@@ -1033,7 +1099,9 @@ void vjlink_effect_bind_custom_params(struct vjlink_effect_entry *entry,
 	if (!entry)
 		return;
 
-	/* The effect's own audio reactions on top of the current values */
+	/* The effect's own audio reactions on top of the current values
+	 * (or the user's replacement list) */
+	refresh_audio_routing(entry);
 	float reacted[VJLINK_MAX_REACTIONS];
 	int reacted_param[VJLINK_MAX_REACTIONS];
 	uint32_t nreact = compute_reactions(entry, values, reacted, reacted_param);

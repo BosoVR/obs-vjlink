@@ -5,6 +5,8 @@ add_executable(vjlink-core-regressions
     ../src/controls/pending_param_queue.c
     ../src/rendering/effect_load_guard.c
     ../src/rendering/strobe_limiter.c
+    ../src/rendering/audio_routing.c
+    ../src/presets/cjson/cJSON.c
 )
 
 target_include_directories(vjlink-core-regressions PRIVATE

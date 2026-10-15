@@ -3,6 +3,8 @@
 #include "controls/pending_param_queue.h"
 #include "rendering/effect_load_guard.h"
 #include "rendering/strobe_limiter.h"
+#include "rendering/audio_routing.h"
+#include "presets/cjson/cJSON.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -143,13 +145,115 @@ static bool test_failed_effect_load_waits_for_source_change(void)
 	return true;
 }
 
+static bool near(float a, float b)
+{
+	return fabsf(a - b) < 1e-4f;
+}
+
+static bool test_audio_input_routing(void)
+{
+	float src[VJLINK_REACT_COUNT] = {0};
+	src[VJLINK_REACT_SNARE] = 0.8f;
+	src[VJLINK_REACT_KICK] = 1.0f;
+
+	struct vjlink_input_route r = {VJLINK_ROUTE_DEFAULT, 1.0f};
+	CHECK(near(vjlink_route_value(&r, 0.4f, src), 0.4f),
+	      "a default route must pass the input's own signal unchanged");
+	r.amount = 0.5f;
+	CHECK(near(vjlink_route_value(&r, 0.4f, src), 0.2f),
+	      "the amount must scale the input's own signal");
+	r.source = VJLINK_ROUTE_OFF;
+	CHECK(near(vjlink_route_value(&r, 0.4f, src), 0.0f),
+	      "an input switched off must stay silent");
+	r.source = VJLINK_REACT_SNARE;
+	r.amount = 1.5f;
+	CHECK(near(vjlink_route_value(&r, 0.4f, src), 1.2f),
+	      "a rerouted input must follow its new source");
+
+	/* Beat: phase 0 = on the beat, pulse = 1 - phase */
+	struct vjlink_input_route beat = {VJLINK_ROUTE_DEFAULT, 1.0f};
+	CHECK(near(vjlink_route_beat_phase(&beat, 0.3f, src), 0.3f),
+	      "the default beat route must keep the beat phase");
+	beat.source = VJLINK_ROUTE_OFF;
+	CHECK(vjlink_route_beat_phase(&beat, 0.0f, src) > 0.99f,
+	      "a beat switched off must rest (no pulse)");
+	beat.source = VJLINK_REACT_KICK;
+	CHECK(vjlink_route_beat_phase(&beat, 0.7f, src) < 0.001f,
+	      "a beat routed to the kick must pulse on the kick");
+	src[VJLINK_REACT_KICK] = 0.0f;
+	CHECK(vjlink_route_beat_phase(&beat, 0.0f, src) > 0.99f,
+	      "a beat routed to the kick must rest without a kick");
+	return true;
+}
+
+static bool test_audio_routing_survives_save(void)
+{
+	struct vjlink_effect_audio_cfg cfg;
+	vjlink_effect_audio_cfg_init(&cfg, "plasma_classic");
+	CHECK(vjlink_effect_audio_cfg_is_default(&cfg),
+	      "a new routing must be the effect's default");
+	cfg.inputs[VJLINK_IN_KICK].source = VJLINK_REACT_SNARE;
+	cfg.inputs[VJLINK_IN_KICK].amount = 1.5f;
+	cfg.inputs[VJLINK_IN_BEAT].source = VJLINK_ROUTE_OFF;
+	cfg.reactions_set = true;
+	cfg.reaction_count = 1;
+	snprintf(cfg.reactions[0].param, sizeof(cfg.reactions[0].param), "distortion");
+	cfg.reactions[0].source = VJLINK_REACT_HAT;
+	cfg.reactions[0].amount = -0.3f;
+	cfg.reactions[0].curve = 1;
+	cfg.reactions[0].smoothing = 0.4f;
+
+	cJSON *json = vjlink_effect_audio_cfg_to_json(&cfg);
+	char *text = cJSON_PrintUnformatted(json);
+	cJSON_Delete(json);
+	CHECK(text && !strstr(text, "\"bass\""),
+	      "unchanged inputs must not be written");
+	cJSON *parsed = cJSON_Parse(text);
+	cJSON_free(text);
+
+	struct vjlink_effect_audio_cfg back;
+	vjlink_effect_audio_cfg_from_json(&back, "plasma_classic", parsed);
+	cJSON_Delete(parsed);
+	CHECK(back.inputs[VJLINK_IN_KICK].source == VJLINK_REACT_SNARE &&
+	      near(back.inputs[VJLINK_IN_KICK].amount, 1.5f),
+	      "a rerouted input must survive save and load");
+	CHECK(back.inputs[VJLINK_IN_BEAT].source == VJLINK_ROUTE_OFF,
+	      "an input switched off must survive save and load");
+	CHECK(back.inputs[VJLINK_IN_BASS].source == VJLINK_ROUTE_DEFAULT &&
+	      near(back.inputs[VJLINK_IN_BASS].amount, 1.0f),
+	      "untouched inputs must load as default");
+	CHECK(back.reactions_set && back.reaction_count == 1 &&
+	      strcmp(back.reactions[0].param, "distortion") == 0 &&
+	      back.reactions[0].source == VJLINK_REACT_HAT &&
+	      near(back.reactions[0].amount, -0.3f) &&
+	      back.reactions[0].curve == 1 &&
+	      near(back.reactions[0].smoothing, 0.4f),
+	      "edited reactions must survive save and load");
+
+	/* No "reactions" key = the effect's own reactions; bad entries and
+	 * out-of-range values must not get through */
+	cJSON *partial = cJSON_Parse(
+		"{\"inputs\":{\"hat\":{\"source\":\"nope\",\"amount\":99},"
+		"\"bogus\":{\"source\":\"kick\"}}}");
+	vjlink_effect_audio_cfg_from_json(&back, "x", partial);
+	cJSON_Delete(partial);
+	CHECK(!back.reactions_set,
+	      "without a reactions list the effect's own reactions must stay");
+	CHECK(back.inputs[VJLINK_IN_HAT].source == VJLINK_ROUTE_DEFAULT &&
+	      near(back.inputs[VJLINK_IN_HAT].amount, VJLINK_ROUTE_AMOUNT_MAX),
+	      "unknown sources and huge amounts must be sanitized");
+	return true;
+}
+
 int main(void)
 {
 	if (!test_state_recovers_backup_after_interrupted_rotation() ||
 	    !test_manual_bpm_mailbox_crosses_threads_once() ||
 	    !test_pending_param_preserves_chain_slot() ||
 	    !test_strobe_limit_clamps_existing_rate() ||
-	    !test_failed_effect_load_waits_for_source_change())
+	    !test_failed_effect_load_waits_for_source_change() ||
+	    !test_audio_input_routing() ||
+	    !test_audio_routing_survives_save())
 		return 1;
 	puts("All core regression tests passed.");
 	return 0;

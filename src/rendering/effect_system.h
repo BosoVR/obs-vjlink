@@ -1,6 +1,7 @@
 #pragma once
 
 #include "vjlink_context.h"
+#include "audio_routing.h"
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <graphics/effect.h>
@@ -52,7 +53,6 @@ struct vjlink_param_def {
 /* An effect's own reaction to the music, declared in its metadata
  * ("reactions"): while the effect renders, param += shaped(source) *
  * range * amount * drive. The effect decides what moves on what. */
-#define VJLINK_MAX_REACTIONS 8
 struct vjlink_reaction {
 	int   param_index;
 	int   source;      /* enum vjlink_reaction_source */
@@ -62,13 +62,6 @@ struct vjlink_reaction {
 	float state;       /* smoothing state */
 };
 
-enum vjlink_reaction_source {
-	VJLINK_REACT_KICK = 0, VJLINK_REACT_SNARE, VJLINK_REACT_HAT,
-	VJLINK_REACT_BEAT, VJLINK_REACT_DROP, VJLINK_REACT_ENERGY,
-	VJLINK_REACT_BRIGHTNESS, VJLINK_REACT_BUILD, VJLINK_REACT_BASS,
-	VJLINK_REACT_MID, VJLINK_REACT_TREBLE, VJLINK_REACT_ONSET,
-	VJLINK_REACT_COUNT
-};
 
 /* Loaded effect entry */
 struct vjlink_effect_entry {
@@ -92,6 +85,12 @@ struct vjlink_effect_entry {
 	/* Own audio reactions (metadata "reactions") */
 	struct vjlink_reaction reactions[VJLINK_MAX_REACTIONS];
 	uint32_t         reaction_count;
+	/* Metadata reactions (the effect's default) and the user's music
+	 * routing (audio_routing.h), refreshed when its version changes */
+	struct vjlink_reaction default_reactions[VJLINK_MAX_REACTIONS];
+	uint32_t         default_reaction_count;
+	struct vjlink_input_route routes[VJLINK_IN_COUNT];
+	uint32_t         routing_version;
 	int              drive_index;     /* "audio_drive"-style param, -1 = none */
 	uint64_t         reaction_last_ns;
 	time_t           file_mtime;      /* last modification time for hot-reload */
