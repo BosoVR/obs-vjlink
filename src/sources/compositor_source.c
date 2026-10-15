@@ -140,9 +140,12 @@ static void *vjlink_compositor_create(obs_data_t *settings, obs_source_t *source
 	 * the startup settings replay then see no effect. Per-effect values
 	 * (_vjlink_values_*) are kept and return when the effect is chosen.
 	 * "Restore last effect on OBS start" opts back into the old behavior. */
+	struct vjlink_context *ctx = vjlink_get_context();
+	const bool restore_effect =
+		obs_data_get_bool(settings, "restore_effect_on_start");
 	const char *effect = obs_data_get_string(settings, "effect");
 	if (effect && *effect) {
-		if (obs_data_get_bool(settings, "restore_effect_on_start")) {
+		if (restore_effect) {
 			strncpy(comp->active_effect, effect,
 			        sizeof(comp->active_effect) - 1);
 		} else {
@@ -152,8 +155,23 @@ static void *vjlink_compositor_create(obs_data_t *settings, obs_source_t *source
 		}
 	}
 
+	/* The saved live state (vjlink_state) queues its effect chain, main
+	 * params and band slots at module load. Drop them too, otherwise the
+	 * last effect still starts on its own after OBS launches. */
+	if (!restore_effect) {
+		pthread_mutex_lock(&ctx->mutex);
+		if (ctx->pending_chain_replace && ctx->pending_chain_count > 0)
+			blog(LOG_INFO, "[VJLink] Startup: not restoring saved chain "
+			     "('%s', %d layer(s))", ctx->pending_chain[0].effect_id,
+			     ctx->pending_chain_count);
+		ctx->pending_chain_replace = false;
+		ctx->pending_chain_count = 0;
+		ctx->pending_param_count = 0;
+		ctx->restore_bands_pending = false;
+		pthread_mutex_unlock(&ctx->mutex);
+	}
+
 	/* Update global context */
-	struct vjlink_context *ctx = vjlink_get_context();
 	ctx->compositor_width = comp->width;
 	ctx->compositor_height = comp->height;
 	const char *logo_mesh = obs_data_get_string(settings, "logo_mesh_path");
