@@ -1,92 +1,37 @@
 <!doctype html>
-<html lang="en">
+<html lang="de">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VJLink Logo Workshop</title>
+<title>VJLink 3D Logo Werkstatt</title>
 <style>
-:root{
-  color-scheme:dark;
-  --bg:#0d0e11;--panel:#15171c;--panel-2:#1b1e24;--panel-3:#23272e;--line:#2a2e36;--line-strong:#3a3f4a;
-  --text:#e8eaef;--text-2:#a4aab6;--text-3:#6d7482;--accent:#9d8cff;--accent-soft:rgba(157,140,255,.14);--live:#ff4757;--ok:#3ddc97;
-  --font:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;--mono:"JetBrains Mono","Cascadia Mono",Consolas,monospace;
-}
-*{box-sizing:border-box;margin:0;padding:0}
-body{min-height:100vh;display:grid;grid-template-columns:minmax(280px,340px) 1fr;background:var(--bg);color:var(--text);font:13px/1.45 var(--font);-webkit-font-smoothing:antialiased}
-aside{padding:20px;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;gap:14px}
-h1{font-size:16px;font-weight:600}
-.lead{color:var(--text-2);font-size:12px;line-height:1.5}
-.field{display:flex;flex-direction:column;gap:6px}
-.field-label{display:flex;justify-content:space-between;font-size:12px;color:var(--text-2)}
-output{font-family:var(--mono);color:var(--text)}
-select,input[type=file]{width:100%;height:32px;padding:0 10px;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:6px;font:inherit;font-size:12px}
-input[type=file]{padding:5px 8px;height:auto}
-select:focus{outline:none;border-color:var(--accent)}
-input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:18px;background:transparent;cursor:pointer}
-input[type=range]::-webkit-slider-runnable-track{height:4px;background:var(--panel-3);border-radius:4px}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;margin-top:-5px;border-radius:50%;background:var(--accent);border:2px solid var(--bg);box-shadow:0 0 0 1px var(--accent)}
-.btn{display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 14px;border-radius:6px;border:1px solid var(--line);background:var(--panel-2);color:var(--text);font:inherit;font-size:12px;font-weight:500;cursor:pointer;width:100%}
-.btn:hover{background:var(--panel-3);border-color:var(--line-strong)}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:#14102e;font-weight:600}
-.btn.primary:hover{filter:brightness(1.08)}
-.btn:disabled{opacity:.45;cursor:not-allowed;filter:none}
-.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-#drop{padding:22px 12px;border:1.5px dashed var(--line-strong);border-radius:10px;text-align:center;color:var(--text-2);font-size:12px;cursor:pointer;transition:border-color .12s,background .12s}
-#drop:hover,#drop.over{border-color:var(--accent);background:var(--accent-soft);color:var(--text)}
-#drop strong{display:block;color:var(--text);font-weight:600;margin-bottom:2px}
-#file{display:none}
-#status{min-height:1.5em;font-size:12px;color:var(--text-2);overflow-wrap:anywhere}
-#status.ok{color:var(--ok)}#status.bad{color:var(--live)}
-small{display:block;color:var(--text-3);font-size:12px;line-height:1.5}
-main{display:grid;place-items:center;padding:20px;min-height:0}
-canvas{width:100%;max-width:800px;aspect-ratio:4/3;max-height:75vh;background:#050506;border:1px solid var(--line);border-radius:12px}
-/* Embedded in the VJLink control panel: compact, no page chrome */
-body.embed{min-height:0;grid-template-columns:minmax(240px,300px) 1fr;background:transparent}
-body.embed aside{padding:0 14px 0 0;background:transparent;border-right:1px solid var(--line);gap:12px}
-body.embed .standalone{display:none}
-body.embed main{padding:0 0 0 14px;place-items:start stretch}
-body.embed canvas{max-height:none;max-width:none}
-@media(max-width:700px){body:not(.embed){display:block}body:not(.embed) aside{border-right:0}}
-@media(max-width:520px){body.embed{display:block}body.embed aside{border-right:0;padding:0 0 16px}body.embed main{padding:0}}
+:root{color-scheme:dark;font:14px system-ui;background:#08090d;color:#eee}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;grid-template-columns:minmax(280px,360px) 1fr}aside{padding:24px;background:#13151c;border-right:1px solid #383c49}h1{font-size:22px;margin:0 0 8px}p{color:#aeb4c4;line-height:1.5}label{display:block;margin:19px 0 6px;font-weight:650}input,select,button{font:inherit}input[type=file],select{width:100%;padding:10px;border:1px solid #424756;background:#20242e;color:#fff;border-radius:8px}input[type=range]{width:100%;accent-color:#b77aff}button{border:0;border-radius:8px;background:#9257e8;color:#fff;padding:11px 16px;font-weight:700;cursor:pointer;margin-top:16px;width:100%}button:disabled{opacity:.5;cursor:default}#drop{padding:24px;border:2px dashed #596073;border-radius:10px;text-align:center}#drop.over{border-color:#b77aff;background:#261b35}main{display:grid;place-items:center;padding:20px}canvas{width:min(100%,800px);height:min(75vh,600px);background:#050506;border:1px solid #252835;border-radius:12px}small{display:block;color:#9aa3b4;margin-top:10px;line-height:1.45}#status{min-height:2em;color:#bda1f3;overflow-wrap:anywhere}@media(max-width:700px){body{display:block}main{height:50vh}canvas{height:100%}}
 </style>
 </head><body><aside>
-<h1 class="standalone">3D logo workshop</h1>
-<p class="lead">Drop in an image, pick a depth, and send the 3D logo to OBS. It's used by Logo Extrude 3D and Screen Ring.</p>
-<label id="drop" for="file"><strong>Drop a PNG, JPG or WebP here</strong>or click to choose a file</label>
-<input id="file" type="file" accept="image/png,image/jpeg,image/webp">
-<div class="field">
-  <label class="field-label" for="mask">Cut-out</label>
-  <select id="mask"><option value="auto">Automatic</option><option value="alpha">Transparency</option><option value="dark">Dark logo on light background</option><option value="light">Light logo on dark background</option></select>
-</div>
-<div class="field">
-  <label class="field-label" for="threshold"><span>Threshold</span><output id="thresholdValue">45%</output></label>
-  <input id="threshold" type="range" min="5" max="95" value="45">
-</div>
-<div class="field">
-  <label class="field-label" for="depth"><span>Depth</span><output id="depthValue">30%</output></label>
-  <input id="depth" type="range" min="5" max="100" value="30">
-</div>
-<div class="actions">
-  <button class="btn primary" id="apply" disabled>Send to OBS</button>
-  <button class="btn" id="export" disabled>Save .vjmesh</button>
-</div>
+<h1>3D Logo Werkstatt</h1>
+<p>Ein Bild hineinziehen, Tiefe wählen, 3D-Datei speichern. Das Mesh wird einmal erzeugt und kann in „Logo Extrude 3D“ oder „Screen Ring“ verwendet werden.</p>
+<div id="drop">PNG, JPG oder WebP hier ablegen</div>
+<label for="file">Oder Bild auswählen</label><input id="file" type="file" accept="image/png,image/jpeg,image/webp">
+<label for="mask">Freistellung</label><select id="mask"><option value="auto">Automatisch</option><option value="alpha">Transparenz</option><option value="dark">Dunkles Logo auf hellem Grund</option><option value="light">Helles Logo auf dunklem Grund</option></select>
+<label for="threshold">Schwelle: <output id="thresholdValue">45%</output></label><input id="threshold" type="range" min="5" max="95" value="45">
+<label for="depth">Tiefe: <output id="depthValue">30%</output></label><input id="depth" type="range" min="5" max="100" value="30">
+<button id="apply" disabled>In OBS übernehmen</button>
+<button id="export" disabled>3D-Datei speichern</button>
 <div id="status" role="status"></div>
-<small>Send to OBS stores the mesh next to the plugin, loads it into the active VJLink Compositor and restores it on the next OBS start. Save .vjmesh downloads a copy.</small>
-</aside><main><canvas id="preview" width="800" height="600" aria-label="3D logo preview"></canvas></main>
+<small>„In OBS übernehmen“ speichert das .vjmesh lokal, trägt es automatisch in die aktive VJLink-Compositor-Quelle ein und lädt es beim nächsten OBS-Start wieder. „3D-Datei speichern“ lädt zusätzlich eine Kopie herunter.</small>
+</aside><main><canvas id="preview" width="800" height="600" aria-label="3D Logo Vorschau"></canvas></main>
 <script>
 'use strict';
 const $=id=>document.getElementById(id);
-const embedded=new URLSearchParams(location.search).has('embed');
-if(embedded)document.body.classList.add('embed');
 let source=null, filename='logo', mesh=null, gl=null, program=null, buffers=null, angle=0;
 const canvas=$('preview');
-function status(message,kind){$('status').textContent=message;$('status').className=kind||'';}
-function fail(message){status(message,'bad');$('export').disabled=true;$('apply').disabled=true;mesh=null;}
+function status(message){$('status').textContent=message;}
+function fail(message){status(message);$('export').disabled=true;$('apply').disabled=true;mesh=null;}
 function load(file){
-  if(!file||!/^image\/(png|jpeg|webp)$/.test(file.type)){fail('Choose a PNG, JPG or WebP image.');return;}
-  if(file.size>12*1024*1024){fail('That image is larger than 12 MB.');return;}
+  if(!file||!/^image\/(png|jpeg|webp)$/.test(file.type)){fail('Bitte PNG, JPG oder WebP wählen.');return;}
+  if(file.size>12*1024*1024){fail('Bild ist größer als 12 MB.');return;}
   const url=URL.createObjectURL(file), img=new Image();
   img.onload=()=>{URL.revokeObjectURL(url);source=img;filename=file.name.replace(/\.[^.]+$/,'').replace(/[^\w-]+/g,'-').slice(0,60)||'logo';rebuild();};
-  img.onerror=()=>{URL.revokeObjectURL(url);fail("Couldn't read that image.");};
+  img.onerror=()=>{URL.revokeObjectURL(url);fail('Bild konnte nicht gelesen werden.');};
   img.src=url;
 }
 function addQuad(verts,indices,a,b,c,d,n,uv){
@@ -148,16 +93,16 @@ function makeMesh(img,size=128){
     if(!isSolid(x-1,y))addQuad(verts,indices,[x0,y0,z],[x0,y1,z],[x0,y1,-z],[x0,y0,-z],[-1,0,0],uv);
     if(!isSolid(x+1,y))addQuad(verts,indices,[x1,y0,-z],[x1,y1,-z],[x1,y1,z],[x1,y0,z],[1,0,0],uv);
   }
-  if(!indices.length)throw new Error('No visible logo pixels. Change the threshold or cut-out.');
+  if(!indices.length)throw new Error('Keine sichtbaren Logopixel. Schwelle oder Freistellung ändern.');
   if(verts.length/8>50000||indices.length>150000){
     if(size>64)return makeMesh(img,64);
-    throw new Error('This logo is too detailed for the mesh format.');
+    throw new Error('Logo ist zu komplex für das sichere Dateiformat.');
   }
   return {vertices:new Float32Array(verts),indices:new Uint32Array(indices),cells:solid.reduce((a,b)=>a+b,0),resolution:size};
 }
 function rebuild(){
   if(!source)return;
-  try{mesh=makeMesh(source);$('export').disabled=false;$('apply').disabled=false;status(`${mesh.resolution}×${mesh.resolution} grid · ${mesh.cells} cells · ${mesh.vertices.length/8} vertices · ${mesh.indices.length/3} triangles`);upload();}
+  try{mesh=makeMesh(source);$('export').disabled=false;$('apply').disabled=false;status(`${mesh.resolution}×${mesh.resolution} Raster · ${mesh.cells} Zellen · ${mesh.vertices.length/8} Vertices · ${mesh.indices.length/3} Dreiecke`);upload();}
   catch(err){fail(err.message);}
 }
 for(const id of ['mask','threshold','depth'])$(id).addEventListener('input',()=>{if(id!=='mask')$(id+'Value').textContent=$(id).value+'%';rebuild();});
@@ -175,17 +120,14 @@ function serializeMesh(){
 $('apply').onclick=async()=>{
   if(!mesh)return;
   $('apply').disabled=true;
-  status('Sending the 3D logo to OBS…');
+  status('3D-Logo wird in OBS gespeichert …');
   try{
     const response=await fetch('/api/logo-mesh',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:serializeMesh()});
     const result=await response.json();
-    if(!response.ok||!result.success||!result.path)throw new Error(response.status===409?'Use exactly one active VJLink Compositor source in OBS.':result.error||`HTTP ${response.status}`);
+    if(!response.ok||!result.success||!result.path)throw new Error(response.status===409?'Bitte genau eine aktive VJLink-Compositor-Quelle in OBS verwenden.':result.error||`HTTP ${response.status}`);
     try{localStorage.setItem('vjlink_logo_mesh_path_v1',result.path);}catch(e){}
-    /* Tell the control panel (when embedded or opened from it) about the new mesh */
-    for(const target of [window.parent,window.opener])
-      if(target&&target!==window)try{target.postMessage({type:'vjlink-logo-mesh',path:result.path},location.origin==='null'?'*':location.origin);}catch(e){}
-    status(`3D logo is live in OBS and will load on the next start. Saved to ${result.path}`,'ok');
-  }catch(err){status(`Couldn't send to OBS: ${err.message}. Open the workshop from the VJLink control panel served by the plugin.`,'bad');}
+    status(`3D-Logo übernommen und für den nächsten OBS-Start gespeichert. Speicherort: ${result.path}`);
+  }catch(err){status(`OBS-Import fehlgeschlagen: ${err.message}. Werkstatt über das VJLink Control Panel öffnen.`);}
   finally{$('apply').disabled=false;}
 };
 $('export').onclick=async()=>{
@@ -193,21 +135,21 @@ $('export').onclick=async()=>{
   const bytes=serializeMesh();
   if(typeof window.showSaveFilePicker==='function'){
     try{
-      const handle=await window.showSaveFilePicker({suggestedName:filename+'.vjmesh',types:[{description:'VJLink 3D logo',accept:{'application/octet-stream':['.vjmesh']}}]});
+      const handle=await window.showSaveFilePicker({suggestedName:filename+'.vjmesh',types:[{description:'VJLink 3D Logo',accept:{'application/octet-stream':['.vjmesh']}}]});
       const writable=await handle.createWritable();await writable.write(new Blob([bytes]));await writable.close();
-      status(`Saved ${handle.name}`,'ok');
-    }catch(err){status(err.name==='AbortError'?'Save canceled.':`Couldn't save: ${err.message}`,err.name==='AbortError'?'':'bad');}
+      status(`3D-Datei gespeichert: ${handle.name}`);
+    }catch(err){status(err.name==='AbortError'?'Speichern abgebrochen.':`Speichern fehlgeschlagen: ${err.message}`);}
     return;
   }
   const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'}));
   const a=document.createElement('a');a.href=url;a.download=filename+'.vjmesh';a.style.display='none';
   document.body.appendChild(a);a.click();a.remove();
-  status(`Download started: ${a.download} (${(bytes.byteLength/1024).toFixed(0)} KiB). If the browser blocks it, use Send to OBS.`);
+  status(`Download angefordert: ${a.download} (${(bytes.byteLength/1024).toFixed(0)} KiB). Falls der Browser ihn blockiert, „In OBS übernehmen“ verwenden.`);
   setTimeout(()=>URL.revokeObjectURL(url),60000);
 };
 function shader(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;}
 function initGL(){
-  gl=canvas.getContext('webgl2',{antialias:true});if(!gl){status('WebGL2 preview unavailable. Export still works.');return;}
+  gl=canvas.getContext('webgl2',{antialias:true});if(!gl){status('WebGL2-Vorschau nicht verfügbar. Export funktioniert trotzdem.');return;}
   program=gl.createProgram();gl.attachShader(program,shader(gl.VERTEX_SHADER,`#version 300 es\nin vec3 position;in vec3 normal;uniform float angle;uniform float aspect;out float shade;void main(){float c=cos(angle),s=sin(angle),cx=cos(-0.25),sx=sin(-0.25);vec3 p=vec3(c*position.x+s*position.z,position.y,-s*position.x+c*position.z);p=vec3(p.x,cx*p.y-sx*p.z,sx*p.y+cx*p.z);vec3 n=vec3(c*normal.x+s*normal.z,normal.y,-s*normal.x+c*normal.z);shade=0.28+0.72*max(0.0,dot(normalize(n),normalize(vec3(-.35,.55,.75))));float f=2.0/(2.8-p.z);gl_Position=vec4(p.x*f/aspect,p.y*f,p.z*.1,1.0);}`));
   gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`#version 300 es\nprecision mediump float;in float shade;out vec4 color;void main(){color=vec4(vec3(shade),1.0);}`));
   gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
@@ -215,10 +157,5 @@ function initGL(){
 }
 function upload(){if(!gl||!mesh)return;gl.bindBuffer(gl.ARRAY_BUFFER,buffers.vertex);gl.bufferData(gl.ARRAY_BUFFER,mesh.vertices,gl.STATIC_DRAW);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buffers.index);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,mesh.indices,gl.STATIC_DRAW);}
 function frame(){requestAnimationFrame(frame);if(!gl)return;gl.viewport(0,0,canvas.width,canvas.height);gl.clearColor(.02,.02,.025,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);if(!mesh)return;gl.enable(gl.DEPTH_TEST);gl.disable(gl.CULL_FACE);gl.useProgram(program);gl.bindBuffer(gl.ARRAY_BUFFER,buffers.vertex);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buffers.index);const stride=32,p=gl.getAttribLocation(program,'position'),n=gl.getAttribLocation(program,'normal');gl.enableVertexAttribArray(p);gl.enableVertexAttribArray(n);gl.vertexAttribPointer(p,3,gl.FLOAT,false,stride,0);gl.vertexAttribPointer(n,3,gl.FLOAT,false,stride,12);gl.uniform1f(gl.getUniformLocation(program,'angle'),angle+=.004);gl.uniform1f(gl.getUniformLocation(program,'aspect'),canvas.width/canvas.height);gl.drawElements(gl.TRIANGLES,mesh.indices.length,gl.UNSIGNED_INT,0);}
-try{initGL();frame();}catch(err){status('Preview error: '+err.message,'bad');}
-/* Embedded: report content height so the parent iframe can fit it */
-if(embedded&&window.parent!==window){
-  const report=()=>{try{window.parent.postMessage({type:'vjlink-workshop-height',height:document.documentElement.scrollHeight},'*');}catch(e){}};
-  new ResizeObserver(report).observe(document.body);report();
-}
+try{initGL();frame();}catch(err){status('Vorschaufehler: '+err.message);}
 </script></body></html>
