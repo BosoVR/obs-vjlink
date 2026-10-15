@@ -74,6 +74,7 @@ static void set_default_state(void)
 	g_state.hat_onset_threshold = 0.04;
 	g_state.onset_boost = 1.0;
 	g_state.peak_decay_rate = 0.995;
+	g_state.beat_gate_beats = 2.0;
 }
 
 static double clamp_double(double value, double min_value, double max_value)
@@ -111,6 +112,8 @@ static void apply_audio_response_to_context(void)
 	                                       0.1, 4.0);
 	ctx->peak_decay_rate = (float)clamp_double(g_state.peak_decay_rate,
 	                                           0.80, 0.9999);
+	ctx->beat_gate_beats = (float)clamp_double(g_state.beat_gate_beats,
+	                                           0.0, 16.0);
 }
 
 static void build_legacy_state_path(char *out, size_t out_size)
@@ -305,6 +308,8 @@ static cJSON *state_to_json(void)
 		                         g_state.onset_boost);
 		cJSON_AddNumberToObject(audio_response, "peak_decay",
 		                         g_state.peak_decay_rate);
+		cJSON_AddNumberToObject(audio_response, "beat_gate_beats",
+		                         g_state.beat_gate_beats);
 	}
 
 	cJSON *chain = cJSON_AddArrayToObject(root, "chain");
@@ -486,6 +491,9 @@ static void parse_state(cJSON *root)
 		item = cJSON_GetObjectItem(audio_response, "peak_decay");
 		if (cJSON_IsNumber(item))
 			g_state.peak_decay_rate = item->valuedouble;
+		item = cJSON_GetObjectItem(audio_response, "beat_gate_beats");
+		if (cJSON_IsNumber(item))
+			g_state.beat_gate_beats = item->valuedouble;
 	}
 
 	cJSON *chain = cJSON_GetObjectItem(root, "chain");
@@ -1206,5 +1214,14 @@ void vjlink_state_set_audio_response(const char *profile, double attack,
 	g_state.hat_onset_threshold = clamp_double(hat_threshold, 0.0, 1.0);
 	g_state.onset_boost = clamp_double(onset_boost, 0.1, 4.0);
 	g_state.peak_decay_rate = clamp_double(peak_decay, 0.80, 0.9999);
+	apply_audio_response_to_context();
+}
+
+void vjlink_state_set_beat_gate(double beats)
+{
+	if (!g_initialized)
+		vjlink_state_init();
+
+	g_state.beat_gate_beats = clamp_double(beats, 0.0, 16.0);
 	apply_audio_response_to_context();
 }

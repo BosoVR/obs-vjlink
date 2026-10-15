@@ -91,6 +91,11 @@ struct vjlink_audio_engine {
 	float            onset_prev[3];
 	float            onset_hold[3];
 
+	/* Beat gate (see apply_beat_gate) */
+	float            kick_age;          /* seconds since the last kick */
+	bool             beat_held;         /* beat output is holding */
+	float            held_phase;        /* phase the held beat runs out on */
+
 	/* Energy / drop tracking */
 	float            loud_fast, loud_slow, loud_peak;
 	float            bass_fast, bass_slow;
@@ -175,6 +180,11 @@ struct vjlink_audio_engine *vjlink_audio_engine_create(uint32_t sample_rate)
 		}
 		engine->hop_dt = (float)VJLINK_FFT_HOP / sr;
 	}
+
+	/* No kick yet: the beat starts closed */
+	engine->kick_age = 1000.0f;
+	engine->beat_held = true;
+	engine->held_phase = 0.999f;
 
 	/* Create BPM detector */
 	engine->bpm = vjlink_bpm_detector_create(sample_rate);
@@ -376,6 +386,7 @@ static void extract_bands(struct vjlink_audio_engine *engine)
 	{
 		float dt = engine->hop_dt > 0.0f ? engine->hop_dt : 0.0107f;
 		float alpha = 1.0f - expf(-dt / 1.0f);
+		engine->kick_age += dt;
 		float diff[3] = {
 			raw[VJLINK_BAND_BASS] - engine->bands_smoothed[VJLINK_BAND_BASS],
 			((raw[VJLINK_BAND_LOWMID] + raw[VJLINK_BAND_HIGHMID]) -
@@ -429,6 +440,8 @@ static void extract_bands(struct vjlink_audio_engine *engine)
 				engine->onset_hold[k] = refractory[k];
 			}
 			engine->onset_prev[k] = d;
+			if (k == 0 && hit > 0.0f)
+				engine->kick_age = 0.0f;
 
 			/* Update the statistics after the decision */
 			float delta = d - mean;
@@ -515,6 +528,43 @@ static void extract_bands(struct vjlink_audio_engine *engine)
 		}
 		ctx->brightness = engine->brightness;
 	}
+}
+
+/* Beat gate. The BPM detector's PLL is a flywheel: it keeps the grid
+ * running through breakdowns and silence (any hat or pad counts as an
+ * onset), so beat-synced effects kept pulsing without music. The beat
+ * output only runs while kicks keep coming: after beat_gate_beats beats
+ * without a kick it finishes the current beat and holds just before the
+ * next one (phase ~1 = every phase-based pulse at rest). The next kick
+ * hands back to the PLL, which is locked onto that kick. The PLL itself
+ * keeps running underneath so the tempo is not lost. */
+static float apply_beat_gate(struct vjlink_audio_engine *engine,
+                             struct vjlink_context *ctx,
+                             float out_phase, float pll_phase)
+{
+	float gate_beats = ctx->beat_gate_beats;
+	float period = ctx->bpm > 1.0f ? 60.0f / ctx->bpm : 0.5f;
+	bool open = gate_beats <= 0.0f ||
+	            engine->kick_age <= gate_beats * period + 0.15f;
+	if (ctx->bpm <= 0.0f)
+		open = false;
+
+	if (open) {
+		engine->beat_held = false;
+		ctx->beat_active = 1.0f;
+		return pll_phase;
+	}
+
+	if (!engine->beat_held) {
+		engine->beat_held = true;
+		engine->held_phase = out_phase;
+	}
+	ctx->beat_active = 0.0f;
+	float dt = engine->hop_dt > 0.0f ? engine->hop_dt : 0.0107f;
+	engine->held_phase += dt / period;
+	if (engine->held_phase > 0.999f)
+		engine->held_phase = 0.999f;
+	return engine->held_phase;
 }
 
 static void write_audio_texture(struct vjlink_audio_engine *engine)
@@ -696,10 +746,11 @@ static void process_hop(struct vjlink_audio_engine *engine)
 			VJLINK_FFT_SIZE / 2 + 1);
 
 		float old_phase = ctx->beat_phase;
-		float new_phase = vjlink_bpm_detector_get_beat_phase(engine->bpm);
-		ctx->beat_phase = new_phase;
 		ctx->bpm = vjlink_bpm_detector_get_bpm(engine->bpm);
 		ctx->beat_confidence = vjlink_bpm_detector_get_confidence(engine->bpm);
+		float new_phase = apply_beat_gate(engine, ctx, old_phase,
+			vjlink_bpm_detector_get_beat_phase(engine->bpm));
+		ctx->beat_phase = new_phase;
 
 		/* Store onset strength for effects */
 		engine->onset_strength = vjlink_bpm_detector_get_onset_strength(engine->bpm);
@@ -722,11 +773,13 @@ static void process_hop(struct vjlink_audio_engine *engine)
 
 		/* Clean per-beat hit for effects: 1 on the beat, ~0 by the
 		 * next one; only with a believable tempo */
-		if (ctx->bpm > 0.0f && ctx->beat_confidence >= 0.1f)
+		if (ctx->bpm > 0.0f && ctx->beat_confidence >= 0.1f &&
+		    !engine->beat_held)
 			ctx->beat_pulse = expf(-new_phase * 5.0f);
 		else
 			ctx->beat_pulse *= 0.9f;
 	} else if (!engine->bpm_enabled) {
+		ctx->beat_active = 0.0f;
 		ctx->beat_pulse *= 0.9f;
 		/* BPM disabled: decay beat outputs so beat-synced
 		 * effects stop pulsing instead of freezing mid-phase. */

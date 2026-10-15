@@ -88,6 +88,11 @@ struct vjlink_context {
     volatile float   snare_onset;    /* 0-1 spike on mid transient */
     volatile float   hat_onset;      /* 0-1 spike on treble transient */
 
+    /* Beat gate: 1 while kicks keep coming, 0 once the music (or the
+     * kick) stops. While closed the beat finishes its current cycle and
+     * holds, so beat-synced effects go quiet instead of pulsing on. */
+    volatile float   beat_active;
+
     /* BPM-derived phase subdivisions (0..1, wraps every N beats) */
     volatile float   beat_1_4;       /* phase across 1 beat   (= beat_phase) */
     volatile float   beat_1_8;       /* phase across 1/2 beat (twice per beat) */
@@ -239,6 +244,7 @@ struct vjlink_context {
     float            snare_onset_threshold;/* low/high-mid transient threshold */
     float            hat_onset_threshold;  /* treble transient threshold */
     float            onset_boost;          /* onset spike multiplier */
+    float            beat_gate_beats;      /* beats without kick until the beat stops (0 = never) */
     float            peak_decay_rate;      /* peak meter decay per FFT hop */
     char             audio_response_profile[32]; /* raw/punchy/balanced/smooth/manual */
     int              palette_id;           /* 0=Default 1=Hardtechno 2=Rawstyle 3=Acid 4=Cyber 5=Mono */

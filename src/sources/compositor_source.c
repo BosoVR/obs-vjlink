@@ -789,7 +789,8 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		/* Without a usable beat (silence, BPM detection off) a quantized
 		 * switch would wait forever: apply it right away. Also never
 		 * wait longer than 8 s (2 bars at 60 BPM). */
-		bool beat_usable = ctx->bpm > 0.0f && ctx->beat_confidence >= 0.1f;
+		bool beat_usable = ctx->bpm > 0.0f && ctx->beat_confidence >= 0.1f &&
+			ctx->beat_active > 0.5f;
 		bool waited_too_long = ctx->pending_effect_since_ns &&
 			os_gettime_ns() - ctx->pending_effect_since_ns > 8000000000ULL;
 		if (q > 0 && beat_usable && !waited_too_long) {

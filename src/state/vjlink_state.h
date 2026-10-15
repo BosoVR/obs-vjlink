@@ -73,6 +73,7 @@ struct vjlink_state {
 	double snare_onset_threshold;
 	double hat_onset_threshold;
 	double onset_boost;
+	double beat_gate_beats;
 	double peak_decay_rate;
 
 	struct vjlink_saved_chain_slot chain[VJLINK_STATE_MAX_CHAIN_SLOTS];
@@ -122,6 +123,7 @@ void vjlink_state_set_audio_response(const char *profile, double attack,
                                      double hat_threshold,
                                      double onset_boost,
                                      double peak_decay);
+void vjlink_state_set_beat_gate(double beats);
 
 #ifdef __cplusplus
 }

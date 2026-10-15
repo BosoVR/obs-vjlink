@@ -393,6 +393,10 @@ static void handle_get_state(obs_data_t *request_data,
 	                    (double)ctx->hat_onset_threshold);
 	obs_data_set_double(response_data, "onset_boost",
 	                    (double)ctx->onset_boost);
+	obs_data_set_double(response_data, "beat_gate_beats",
+	                    (double)ctx->beat_gate_beats);
+	obs_data_set_double(response_data, "beat_active",
+	                    (double)ctx->beat_active);
 	obs_data_set_double(response_data, "peak_decay_rate",
 	                    (double)ctx->peak_decay_rate);
 	obs_data_set_double(response_data, "elapsed_time",
@@ -1319,6 +1323,9 @@ static void handle_set_audio_response(obs_data_t *request_data,
 	                                kick_threshold, snare_threshold,
 	                                hat_threshold, onset_boost,
 	                                peak_decay);
+	if (obs_data_has_user_value(request_data, "beat_gate_beats"))
+		vjlink_state_set_beat_gate(
+			obs_data_get_double(request_data, "beat_gate_beats"));
 	/* Slider drags send many requests: coalesce the file write */
 	vjlink_state_request_save();
 
@@ -1333,6 +1340,8 @@ static void handle_set_audio_response(obs_data_t *request_data,
 	obs_data_set_double(response_data, "hat_threshold", hat_threshold);
 	obs_data_set_double(response_data, "onset_boost", onset_boost);
 	obs_data_set_double(response_data, "peak_decay", peak_decay);
+	obs_data_set_double(response_data, "beat_gate_beats",
+	                    (double)ctx->beat_gate_beats);
 }
 
 /* Pending chain replacement, applied on render thread */

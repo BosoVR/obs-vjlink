@@ -663,6 +663,23 @@
     background: var(--accent);
   }
 
+  .beat-gate-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .beat-gate-row select {
+    background: var(--surface2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 6px;
+    font-size: 11px;
+  }
   .tap-btn {
     background: var(--surface2);
     border: 2px solid var(--accent);
@@ -2165,6 +2182,17 @@
         </div>
         <button class="tap-btn" id="tapBtn" onclick="sendTapBPM()">TAP</button>
       </div>
+      <label class="beat-gate-row"
+        title="Without a kick (breakdown, silence) the beat runs out and stops, so beat effects go quiet. The next kick starts it again.">
+        <span>Beat stops without kick after</span>
+        <select id="beatGateBeats" onchange="setBeatGate(parseFloat(this.value))">
+          <option value="1">1 beat</option>
+          <option value="2" selected>2 beats</option>
+          <option value="4">4 beats</option>
+          <option value="8">8 beats</option>
+          <option value="0">never (always run)</option>
+        </select>
+      </label>
 
       <!-- Mini Spectrum -->
       <div class="spectrum-wrap">
@@ -4715,6 +4743,14 @@ function setAudioControlsFromUI() {
     });
     sendRequest('SetAudioResponse', buildAudioResponsePayload('manual'));
   }, 70);
+}
+
+function setBeatGate(beats) {
+  if (!Number.isFinite(beats)) return;
+  sendRequest('SetAudioResponse', {
+    profile: activeAudioResponsePreset || 'balanced',
+    beat_gate_beats: beats
+  });
 }
 
 async function resetAudioControls() {
@@ -8209,6 +8245,16 @@ async function syncProControlsFromServer() {
     if (typeof d.audio_auto_level === 'boolean') {
       const al = document.getElementById('audioAutoLevel');
       if (al) al.checked = d.audio_auto_level;
+    }
+    if (typeof d.beat_gate_beats === 'number') {
+      const bg = document.getElementById('beatGateBeats');
+      if (bg) {
+        const v = String(Math.round(d.beat_gate_beats));
+        if (![...bg.options].some(o => o.value === v)) {
+          bg.add(new Option(v + ' beats', v));
+        }
+        bg.value = v;
+      }
     }
     if (typeof d.strobe_safety === 'number') {
       document.getElementById('strobeSafety').value = Math.round(d.strobe_safety * 100);

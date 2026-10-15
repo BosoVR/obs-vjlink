@@ -50,6 +50,8 @@ bool vjlink_context_init(void)
 	ctx->snare_onset_threshold = 0.04f;
 	ctx->hat_onset_threshold = 0.04f;
 	ctx->onset_boost = 1.0f;
+	ctx->beat_gate_beats = 2.0f;
+	ctx->beat_active = 0.0f;
 	ctx->audio_auto_level = true;
 	ctx->peak_decay_rate = 0.995f;
 	strncpy(ctx->audio_response_profile, "balanced",
