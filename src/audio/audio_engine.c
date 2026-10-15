@@ -71,6 +71,34 @@ struct vjlink_audio_engine {
 	uint64_t         hop_window_start_ns;
 	uint32_t         hop_window_count;
 
+	/* Band bin ranges for the actual sample rate (were fixed for 48 kHz,
+	 * so at 44.1 kHz every band sat ~9 % too high) */
+	int              band_lo[VJLINK_NUM_BANDS];
+	int              band_hi[VJLINK_NUM_BANDS];
+	float            hop_dt;            /* seconds per analysis hop */
+
+	/* Auto-level: per-band dynamic range tracking */
+	bool             level_init;
+	float            level_floor[VJLINK_NUM_BANDS];
+	float            level_peak[VJLINK_NUM_BANDS];
+	float            norm_smoothed[VJLINK_NUM_BANDS];
+	float            norm_raw[VJLINK_NUM_BANDS];
+
+	/* Adaptive onsets (kick, snare, hat): running mean/variance of the
+	 * transient signal and refractory timers */
+	float            onset_mean[3];
+	float            onset_var[3];
+	float            onset_prev[3];
+	float            onset_hold[3];
+
+	/* Energy / drop tracking */
+	float            loud_fast, loud_slow, loud_peak;
+	float            bass_fast, bass_slow;
+	float            breakdown_time;    /* seconds the bass has been low */
+	float            breakdown_level;   /* bass level before the breakdown */
+	bool             drop_armed;
+	float            brightness;
+
 	/* History buffer (for audio texture row 3) */
 	float            band_history[VJLINK_AUDIO_TEX_WIDTH][VJLINK_NUM_BANDS];
 	uint32_t         history_write_pos;
@@ -125,6 +153,28 @@ struct vjlink_audio_engine *vjlink_audio_engine_create(uint32_t sample_rate)
 
 	/* Precompute Hann window */
 	compute_hann_window(engine->window, VJLINK_FFT_SIZE);
+
+	/* Band edges in Hz -> FFT bins for this sample rate */
+	{
+		static const float edges[VJLINK_NUM_BANDS + 1] = {
+			20.0f, 234.0f, 984.0f, 3984.0f, 12000.0f
+		};
+		int half = VJLINK_FFT_SIZE / 2;
+		float sr = sample_rate > 0 ? (float)sample_rate : 48000.0f;
+		int prev_hi = 0;
+		for (int b = 0; b < VJLINK_NUM_BANDS; b++) {
+			int lo = (int)(edges[b] * VJLINK_FFT_SIZE / sr + 0.5f);
+			int hi = (int)(edges[b + 1] * VJLINK_FFT_SIZE / sr + 0.5f) - 1;
+			if (lo <= prev_hi) lo = prev_hi + 1;
+			if (lo < 1) lo = 1;
+			if (hi > half) hi = half;
+			if (hi < lo) hi = lo;
+			engine->band_lo[b] = lo;
+			engine->band_hi[b] = hi;
+			prev_hi = hi;
+		}
+		engine->hop_dt = (float)VJLINK_FFT_HOP / sr;
+	}
 
 	/* Create BPM detector */
 	engine->bpm = vjlink_bpm_detector_create(sample_rate);
@@ -183,6 +233,11 @@ static float compute_band_peak(const float *magnitudes, int start, int end)
 	return peak;
 }
 
+static inline float clampf_audio(float v, float lo, float hi)
+{
+	return v < lo ? lo : (v > hi ? hi : v);
+}
+
 static void extract_bands(struct vjlink_audio_engine *engine)
 {
 	float raw[VJLINK_NUM_BANDS];
@@ -195,24 +250,14 @@ static void extract_bands(struct vjlink_audio_engine *engine)
 	 * Mix: 60% RMS + 40% peak for more responsive display. */
 	float rms_vals[VJLINK_NUM_BANDS];
 	float peak_vals[VJLINK_NUM_BANDS];
+	float level_in[VJLINK_NUM_BANDS];
 
-	rms_vals[VJLINK_BAND_BASS] = compute_band_energy(engine->fft_magnitudes,
-		BAND_BASS_START, BAND_BASS_END);
-	rms_vals[VJLINK_BAND_LOWMID] = compute_band_energy(engine->fft_magnitudes,
-		BAND_LOWMID_START, BAND_LOWMID_END);
-	rms_vals[VJLINK_BAND_HIGHMID] = compute_band_energy(engine->fft_magnitudes,
-		BAND_HIGHMID_START, BAND_HIGHMID_END);
-	rms_vals[VJLINK_BAND_TREBLE] = compute_band_energy(engine->fft_magnitudes,
-		BAND_TREBLE_START, BAND_TREBLE_END);
-
-	peak_vals[VJLINK_BAND_BASS] = compute_band_peak(engine->fft_magnitudes,
-		BAND_BASS_START, BAND_BASS_END);
-	peak_vals[VJLINK_BAND_LOWMID] = compute_band_peak(engine->fft_magnitudes,
-		BAND_LOWMID_START, BAND_LOWMID_END);
-	peak_vals[VJLINK_BAND_HIGHMID] = compute_band_peak(engine->fft_magnitudes,
-		BAND_HIGHMID_START, BAND_HIGHMID_END);
-	peak_vals[VJLINK_BAND_TREBLE] = compute_band_peak(engine->fft_magnitudes,
-		BAND_TREBLE_START, BAND_TREBLE_END);
+	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
+		rms_vals[i] = compute_band_energy(engine->fft_magnitudes,
+			engine->band_lo[i], engine->band_hi[i]);
+		peak_vals[i] = compute_band_peak(engine->fft_magnitudes,
+			engine->band_lo[i], engine->band_hi[i]);
+	}
 
 	/* Mix RMS and peak, apply per-band gain + user sensitivity */
 	struct vjlink_context *ctx = vjlink_get_context();
@@ -235,6 +280,7 @@ static void extract_bands(struct vjlink_audio_engine *engine)
 			sens = 0.0f;
 		if (sens > 5.0f)
 			sens = 5.0f;
+		level_in[i] = db_to_normalized(mixed); /* before sensitivity */
 		mixed *= sens;
 		raw[i] = db_to_normalized(mixed);
 	}
@@ -270,6 +316,46 @@ static void extract_bands(struct vjlink_audio_engine *engine)
 		}
 	}
 
+	/* Auto-level: each band is measured against its own recent dynamic
+	 * range (fast-attack/8 s-release peak, quick-fall/6 s-rise floor).
+	 * Effects then react the same to a quiet stream and a loud club mix,
+	 * and a band that is always loud (e.g. a constant bass) still
+	 * pulses. Sensitivity scales the result (1 = neutral). */
+	{
+		float dt = engine->hop_dt > 0.0f ? engine->hop_dt : 0.0107f;
+		float rel_peak = 1.0f - expf(-dt / 8.0f);
+		float fall_floor = 1.0f - expf(-dt / 0.5f);
+		float rise_floor = 1.0f - expf(-dt / 6.0f);
+		if (!engine->level_init) {
+			for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
+				engine->level_peak[i] = level_in[i];
+				engine->level_floor[i] = level_in[i] * 0.5f;
+			}
+			engine->level_init = true;
+		}
+		float attack = clampf_audio(ctx->audio_attack_rate, 0.01f, 1.0f);
+		float fall = clampf_audio(ctx->audio_release_rate, 0.01f, 0.80f);
+		for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
+			float v = level_in[i];
+			float *pk = &engine->level_peak[i];
+			float *fl = &engine->level_floor[i];
+			if (v > *pk) *pk = v;
+			else *pk += (v - *pk) * rel_peak;
+			*fl += (v - *fl) * (v < *fl ? fall_floor : rise_floor);
+			float span = *pk - *fl;
+			if (span < 0.12f) span = 0.12f; /* no noise amplification */
+			float n = (v - *fl) / span;
+			n = clampf_audio(n, 0.0f, 1.0f);
+			/* Fade out towards silence (below about -55 dB) */
+			if (v < 0.08f) n *= v / 0.08f;
+			float sens = clampf_audio(ctx->band_sensitivity[i], 0.0f, 5.0f);
+			n = clampf_audio(n * sens, 0.0f, 1.0f);
+			engine->norm_raw[i] = n;
+			float rate = n > engine->norm_smoothed[i] ? attack : fall;
+			engine->norm_smoothed[i] += rate * (n - engine->norm_smoothed[i]);
+		}
+	}
+
 	/* Chronotensity: cumulative energy that rises on beats, decays in silence
 	 * Inspired by VRChat AudioLink's chronotensity feature.
 	 * Great for effects that want "accumulated beat energy" rather than instant. */
@@ -281,37 +367,153 @@ static void extract_bands(struct vjlink_audio_engine *engine)
 			engine->chronotensity[i] -= CHRONO_MAX; /* wrap */
 	}
 
-	/* Per-band onset detection: spike when raw band exceeds smoothed by margin.
-	 * - kick from bass, snare from low+highmid combo, hat from treble. */
+	/* Per-band onset detection (kick = bass, snare = low+high mid,
+	 * hat = treble). The transient signal is how far the band jumps
+	 * above its smoothed level. The threshold adapts to the track: running
+	 * mean + 1.5 standard deviations over ~1 s, plus the user threshold.
+	 * A fixed threshold either fired constantly in dense mixes or never
+	 * in quiet ones. A short refractory time stops double triggers. */
 	{
-		float kick_diff = raw[VJLINK_BAND_BASS] - engine->bands_smoothed[VJLINK_BAND_BASS];
-		float snare_diff = ((raw[VJLINK_BAND_LOWMID] + raw[VJLINK_BAND_HIGHMID]) * 0.5f)
-		                 - ((engine->bands_smoothed[VJLINK_BAND_LOWMID]
-		                   + engine->bands_smoothed[VJLINK_BAND_HIGHMID]) * 0.5f);
-		float hat_diff = raw[VJLINK_BAND_TREBLE] - engine->bands_smoothed[VJLINK_BAND_TREBLE];
+		float dt = engine->hop_dt > 0.0f ? engine->hop_dt : 0.0107f;
+		float alpha = 1.0f - expf(-dt / 1.0f);
+		float diff[3] = {
+			raw[VJLINK_BAND_BASS] - engine->bands_smoothed[VJLINK_BAND_BASS],
+			((raw[VJLINK_BAND_LOWMID] + raw[VJLINK_BAND_HIGHMID]) -
+			 (engine->bands_smoothed[VJLINK_BAND_LOWMID] +
+			  engine->bands_smoothed[VJLINK_BAND_HIGHMID])) * 0.5f,
+			raw[VJLINK_BAND_TREBLE] - engine->bands_smoothed[VJLINK_BAND_TREBLE],
+		};
+		float user_thr[3] = {
+			clampf_audio(ctx->kick_onset_threshold, 0.0f, 1.0f),
+			clampf_audio(ctx->snare_onset_threshold, 0.0f, 1.0f),
+			clampf_audio(ctx->hat_onset_threshold, 0.0f, 1.0f),
+		};
+		static const float refractory[3] = {0.12f, 0.10f, 0.06f};
+		static const float decay[3] = {0.78f, 0.72f, 0.65f};
+		volatile float *out[3] = {
+			&ctx->kick_onset, &ctx->snare_onset, &ctx->hat_onset
+		};
+		float boost = clampf_audio(ctx->onset_boost, 0.1f, 4.0f);
 
-		float kick_thr = ctx->kick_onset_threshold;
-		float snare_thr = ctx->snare_onset_threshold;
-		float hat_thr = ctx->hat_onset_threshold;
-		float boost = ctx->onset_boost;
-		if (kick_thr < 0.0f) kick_thr = 0.0f;
-		if (snare_thr < 0.0f) snare_thr = 0.0f;
-		if (hat_thr < 0.0f) hat_thr = 0.0f;
-		if (boost < 0.1f) boost = 0.1f;
-		if (boost > 4.0f) boost = 4.0f;
+		for (int k = 0; k < 3; k++) {
+			float d = diff[k] > 0.0f ? diff[k] : 0.0f;
+			float mean = engine->onset_mean[k];
+			float var = engine->onset_var[k];
+			float thr = mean + 1.5f * sqrtf(var) + user_thr[k] * 0.5f;
+			if (thr < 0.02f)
+				thr = 0.02f;
+			/* A kick must be a bass event: broadband noise (hats,
+			 * claps) also lifts the bass band a little, which
+			 * fired fake kicks in breakdowns */
+			bool shape_ok = k != 0 || d > 0.6f * (diff[2] > 0.0f ? diff[2] : 0.0f);
+			/* ...and loud for this band: within ~15 dB of its recent
+			 * peak. Leakage into a silent band (bass in a breakdown)
+			 * is a big relative jump but no real hit. */
+			float lvl = k == 0 ? level_in[0] :
+			            k == 1 ? (level_in[1] + level_in[2]) * 0.5f :
+			                     level_in[3];
+			float pk = k == 0 ? engine->level_peak[0] :
+			           k == 1 ? (engine->level_peak[1] + engine->level_peak[2]) * 0.5f :
+			                    engine->level_peak[3];
+			if (lvl < pk - 0.25f)
+				shape_ok = false;
 
-		float kick = kick_diff > kick_thr ? kick_diff * 4.0f * boost : 0.0f;
-		float snare = snare_diff > snare_thr ? snare_diff * 4.0f * boost : 0.0f;
-		float hat = hat_diff > hat_thr ? hat_diff * 4.0f * boost : 0.0f;
+			float hit = 0.0f;
+			engine->onset_hold[k] -= dt;
+			/* Fire on the rising edge above the adaptive threshold */
+			if (shape_ok && d > thr && d > engine->onset_prev[k] &&
+			    engine->onset_hold[k] <= 0.0f) {
+				hit = clampf_audio((d - thr) / (thr + 0.02f) * 0.6f +
+				                   0.4f, 0.0f, 1.0f);
+				hit = clampf_audio(hit * boost, 0.0f, 1.0f);
+				engine->onset_hold[k] = refractory[k];
+			}
+			engine->onset_prev[k] = d;
 
-		if (kick > 1.0f) kick = 1.0f;
-		if (snare > 1.0f) snare = 1.0f;
-		if (hat > 1.0f) hat = 1.0f;
+			/* Update the statistics after the decision */
+			float delta = d - mean;
+			engine->onset_mean[k] = mean + alpha * delta;
+			engine->onset_var[k] = (1.0f - alpha) * (var + alpha * delta * delta);
 
-		/* Decay last frame's value, take max with new */
-		ctx->kick_onset = (ctx->kick_onset * 0.78f > kick) ? ctx->kick_onset * 0.78f : kick;
-		ctx->snare_onset = (ctx->snare_onset * 0.72f > snare) ? ctx->snare_onset * 0.72f : snare;
-		ctx->hat_onset = (ctx->hat_onset * 0.65f > hat) ? ctx->hat_onset * 0.65f : hat;
+			float decayed = *out[k] * decay[k];
+			*out[k] = decayed > hit ? decayed : hit;
+		}
+	}
+
+	/* Energy, build-up/breakdown trend and drop detection.
+	 * loudness = weighted band level (volume dependent on purpose: a drop
+	 * is a change in level). The fast/slow comparison gives the trend; a
+	 * bass breakdown of at least 1.5 s followed by the bass coming back
+	 * fires "drop". */
+	{
+		float dt = engine->hop_dt > 0.0f ? engine->hop_dt : 0.0107f;
+		float loud = level_in[0] * 0.35f + level_in[1] * 0.25f +
+		             level_in[2] * 0.22f + level_in[3] * 0.18f;
+		float a_fast = 1.0f - expf(-dt / 0.4f);
+		float a_slow = 1.0f - expf(-dt / 6.0f);
+		engine->loud_fast += (loud - engine->loud_fast) * a_fast;
+		engine->loud_slow += (loud - engine->loud_slow) * a_slow;
+		if (engine->loud_fast > engine->loud_peak)
+			engine->loud_peak = engine->loud_fast;
+		else
+			engine->loud_peak += (engine->loud_fast - engine->loud_peak) *
+			                     (1.0f - expf(-dt / 20.0f));
+
+		float peak = engine->loud_peak > 0.1f ? engine->loud_peak : 0.1f;
+		ctx->energy = clampf_audio(engine->loud_fast / peak, 0.0f, 1.0f);
+		float trend = clampf_audio((engine->loud_fast - engine->loud_slow) * 8.0f,
+		                           -1.0f, 1.0f);
+		ctx->energy_trend += (trend - ctx->energy_trend) *
+		                     (1.0f - expf(-dt / 0.3f));
+
+		float bass = level_in[VJLINK_BAND_BASS];
+		engine->bass_fast += (bass - engine->bass_fast) * a_fast;
+		engine->bass_slow += (bass - engine->bass_slow) * a_slow;
+		if (!engine->drop_armed) {
+			if (engine->bass_fast < engine->bass_slow - 0.10f &&
+			    engine->bass_slow > 0.12f) {
+				if (engine->breakdown_time == 0.0f)
+					engine->breakdown_level = engine->bass_slow;
+				engine->breakdown_time += dt;
+				if (engine->breakdown_time >= 1.5f)
+					engine->drop_armed = true;
+			} else {
+				engine->breakdown_time = 0.0f;
+			}
+		} else {
+			engine->breakdown_time += dt;
+			if (engine->breakdown_time > 45.0f) {
+				/* Long ambient part: forget it */
+				engine->drop_armed = false;
+				engine->breakdown_time = 0.0f;
+			} else if (engine->bass_fast >= engine->breakdown_level - 0.08f ||
+			           (bass >= engine->breakdown_level - 0.04f &&
+			            ctx->kick_onset > 0.5f)) {
+				ctx->drop = 1.0f;
+				engine->drop_armed = false;
+				engine->breakdown_time = 0.0f;
+				blog(LOG_DEBUG, "[VJLink] Drop detected");
+			}
+		}
+		ctx->drop *= expf(-dt / 1.5f);
+
+		/* Brightness: spectral centroid on a log scale 200 Hz..8 kHz */
+		int half = VJLINK_FFT_SIZE / 2;
+		float sum = 0.0f, wsum = 0.0f;
+		for (int i = 1; i <= half; i++) {
+			sum += engine->fft_magnitudes[i];
+			wsum += engine->fft_magnitudes[i] * (float)i;
+		}
+		if (sum > 1e-6f) {
+			float sr = (float)(engine->sample_rate ? engine->sample_rate : 48000);
+			float hz = (wsum / sum) * sr / VJLINK_FFT_SIZE;
+			if (hz < 1.0f) hz = 1.0f;
+			float b = clampf_audio(log2f(hz / 200.0f) / log2f(40.0f),
+			                       0.0f, 1.0f);
+			engine->brightness += (b - engine->brightness) *
+			                      (1.0f - expf(-dt / 0.3f));
+		}
+		ctx->brightness = engine->brightness;
 	}
 }
 
@@ -412,14 +614,40 @@ static void write_audio_texture(struct vjlink_audio_engine *engine)
 	if (raw_mix < 0.0f) raw_mix = 0.0f;
 	if (raw_mix > 1.0f) raw_mix = 1.0f;
 	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
-		ctx->bands[i] = engine->bands_smoothed[i] * (1.0f - raw_mix) +
-		                engine->bands_raw[i] * raw_mix;
+		float norm = engine->norm_smoothed[i] * (1.0f - raw_mix) +
+		             engine->norm_raw[i] * raw_mix;
+		ctx->bands_norm[i] = norm;
+		/* Auto-level (default): bands follow the levelled values, so
+		 * every effect reacts independent of the input volume */
+		ctx->bands[i] = ctx->audio_auto_level ? norm :
+			engine->bands_smoothed[i] * (1.0f - raw_mix) +
+			engine->bands_raw[i] * raw_mix;
 		ctx->bands_peak[i] = engine->bands_peak[i];
 		ctx->bands_raw[i] = engine->bands_raw[i];
 		ctx->chronotensity[i] = engine->chronotensity[i] / CHRONO_MAX;
 	}
 	ctx->onset_strength = engine->onset_strength;
 	ctx->rms = engine->rms;
+
+	/* Row 2, pixels 9-11: features for shaders that read the texture
+	 *   9: beat_pulse, energy, brightness, drop
+	 *  10: auto-levelled bands (bass, lowmid, highmid, treble)
+	 *  11: energy_trend (0.5 = steady), kick, snare, hat */
+	{
+		int px = (2 * w + 9) * 4;
+		buf[px + 0] = ctx->beat_pulse;
+		buf[px + 1] = ctx->energy;
+		buf[px + 2] = ctx->brightness;
+		buf[px + 3] = ctx->drop;
+		px = (2 * w + 10) * 4;
+		for (int i = 0; i < VJLINK_NUM_BANDS; i++)
+			buf[px + i] = ctx->bands_norm[i];
+		px = (2 * w + 11) * 4;
+		buf[px + 0] = ctx->energy_trend * 0.5f + 0.5f;
+		buf[px + 1] = ctx->kick_onset;
+		buf[px + 2] = ctx->snare_onset;
+		buf[px + 3] = ctx->hat_onset;
+	}
 }
 
 /* One analysis hop: FFT, band extraction, BPM tracking and texture
@@ -491,7 +719,15 @@ static void process_hop(struct vjlink_audio_engine *engine)
 		ctx->beat_1_16 = p4 - (float)((int)p4);
 		ctx->beat_2_1 = ((float)(ctx->beat_count & 1) + new_phase) * 0.5f;
 		ctx->beat_4_1 = ((float)(ctx->beat_count & 3) + new_phase) * 0.25f;
+
+		/* Clean per-beat hit for effects: 1 on the beat, ~0 by the
+		 * next one; only with a believable tempo */
+		if (ctx->bpm > 0.0f && ctx->beat_confidence >= 0.1f)
+			ctx->beat_pulse = expf(-new_phase * 5.0f);
+		else
+			ctx->beat_pulse *= 0.9f;
 	} else if (!engine->bpm_enabled) {
+		ctx->beat_pulse *= 0.9f;
 		/* BPM disabled: decay beat outputs so beat-synced
 		 * effects stop pulsing instead of freezing mid-phase. */
 		ctx->bpm = 0.0f;

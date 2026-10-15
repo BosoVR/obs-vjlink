@@ -230,7 +230,7 @@ static void handle_set_param(obs_data_t *request_data,
 		 * Optional "chain_index" targets a stacked layer (default 0).
 		 */
 		/* A manual value takes over from a preset animation */
-		vjlink_animator_release_param(chain_index, param);
+		vjlink_animator_manual_value(chain_index, param, (float)value);
 		bool queued = vjlink_queue_param(chain_index, param, (float)value);
 		obs_data_set_bool(response_data, "success", queued);
 		obs_data_set_int(response_data, "chain_index", chain_index);
@@ -265,9 +265,9 @@ static void handle_set_params(obs_data_t *request_data,
 		const char *param = obs_data_get_string(e, "param");
 		int chain_index = (int)obs_data_get_int(e, "chain_index");
 		if (param && *param && chain_index >= 0 && chain_index < VJLINK_MAX_CHAIN) {
-			vjlink_animator_release_param(chain_index, param);
-			if (vjlink_queue_param(chain_index, param,
-			                       (float)obs_data_get_double(e, "value")))
+			float v = (float)obs_data_get_double(e, "value");
+			vjlink_animator_manual_value(chain_index, param, v);
+			if (vjlink_queue_param(chain_index, param, v))
 				queued++;
 		}
 		obs_data_release(e);
@@ -398,6 +398,22 @@ static void handle_get_state(obs_data_t *request_data,
 	obs_data_set_double(response_data, "elapsed_time",
 	                    (double)ctx->elapsed_time);
 
+	/* Higher-level audio features (see vjlink_context.h) */
+	obs_data_set_bool(response_data, "audio_auto_level", ctx->audio_auto_level);
+	obs_data_set_double(response_data, "beat_pulse", (double)ctx->beat_pulse);
+	obs_data_set_double(response_data, "energy", (double)ctx->energy);
+	obs_data_set_double(response_data, "brightness", (double)ctx->brightness);
+	obs_data_set_double(response_data, "energy_trend", (double)ctx->energy_trend);
+	obs_data_set_double(response_data, "drop", (double)ctx->drop);
+	{
+		static const char *nk[VJLINK_NUM_BANDS] = {
+			"norm_bass", "norm_lowmid", "norm_highmid", "norm_treble"
+		};
+		for (int i = 0; i < VJLINK_NUM_BANDS; i++)
+			obs_data_set_double(response_data, nk[i],
+			                    (double)ctx->bands_norm[i]);
+	}
+
 	/* Pro audio + macro state */
 	obs_data_set_double(response_data, "audio_master_gain",
 	                    (double)ctx->audio_master_gain);
@@ -408,6 +424,7 @@ static void handle_get_state(obs_data_t *request_data,
 	obs_data_set_double(response_data, "macro_chaos", (double)ctx->macro_chaos);
 	obs_data_set_double(response_data, "macro_speed", (double)ctx->macro_speed);
 	obs_data_set_double(response_data, "macro_color", (double)ctx->macro_color);
+	obs_data_set_double(response_data, "macro_react", (double)ctx->macro_react);
 	obs_data_set_double(response_data, "strobe_safety", (double)ctx->strobe_safety_max);
 	obs_data_set_double(response_data, "strobe_rate_limit", (double)ctx->strobe_rate_limit_hz);
 	obs_data_set_double(response_data, "pad_trigger", (double)ctx->pad_trigger);
@@ -1197,6 +1214,9 @@ static void handle_set_audio_controls(obs_data_t *request_data,
 		ctx->audio_master_gain = (float)gain;
 	}
 
+	if (obs_data_has_user_value(request_data, "auto_level"))
+		ctx->audio_auto_level = obs_data_get_bool(request_data, "auto_level");
+
 	if (obs_data_has_user_value(request_data, "fall_rate")) {
 		double fall = obs_data_get_double(request_data, "fall_rate");
 		if (fall < 0.01)
@@ -1225,6 +1245,8 @@ static void handle_set_audio_controls(obs_data_t *request_data,
 	                    (double)ctx->audio_master_gain);
 	obs_data_set_double(response_data, "audio_fall_rate",
 	                    (double)ctx->audio_fall_rate);
+	obs_data_set_bool(response_data, "audio_auto_level",
+	                  ctx->audio_auto_level);
 }
 
 static double clamp_audio_double(double value, double min_value,
@@ -1440,6 +1462,10 @@ static void handle_set_macros(obs_data_t *request_data,
 		double v = obs_data_get_double(request_data, "color");
 		ctx->macro_color = (float)(v < 0 ? 0 : (v > 1 ? 1 : v));
 	}
+	if (obs_data_has_user_value(request_data, "react")) {
+		double v = obs_data_get_double(request_data, "react");
+		ctx->macro_react = (float)(v < 0 ? 0 : (v > 1 ? 1 : v));
+	}
 	if (obs_data_has_user_value(request_data, "strobe_safety")) {
 		double v = obs_data_get_double(request_data, "strobe_safety");
 		ctx->strobe_safety_max = (float)(v < 0 ? 0 : (v > 1 ? 1 : v));
@@ -1575,6 +1601,81 @@ static void handle_set_band_params(obs_data_t *request_data,
 
 /* Compile effects ahead of use: { "effects": [ "id", ... ] } or
  * [ { "effect_id": "id" }, ... ]. One per rendered frame. */
+/* Live audio mappings, evaluated in the plugin every frame:
+ * { "chain_index": 0, "effect_id": "plasma_classic", "mappings": [
+ *   { "param", "source", "band", "amount", "min", "max", "base",
+ *     "threshold", "smoothing", "curve" }, ... ] }
+ * source: band | band_norm | kick | snare | hat | beat | energy |
+ *         brightness | drop | rms. Replaces the slot's previous set. */
+static void handle_set_param_mappings(obs_data_t *request_data,
+                                      obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	int chain_index = (int)obs_data_get_int(request_data, "chain_index");
+	const char *effect_id = obs_data_get_string(request_data, "effect_id");
+	if (chain_index < 0 || chain_index >= VJLINK_MAX_CHAIN) {
+		obs_data_set_bool(response_data, "success", false);
+		obs_data_set_string(response_data, "error", "chain_index out of range");
+		return;
+	}
+	struct vjlink_effect_entry *entry =
+		(effect_id && *effect_id) ? vjlink_effect_system_find(effect_id) : NULL;
+
+	struct vjlink_anim_binding list[VJLINK_MAX_ACTIVE_ANIMS];
+	int n = 0;
+	obs_data_array_t *arr = obs_data_get_array(request_data, "mappings");
+	size_t count = arr ? obs_data_array_count(arr) : 0;
+	for (size_t i = 0; entry && i < count && n < VJLINK_MAX_ACTIVE_ANIMS; i++) {
+		obs_data_t *m = obs_data_array_item(arr, i);
+		const char *param = obs_data_get_string(m, "param");
+		const char *source = obs_data_get_string(m, "source");
+		int index = -1;
+		for (uint32_t k = 0; param && k < entry->param_count; k++) {
+			if (strcmp(entry->params[k].name, param) == 0) {
+				index = (int)k;
+				break;
+			}
+		}
+		if (index >= 0) {
+			struct vjlink_anim_binding *b = &list[n++];
+			memset(b, 0, sizeof(*b));
+			strncpy(b->param_name, param, sizeof(b->param_name) - 1);
+			/* "band" = the main band values (auto-levelled by
+			 * default), "beat" = beat_pulse */
+			const char *src = (!source || !*source || !strcmp(source, "band"))
+				? "audio_band"
+				: !strcmp(source, "beat") ? "beat_pulse" : source;
+			strncpy(b->source_type, src, sizeof(b->source_type) - 1);
+			b->param_index = index;
+			b->band_index = (int)obs_data_get_int(m, "band");
+			b->lfo_index = -1;
+			b->has_range = true;
+			b->range_min = (float)obs_data_get_double(m, "min");
+			b->range_max = (float)obs_data_get_double(m, "max");
+			if (!(b->range_max > b->range_min)) {
+				b->range_min = entry->params[index].min_val;
+				b->range_max = entry->params[index].max_val;
+			}
+			b->base = obs_data_has_user_value(m, "base")
+				? (float)obs_data_get_double(m, "base")
+				: entry->params[index].default_val[0];
+			b->amount = obs_data_has_user_value(m, "amount")
+				? (float)obs_data_get_double(m, "amount") : 0.5f;
+			b->threshold = (float)obs_data_get_double(m, "threshold");
+			b->smoothing = obs_data_has_user_value(m, "smoothing")
+				? (float)obs_data_get_double(m, "smoothing") : 0.35f;
+			b->curve = (int)obs_data_get_int(m, "curve");
+		}
+		obs_data_release(m);
+	}
+	obs_data_array_release(arr);
+
+	int set = vjlink_animator_set_ui_mappings(chain_index,
+		effect_id ? effect_id : "", list, n);
+	obs_data_set_bool(response_data, "success", true);
+	obs_data_set_int(response_data, "count", set);
+}
+
 static void handle_prewarm_effects(obs_data_t *request_data,
                                    obs_data_t *response_data, void *priv)
 {
@@ -1705,6 +1806,8 @@ static void register_all_requests(void)
 	                 handle_set_param, NULL);
 	register_request("SetParams",
 	                 handle_set_params, NULL);
+	register_request("SetParamMappings",
+	                 handle_set_param_mappings, NULL);
 	register_request("PrewarmEffects",
 	                 handle_prewarm_effects, NULL);
 	register_request("SetBandParams",

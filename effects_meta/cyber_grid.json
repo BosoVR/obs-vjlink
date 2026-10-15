@@ -18,5 +18,9 @@
     { "name": "wall_mode", "label": "Wall Mode", "type": "int", "default": 1, "min": 0, "max": 2, "options": ["Tube Grid","Industrial Slices","Laser Cage"] },
     { "name": "panel_slices", "label": "Panel Slices", "type": "float", "default": 18.0, "min": 2.0, "max": 48.0, "step": 1.0 },
     { "name": "impact_flash", "label": "Impact Flash", "type": "float", "default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05 }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "horizon_glow", "amount": 0.25, "curve": "punch"},
+    {"on": "drop", "param": "impact_flash", "amount": 0.8}
   ]
 }

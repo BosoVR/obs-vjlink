@@ -1,4 +1,4 @@
-﻿{
+{
     "id":  "color_grade",
     "name":  "Color Grade",
     "category":  "postprocess",
@@ -97,5 +97,10 @@
                        "max":  0.3,
                        "step":  0.01
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "beat", "param": "pp_brightness", "amount": 0.08},
+    {"on": "drop", "param": "pp_saturation", "amount": 0.2},
+    {"on": "brightness", "param": "pp_saturation", "amount": 0.08, "smoothing": 0.7}
+  ]
 }

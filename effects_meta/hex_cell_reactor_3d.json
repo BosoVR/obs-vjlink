@@ -80,5 +80,10 @@
                        "max":  2,
                        "step":  0.05
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "edge_glow", "amount": 0.3, "curve": "punch"},
+    {"on": "drop", "param": "intensity", "amount": 0.4},
+    {"on": "energy", "param": "depth_zoom", "amount": 0.15, "smoothing": 0.6}
+  ]
 }

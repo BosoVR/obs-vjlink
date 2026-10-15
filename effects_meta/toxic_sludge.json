@@ -1,4 +1,4 @@
-﻿{
+{
     "effect_id":  "toxic_sludge",
     "name":  "Toxic Sludge",
     "category":  "particles",
@@ -61,5 +61,9 @@
                        "max":  2,
                        "step":  0.05
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "kick", "param": "toxic_glow", "amount": 0.25, "curve": "punch"},
+    {"on": "energy", "param": "oil_slicks", "amount": 0.15, "smoothing": 0.6}
+  ]
 }

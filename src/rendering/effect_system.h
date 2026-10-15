@@ -49,6 +49,27 @@ struct vjlink_param_def {
 	bool                   hidden;
 };
 
+/* An effect's own reaction to the music, declared in its metadata
+ * ("reactions"): while the effect renders, param += shaped(source) *
+ * range * amount * drive. The effect decides what moves on what. */
+#define VJLINK_MAX_REACTIONS 8
+struct vjlink_reaction {
+	int   param_index;
+	int   source;      /* enum vjlink_reaction_source */
+	float amount;      /* share of the param range, may be negative */
+	int   curve;       /* 0 linear, 1 punch, 2 soft, 3 gate, 4 stomp */
+	float smoothing;   /* 0..0.95 per 50 ms */
+	float state;       /* smoothing state */
+};
+
+enum vjlink_reaction_source {
+	VJLINK_REACT_KICK = 0, VJLINK_REACT_SNARE, VJLINK_REACT_HAT,
+	VJLINK_REACT_BEAT, VJLINK_REACT_DROP, VJLINK_REACT_ENERGY,
+	VJLINK_REACT_BRIGHTNESS, VJLINK_REACT_BUILD, VJLINK_REACT_BASS,
+	VJLINK_REACT_MID, VJLINK_REACT_TREBLE, VJLINK_REACT_ONSET,
+	VJLINK_REACT_COUNT
+};
+
 /* Loaded effect entry */
 struct vjlink_effect_entry {
 	char             id[64];          /* e.g. "plasma_classic" */
@@ -68,6 +89,11 @@ struct vjlink_effect_entry {
 	uint32_t         tex_param_count;
 	bool             load_attempted;  /* suppress per-frame retries after failure */
 	bool             hidden;          /* true = not shown in UI dropdowns */
+	/* Own audio reactions (metadata "reactions") */
+	struct vjlink_reaction reactions[VJLINK_MAX_REACTIONS];
+	uint32_t         reaction_count;
+	int              drive_index;     /* "audio_drive"-style param, -1 = none */
+	uint64_t         reaction_last_ns;
 	time_t           file_mtime;      /* last modification time for hot-reload */
 
 	/* Standard uniform handles (cached) */
@@ -95,6 +121,13 @@ struct vjlink_effect_entry {
 	gs_eparam_t     *p_beat_2_1;
 	gs_eparam_t     *p_beat_4_1;
 	gs_eparam_t     *p_beat_count;
+	/* Higher-level audio features (optional uniforms) */
+	gs_eparam_t     *p_bands_norm;
+	gs_eparam_t     *p_beat_pulse;
+	gs_eparam_t     *p_energy;
+	gs_eparam_t     *p_brightness;
+	gs_eparam_t     *p_energy_trend;
+	gs_eparam_t     *p_drop;
 	gs_eparam_t     *p_palette_id;
 	gs_eparam_t     *p_quality;
 	gs_eparam_t     *p_band_activation;

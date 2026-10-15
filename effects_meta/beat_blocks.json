@@ -15,5 +15,9 @@
     { "name": "logo_scale", "label": "Logo Scale", "type": "float", "default": 0.12, "min": 0.01, "max": 0.5, "step": 0.01 },
     { "name": "color_variation", "label": "Color Variation", "type": "float", "default": 0.3, "min": 0.0, "max": 1.0, "step": 0.01 },
     { "name": "logo_switch_speed", "label": "Logo Switch Speed", "type": "float", "default": 0.0, "min": 0.0, "max": 5.0, "step": 0.1 }
+  ],
+  "reactions": [
+    {"on": "energy", "param": "density", "amount": 0.3, "smoothing": 0.5},
+    {"on": "drop", "param": "color_variation", "amount": 0.5}
   ]
 }

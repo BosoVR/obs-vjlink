@@ -1,4 +1,4 @@
-﻿{
+{
     "effect_id":  "galaxy_spiral",
     "name":  "Galaxy Spiral",
     "category":  "particles",
@@ -53,5 +53,9 @@
                        "max":  2,
                        "step":  0.05
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "beat", "param": "star_density", "amount": 0.15},
+    {"on": "drop", "param": "arm_tightness", "amount": 0.3}
+  ]
 }

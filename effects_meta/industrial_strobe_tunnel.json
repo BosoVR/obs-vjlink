@@ -1,4 +1,4 @@
-﻿{
+{
     "id":  "industrial_strobe_tunnel",
     "name":  "Industrial Strobe Tunnel",
     "category":  "tunnel",
@@ -83,5 +83,9 @@
                        "max":  2,
                        "step":  0.05
                    }
-               ]
+               ],
+  "reactions": [
+    {"on": "drop", "param": "strobe_amount", "amount": 0.4},
+    {"on": "snare", "param": "distortion", "amount": 0.25, "curve": "punch"}
+  ]
 }

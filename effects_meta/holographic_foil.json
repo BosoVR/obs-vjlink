@@ -1,4 +1,4 @@
-﻿{
+{
   "id": "holographic_foil",
   "name": "Holographic Foil",
   "category": "postprocess",
@@ -16,5 +16,9 @@
     { "name": "prism_gate", "label": "Prism Gate", "type": "float", "default": 0.30, "min": 0.0, "max": 1.0, "step": 0.05 },
     { "name": "beam_amount", "label": "Beam Amount", "type": "float", "default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05 },
     { "name": "mono_bias", "label": "Mono Bias", "type": "float", "default": 0.35, "min": 0.0, "max": 1.0, "step": 0.05 }
+  ],
+  "reactions": [
+    {"on": "beat", "param": "foil_intensity", "amount": 0.2},
+    {"on": "drop", "param": "beam_amount", "amount": 0.5}
   ]
 }

@@ -50,6 +50,7 @@ bool vjlink_context_init(void)
 	ctx->snare_onset_threshold = 0.04f;
 	ctx->hat_onset_threshold = 0.04f;
 	ctx->onset_boost = 1.0f;
+	ctx->audio_auto_level = true;
 	ctx->peak_decay_rate = 0.995f;
 	strncpy(ctx->audio_response_profile, "balanced",
 	        sizeof(ctx->audio_response_profile) - 1);
@@ -58,6 +59,7 @@ bool vjlink_context_init(void)
 	ctx->macro_chaos = 0.0f;
 	ctx->macro_speed = 0.5f;
 	ctx->macro_color = 0.5f;
+	ctx->macro_react = 0.5f;  /* effects react as designed */
 	ctx->strobe_safety_max = 1.0f;
 	ctx->strobe_rate_limit_hz = 0.0f; /* strobe rate limiter OFF by default */
 	vjlink_manual_bpm_mailbox_init(&ctx->manual_bpm_mailbox);
@@ -178,6 +180,12 @@ void vjlink_audio_watchdog(float seconds)
 	}
 	for (int i = 0; i < VJLINK_SPECTRUM_BINS; i++)
 		ctx->spectrum[i] *= k;
+	for (int i = 0; i < VJLINK_NUM_BANDS; i++)
+		ctx->bands_norm[i] *= k;
+	ctx->beat_pulse *= k;
+	ctx->energy *= k;
+	ctx->drop *= k;
+	ctx->energy_trend *= k;
 	ctx->rms *= k;
 	ctx->onset_strength *= k;
 	ctx->kick_onset *= k;

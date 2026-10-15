@@ -59,5 +59,9 @@
     { "id": "auto_rotate", "name": "Auto Rotate", "type": "float", "default": 0.2, "min": 0, "max": 1, "step": 0.01 },
     { "id": "perspective", "name": "Perspective", "type": "float", "default": 0.55, "min": 0, "max": 1, "step": 0.01 },
     { "id": "fill_opacity", "name": "Logo Fill", "type": "float", "default": 0.7, "min": 0, "max": 1, "step": 0.01 }
+  ],
+  "reactions": [
+    {"on": "drop", "param": "glow", "amount": 0.4},
+    {"on": "snare", "param": "side_light", "amount": 0.15}
   ]
 }
