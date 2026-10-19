@@ -1,6 +1,7 @@
 #include "state/state_recovery.h"
 #include "audio/manual_bpm_mailbox.h"
 #include "audio/band_edges.h"
+#include "rendering/band_fx_gate.h"
 #include "controls/pending_param_queue.h"
 #include "rendering/effect_load_guard.h"
 #include "rendering/strobe_limiter.h"
@@ -322,6 +323,30 @@ static bool test_spectrum_bars_each_read_their_own_frequency(void)
 	return true;
 }
 
+static bool test_band_fx_master_mute_solo_and_test_fire(void)
+{
+	/* Everything open: every band may fire */
+	for (int b = 0; b < 4; b++)
+		CHECK(vjlink_band_fx_allowed(true, 0, VJLINK_BAND_FX_NO_SOLO, b),
+		      "with master on, nothing muted and no solo every band fires");
+	CHECK(!vjlink_band_fx_allowed(false, 0, VJLINK_BAND_FX_NO_SOLO, 2),
+	      "master off must stop every band");
+	CHECK(!vjlink_band_fx_allowed(true, 1u << 1, VJLINK_BAND_FX_NO_SOLO, 1) &&
+	      vjlink_band_fx_allowed(true, 1u << 1, VJLINK_BAND_FX_NO_SOLO, 0),
+	      "mute must only silence its own band");
+	CHECK(vjlink_band_fx_allowed(true, 0, 3, 3) && !vjlink_band_fx_allowed(true, 0, 3, 0),
+	      "solo must leave only the solo band");
+	CHECK(!vjlink_band_fx_allowed(true, 1u << 3, 3, 3),
+	      "a muted solo band stays silent");
+
+	/* Target: music only when allowed, a test fire always */
+	CHECK(vjlink_band_fx_target(0.6f, true, false, 1.0f) == 0.6f, "allowed band follows the music");
+	CHECK(vjlink_band_fx_target(0.6f, false, false, 1.0f) == 0.0f, "gated band aims for 0");
+	CHECK(vjlink_band_fx_target(0.0f, false, true, 0.8f) == 0.8f, "test fire uses the band intensity");
+	CHECK(vjlink_band_fx_target(0.0f, true, true, 2.0f) == 1.0f, "test fire is capped at 1");
+	return true;
+}
+
 int main(void)
 {
 	if (!test_state_recovers_backup_after_interrupted_rotation() ||
@@ -332,7 +357,8 @@ int main(void)
 	    !test_audio_input_routing() ||
 	    !test_audio_routing_survives_save() ||
 	    !test_band_edges_stay_ordered_and_audible() ||
-	    !test_spectrum_bars_each_read_their_own_frequency())
+	    !test_spectrum_bars_each_read_their_own_frequency() ||
+	    !test_band_fx_master_mute_solo_and_test_fire())
 		return 1;
 	puts("All core regression tests passed.");
 	return 0;

@@ -170,6 +170,10 @@ add_custom_command(TARGET obs-vjlink POST_BUILD
     COMMENT "Copying obs-vjlink.dll to OBS plugins directory"
 )
 
+# Web UI: only the shipped pages, never helper folders or backups that end
+# up next to them in the source tree
+file(GLOB VJLINK_WEB_UI_FILES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/web-ui/*.html")
+
 # Copy data files (effects, presets, locale)
 add_custom_command(TARGET obs-vjlink POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${OBS_DIR}/data/obs-plugins/obs-vjlink"
@@ -187,8 +191,8 @@ add_custom_command(TARGET obs-vjlink POST_BUILD
         "${OBS_DIR}/data/obs-plugins/obs-vjlink/effects_meta"
     COMMAND ${CMAKE_COMMAND} -E make_directory
         "${OBS_DIR}/data/obs-plugins/obs-vjlink/web-ui"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${CMAKE_SOURCE_DIR}/web-ui"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        ${VJLINK_WEB_UI_FILES}
         "${OBS_DIR}/data/obs-plugins/obs-vjlink/web-ui"
     COMMENT "Copying data files to OBS plugin data directory"
 )
@@ -242,7 +246,7 @@ install(DIRECTORY effects_meta/
     DESTINATION "data/obs-plugins/obs-vjlink/effects_meta"
 )
 
-install(DIRECTORY web-ui/
+install(FILES ${VJLINK_WEB_UI_FILES}
     DESTINATION "data/obs-plugins/obs-vjlink/web-ui"
 )
 

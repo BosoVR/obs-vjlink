@@ -2,6 +2,7 @@
 #include "effect_system.h"
 #include "audio/audio_texture.h"
 #include "rendering/strobe_limiter.h"
+#include "rendering/band_fx_gate.h"
 #include <obs-module.h>
 #include <util/platform.h>
 #include <string.h>
@@ -36,6 +37,18 @@ static bool is_continuous_visual_slot(const struct vjlink_band_slot *slot)
 
 	return strcmp(slot->effect_id, "screen_ring") == 0 ||
 	       strcmp(slot->effect_id, "logo_extrude_3d") == 0;
+}
+
+/* Continuous visuals (screen ring, 3D logo) render without a hit, but
+ * still obey master / mute / solo, or a test fire */
+static bool continuous_slot_visible(const struct vjlink_band_effects *bfx, int band)
+{
+	if (!is_continuous_visual_slot(&bfx->slots[band]))
+		return false;
+	struct vjlink_context *ctx = vjlink_get_context();
+	return vjlink_band_fx_allowed(ctx->band_fx_master_on, ctx->band_fx_mute_mask,
+	                              ctx->band_fx_solo, band) ||
+	       os_gettime_ns() < ctx->band_fx_test_until_ns[band];
 }
 
 void vjlink_band_effects_init(struct vjlink_band_effects *bfx,
@@ -270,6 +283,14 @@ void vjlink_band_effects_update(struct vjlink_band_effects *bfx)
 				activation = 1.0f;
 		}
 
+		/* Master / mute / solo gate the music; a test fire overrides */
+		bool allowed = vjlink_band_fx_allowed(ctx->band_fx_master_on,
+		                                      ctx->band_fx_mute_mask,
+		                                      ctx->band_fx_solo, i);
+		bool testing = now < ctx->band_fx_test_until_ns[i];
+		activation = vjlink_band_fx_target(activation, allowed, testing,
+		                                   slot->intensity);
+
 		slot->target_activation = activation;
 		if (activation > 0.001f) {
 			slot->hold_remaining = slot->hold_frames;
@@ -384,7 +405,7 @@ gs_texture_t *vjlink_band_effects_render(struct vjlink_band_effects *bfx,
 	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
 		if (bfx->slots[i].enabled &&
 		    (bfx->slots[i].current_activation > 0.001f ||
-		     is_continuous_visual_slot(&bfx->slots[i]))) {
+		     continuous_slot_visible(bfx, i))) {
 			any_active = true;
 			break;
 		}
@@ -402,7 +423,7 @@ gs_texture_t *vjlink_band_effects_render(struct vjlink_band_effects *bfx,
 		if (i < 0 || i >= VJLINK_NUM_BANDS) i = oi; /* defensive */
 		struct vjlink_band_slot *slot = &bfx->slots[i];
 		if (!slot->enabled ||
-		    (!is_continuous_visual_slot(slot) &&
+		    (!continuous_slot_visible(bfx, i) &&
 		     slot->current_activation <= 0.001f))
 			continue;
 		render_band_slot(bfx, slot, input_tex);

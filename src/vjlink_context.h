@@ -200,6 +200,12 @@ struct vjlink_context {
 
     /* Pointers to active subsystems (set by compositor source) */
     struct vjlink_band_effects    *active_band_fx;
+    /* Band FX performance controls (Web UI): master switch, mute bits per
+     * band, solo band (-1 = none) and test-fire deadlines (os_gettime_ns) */
+    volatile bool                  band_fx_master_on;
+    volatile uint32_t              band_fx_mute_mask;
+    volatile int                   band_fx_solo;
+    volatile uint64_t              band_fx_test_until_ns[4];
     struct vjlink_source_triggers *active_source_triggers;
     struct vjlink_media_layers    *active_media_layers;
 

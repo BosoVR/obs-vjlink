@@ -57,6 +57,11 @@ bool vjlink_context_init(void)
 		ctx->band_edges_hz[i] = VJLINK_BAND_EDGES_DEFAULT[i];
 	ctx->band_edges_version = 0;
 	ctx->audio_sample_rate = 48000.0f;
+	ctx->band_fx_master_on = true;
+	ctx->band_fx_mute_mask = 0;
+	ctx->band_fx_solo = -1;
+	for (int i = 0; i < 4; i++)
+		ctx->band_fx_test_until_ns[i] = 0;
 	ctx->audio_auto_level = true;
 	ctx->peak_decay_rate = 0.995f;
 	strncpy(ctx->audio_response_profile, "balanced",

@@ -238,6 +238,8 @@ body.perf-low .header-fft, body.perf-low .beat-flash-overlay { display: none !im
 .band-effects-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
 .bcard { --c: var(--text); background: var(--panel); border: 1px solid var(--line); border-top: 3px solid var(--c); border-radius: 12px; padding: var(--pad); display: grid; gap: 12px; align-content: start; min-width: 0; }
 .bcard.firing { box-shadow: 0 0 0 1px var(--c) inset; }
+.bcard.muted { opacity: .5; }
+.mini.on { color: var(--warn); border-color: rgba(255,180,61,.5); }
 .bhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .bhead h3 { margin: 0; font-size: 14px; color: var(--c); display: flex; align-items: center; gap: 8px; }
 .bhead .meta { font-family: var(--mono); font-size: 10px; color: var(--text-3); margin-top: 2px; }
@@ -626,7 +628,9 @@ body.midi-learn-active #blackoutBtn { outline: 1px dashed var(--warn); outline-o
       <section class="panel band-effects-panel">
         <div class="ph">
           <div><div class="pt">Band FX</div><div class="hint">Each band fires its own effect on top of the main visual when it crosses its threshold.</div></div>
-          <div class="row"><span class="pa">Preset</span>
+          <div class="row"><span class="pa">Band FX on</span>
+            <label class="switch" title="Master switch: off stops every band from firing (Test fire still works)"><input type="checkbox" id="bandFxMaster" checked onchange="setBandFxMaster(this.checked)"><span></span></label>
+            <span class="pa">Preset</span>
             <div class="seg">
               <button onclick="applyTriggerPreset('tight')">Tight</button>
               <button onclick="applyTriggerPreset('rave')">Punchy</button>
@@ -4997,9 +5001,11 @@ function renderBandEffects() {
     div.innerHTML = `
       <div class="bhead">
         <div><h3><span class="lamp" id="bandLamp_${i}"></span>${bandNames[i]}</h3><div class="meta"><span id="bandHz_${i}"></span> · ${layerLabel} layer</div></div>
-        <div class="row pro-only" style="gap:4px">
-          <button class="mini" onclick="moveBandLayer(${i}, -1)" title="Move toward the back" ${layerIdx === 0 ? 'disabled' : ''}>↓</button>
-          <button class="mini" onclick="moveBandLayer(${i}, 1)" title="Move toward the front" ${layerIdx === 3 ? 'disabled' : ''}>↑</button>
+        <div class="row" style="gap:4px">
+          <button class="mini" id="bandSolo_${i}" onclick="toggleBandSolo(${i})" title="Only this band fires">SOLO</button>
+          <button class="mini" id="bandMute_${i}" onclick="toggleBandMute(${i})" title="Stop this band from firing">MUTE</button>
+          <button class="mini pro-only" onclick="moveBandLayer(${i}, -1)" title="Move toward the back" ${layerIdx === 0 ? 'disabled' : ''}>↓</button>
+          <button class="mini pro-only" onclick="moveBandLayer(${i}, 1)" title="Move toward the front" ${layerIdx === 3 ? 'disabled' : ''}>↑</button>
         </div>
       </div>
       <div class="field"><span class="lbl">Effect</span>
@@ -5035,7 +5041,10 @@ function renderBandEffects() {
       </div>
       <div class="field"><div class="lbl"><span>Activation</span><span class="v" id="bandActVal_${i}">0%</span></div>
         <div class="activation-bar-wrap"><div class="activation-bar" id="bandActBar_${i}"></div></div></div>
-      <button class="btn sm" onclick="renderBandParams(${i});renderParamTabs()" ${slot.effect ? '' : 'disabled'}>Edit effect parameters</button>`;
+      <div class="row">
+        <button class="btn sm grow" onclick="renderBandParams(${i});renderParamTabs()" ${slot.effect ? '' : 'disabled'}>Edit effect parameters</button>
+        <button class="btn sm" onclick="testBandEffect(${i})" ${slot.effect ? '' : 'disabled'} title="Fire this band once at full intensity, without music">Test fire</button>
+      </div>`;
     grid.appendChild(div);
 
     const sel = document.getElementById('bandEffect_' + i);
@@ -5047,6 +5056,7 @@ function renderBandEffects() {
     `<span class="chip" style="color:${bandInfo[i].color};border-color:${bandInfo[i].color}">${bandNames[i]}</span>`).join('<span class="faint">→</span>');
 
   grid.querySelectorAll('input[type=range]').forEach(rangeFill);
+  syncBandFxControlUi();
   syncBandEdgesUi();
   setTimeout(() => { updateThresholdLines(); [0, 1, 2, 3].forEach(drawBandEnvelope); }, 0);
 }
@@ -8853,6 +8863,7 @@ updateState = function(state) {
   _origUpdateState_desk(state);
   if (typeof state.spectrum_bin_hz === 'number' && state.spectrum_bin_hz > 1) spectrumBinHz = state.spectrum_bin_hz;
   applyBandEdgesFromState(state, false);
+  if (state.band_effects) applyBandFxControl(state.band_effects, false);
   const top = document.getElementById('topBpm');
   if (top) top.textContent = (state.bpm || 0) > 1 ? state.bpm.toFixed(1) : '---';
   const levels = [state.band_bass || 0, state.band_lowmid || 0, state.band_highmid || 0, state.band_treble || 0];
@@ -8870,6 +8881,54 @@ updateState = function(state) {
     if (lamps[i]) lamps[i].style.background = firing ? SPEC_BAND_COLORS[i] : '';
   }
 };
+
+/* --- Band FX performance controls (plugin: SetBandFxControl /
+ * TestBandEffect, reported back in GetState band_effects). Not saved:
+ * after an OBS restart every band is live again. */
+let bandFxControl = { master: true, mute_mask: 0, solo: -1 };
+let bandFxControlLocalUntil = 0;
+function syncBandFxControlUi() {
+  const master = document.getElementById('bandFxMaster');
+  if (master) master.checked = !!bandFxControl.master;
+  for (let i = 0; i < 4; i++) {
+    const muted = !!(bandFxControl.mute_mask & (1 << i));
+    const solo = bandFxControl.solo === i;
+    const silent = !bandFxControl.master || muted || (bandFxControl.solo >= 0 && !solo);
+    const m = document.getElementById('bandMute_' + i); if (m) m.classList.toggle('on', muted);
+    const so = document.getElementById('bandSolo_' + i); if (so) so.classList.toggle('on', solo);
+    const card = document.getElementById('bandCard_' + i); if (card) card.classList.toggle('muted', silent);
+  }
+}
+async function sendBandFxControl(payload) {
+  bandFxControlLocalUntil = Date.now() + 1200;
+  syncBandFxControlUi();
+  const resp = unwrapResponseData(await sendRequest('SetBandFxControl', payload));
+  if (resp && resp.success) applyBandFxControl(resp, true);
+}
+function applyBandFxControl(d, force) {
+  if (!d || typeof d.master !== 'boolean') return;
+  if (!force && Date.now() < bandFxControlLocalUntil) return;
+  bandFxControl = { master: d.master, mute_mask: +d.mute_mask || 0, solo: Number.isFinite(+d.solo) ? +d.solo : -1 };
+  syncBandFxControlUi();
+}
+function setBandFxMaster(on) {
+  bandFxControl.master = !!on;
+  sendBandFxControl({ master: !!on });
+}
+function toggleBandMute(i) {
+  const muted = !(bandFxControl.mute_mask & (1 << i));
+  bandFxControl.mute_mask = muted ? (bandFxControl.mute_mask | (1 << i)) : (bandFxControl.mute_mask & ~(1 << i));
+  sendBandFxControl({ mute_band: i, mute: muted });
+}
+function toggleBandSolo(i) {
+  bandFxControl.solo = bandFxControl.solo === i ? -1 : i;
+  sendBandFxControl({ solo: bandFxControl.solo });
+}
+async function testBandEffect(i) {
+  const lamp = document.getElementById('bandLamp_' + i);
+  if (lamp) { lamp.classList.add('on'); setTimeout(() => lamp.classList.remove('on'), 400); }
+  await sendRequest('TestBandEffect', { band: i, duration_ms: 400 });
+}
 
 /* --- Logo workshop: it stores the mesh path it sent to OBS */
 window.addEventListener('storage', e => {

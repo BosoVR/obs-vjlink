@@ -335,6 +335,15 @@ static void set_band_edges_fields(obs_data_t *data, struct vjlink_context *ctx)
 	}
 }
 
+/* Band FX performance controls as plain fields: master (bool),
+ * mute_mask (bits per band), solo (-1 = none) */
+static void set_band_fx_control_fields(obs_data_t *data, struct vjlink_context *ctx)
+{
+	obs_data_set_bool(data, "master", ctx->band_fx_master_on);
+	obs_data_set_int(data, "mute_mask", (long long)ctx->band_fx_mute_mask);
+	obs_data_set_int(data, "solo", ctx->band_fx_solo);
+}
+
 static void handle_get_state(obs_data_t *request_data,
                                obs_data_t *response_data, void *priv)
 {
@@ -539,6 +548,7 @@ static void handle_get_state(obs_data_t *request_data,
 			obs_data_set_double(band_fx_data, key,
 			     (double)ctx->active_band_fx->slots[i].target_activation);
 		}
+		set_band_fx_control_fields(band_fx_data, ctx);
 		obs_data_set_obj(response_data, "band_effects", band_fx_data);
 		obs_data_release(band_fx_data);
 	}
@@ -1279,6 +1289,58 @@ static double clamp_audio_double(double value, double min_value,
 	if (value > max_value)
 		return max_value;
 	return value;
+}
+
+/* SetBandFxControl { master?: bool, mute_band?: 0-3, mute?: bool,
+ * solo?: -1..3 }. Performance switches; they are not saved, so a restart
+ * always comes back with every band live. */
+static void handle_set_band_fx_control(obs_data_t *request_data,
+                                       obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	struct vjlink_context *ctx = vjlink_get_context();
+	if (obs_data_has_user_value(request_data, "master"))
+		ctx->band_fx_master_on = obs_data_get_bool(request_data, "master");
+	if (obs_data_has_user_value(request_data, "mute_band")) {
+		int band = (int)obs_data_get_int(request_data, "mute_band");
+		if (band >= 0 && band < VJLINK_NUM_BANDS) {
+			uint32_t bit = 1u << band;
+			if (obs_data_get_bool(request_data, "mute"))
+				ctx->band_fx_mute_mask |= bit;
+			else
+				ctx->band_fx_mute_mask &= ~bit;
+		}
+	}
+	if (obs_data_has_user_value(request_data, "solo")) {
+		int solo = (int)obs_data_get_int(request_data, "solo");
+		ctx->band_fx_solo = (solo >= 0 && solo < VJLINK_NUM_BANDS) ? solo : -1;
+	}
+	obs_data_set_bool(response_data, "success", true);
+	set_band_fx_control_fields(response_data, ctx);
+}
+
+/* TestBandEffect { band: 0-3, duration_ms?: 50-3000 (default 400) }:
+ * fires the band's effect at full intensity, ignoring the threshold and
+ * master / mute / solo, so it can be checked without music. */
+static void handle_test_band_effect(obs_data_t *request_data,
+                                    obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	struct vjlink_context *ctx = vjlink_get_context();
+	int band = (int)obs_data_get_int(request_data, "band");
+	if (band < 0 || band >= VJLINK_NUM_BANDS) {
+		obs_data_set_bool(response_data, "success", false);
+		obs_data_set_string(response_data, "error", "band must be 0-3");
+		return;
+	}
+	long long ms = obs_data_has_user_value(request_data, "duration_ms")
+		? obs_data_get_int(request_data, "duration_ms") : 400;
+	if (ms < 50) ms = 50;
+	if (ms > 3000) ms = 3000;
+	ctx->band_fx_test_until_ns[band] = os_gettime_ns() + (uint64_t)ms * 1000000ULL;
+	obs_data_set_bool(response_data, "success", true);
+	obs_data_set_int(response_data, "band", band);
+	obs_data_set_int(response_data, "duration_ms", ms);
 }
 
 /* SetBandEdges { edge0..edge4 } or { reset: true }. Missing edges keep
@@ -2128,6 +2190,10 @@ static void register_all_requests(void)
 	                 handle_set_params, NULL);
 	register_request("SetParamMappings",
 	                 handle_set_param_mappings, NULL);
+	register_request("SetBandFxControl",
+	                 handle_set_band_fx_control, NULL);
+	register_request("TestBandEffect",
+	                 handle_test_band_effect, NULL);
 	register_request("SetBandEdges",
 	                 handle_set_band_edges, NULL);
 	register_request("GetEffectAudio",
