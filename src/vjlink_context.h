@@ -245,6 +245,12 @@ struct vjlink_context {
     float            hat_onset_threshold;  /* treble transient threshold */
     float            onset_boost;          /* onset spike multiplier */
     float            beat_gate_beats;      /* beats without kick until the beat stops (0 = never) */
+    /* AudioLink crossovers in Hz: low cut, Bass|Low-Mid, Low-Mid|High-Mid,
+     * High-Mid|Treble, high cut. Written whole, then the version is bumped;
+     * each audio engine re-maps its FFT bins when it sees a new version. */
+    float            band_edges_hz[5];
+    volatile long    band_edges_version;
+    volatile float   audio_sample_rate;    /* of the engine driving the analysis */
     float            peak_decay_rate;      /* peak meter decay per FFT hop */
     char             audio_response_profile[32]; /* raw/punchy/balanced/smooth/manual */
     int              palette_id;           /* 0=Default 1=Hardtechno 2=Rawstyle 3=Acid 4=Cyber 5=Mono */

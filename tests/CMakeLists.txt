@@ -2,6 +2,7 @@ add_executable(vjlink-core-regressions
     core_regressions.c
     ../src/state/state_recovery.c
     ../src/audio/manual_bpm_mailbox.c
+    ../src/audio/band_edges.c
     ../src/controls/pending_param_queue.c
     ../src/rendering/effect_load_guard.c
     ../src/rendering/strobe_limiter.c

@@ -55,6 +55,7 @@ set(VJLINK_SOURCES
     # Audio
     src/audio/audio_engine.c
     src/audio/manual_bpm_mailbox.c
+    src/audio/band_edges.c
     src/audio/audio_texture.c
     src/audio/bpm_detector.c
     src/audio/kissfft/kiss_fft.c

@@ -9,6 +9,7 @@
 #include "controls/osc_sender.h"
 #include "rendering/media_layer.h"
 #include "state/vjlink_state.h"
+#include "audio/band_edges.h"
 #include "presets/cjson/cJSON.h"
 #include <obs-module.h>
 #include <util/platform.h>
@@ -323,6 +324,17 @@ static void handle_blackout(obs_data_t *request_data,
 	obs_data_set_bool(response_data, "blackout", vjlink_is_blackout());
 }
 
+/* AudioLink crossovers as edge0..edge4 (Hz). Plain number fields:
+ * number arrays do not survive the obs_data round trip. */
+static void set_band_edges_fields(obs_data_t *data, struct vjlink_context *ctx)
+{
+	char key[16];
+	for (int i = 0; i < VJLINK_BAND_EDGE_COUNT; i++) {
+		snprintf(key, sizeof(key), "edge%d", i);
+		obs_data_set_double(data, key, (double)ctx->band_edges_hz[i]);
+	}
+}
+
 static void handle_get_state(obs_data_t *request_data,
                                obs_data_t *response_data, void *priv)
 {
@@ -483,7 +495,12 @@ static void handle_get_state(obs_data_t *request_data,
 		}
 		spec[VJLINK_SPECTRUM_BINS * 2] = '\0';
 		obs_data_set_string(response_data, "spectrum", spec);
+		/* Spectrum bin b covers FFT bins 512^(b/64)..512^((b+1)/64):
+		 * Hz = spectrum_bin_hz * 512^(b/64) */
+		obs_data_set_double(response_data, "spectrum_bin_hz",
+		                    (double)ctx->audio_sample_rate / VJLINK_FFT_SIZE);
 	}
+	set_band_edges_fields(response_data, ctx);
 	{
 		bool osc_on = false;
 		char osc_host[64];
@@ -1262,6 +1279,32 @@ static double clamp_audio_double(double value, double min_value,
 	if (value > max_value)
 		return max_value;
 	return value;
+}
+
+/* SetBandEdges { edge0..edge4 } or { reset: true }. Missing edges keep
+ * their current value; the plugin sanitizes order and spacing and answers
+ * with the edges it really uses. */
+static void handle_set_band_edges(obs_data_t *request_data,
+                                  obs_data_t *response_data, void *priv)
+{
+	UNUSED_PARAMETER(priv);
+	struct vjlink_context *ctx = vjlink_get_context();
+	if (obs_data_get_bool(request_data, "reset")) {
+		vjlink_state_set_band_edges(NULL);
+	} else {
+		double edges[VJLINK_BAND_EDGE_COUNT];
+		char key[16];
+		for (int i = 0; i < VJLINK_BAND_EDGE_COUNT; i++) {
+			snprintf(key, sizeof(key), "edge%d", i);
+			edges[i] = obs_data_has_user_value(request_data, key)
+				? obs_data_get_double(request_data, key)
+				: (double)ctx->band_edges_hz[i];
+		}
+		vjlink_state_set_band_edges(edges);
+	}
+	vjlink_state_request_save();
+	obs_data_set_bool(response_data, "success", true);
+	set_band_edges_fields(response_data, ctx);
 }
 
 static void handle_set_audio_response(obs_data_t *request_data,
@@ -2085,6 +2128,8 @@ static void register_all_requests(void)
 	                 handle_set_params, NULL);
 	register_request("SetParamMappings",
 	                 handle_set_param_mappings, NULL);
+	register_request("SetBandEdges",
+	                 handle_set_band_edges, NULL);
 	register_request("GetEffectAudio",
 	                 handle_get_effect_audio, NULL);
 	register_request("SetEffectAudio",

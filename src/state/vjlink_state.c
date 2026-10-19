@@ -3,6 +3,7 @@
 #include "../vjlink_context.h"
 #include "presets/cjson/cJSON.h"
 #include "rendering/audio_routing.h"
+#include "audio/band_edges.h"
 
 #include <obs-module.h>
 #include <util/platform.h>
@@ -77,6 +78,8 @@ static void set_default_state(void)
 	g_state.onset_boost = 1.0;
 	g_state.peak_decay_rate = 0.995;
 	g_state.beat_gate_beats = 2.0;
+	for (int i = 0; i < VJLINK_BAND_EDGE_COUNT; i++)
+		g_state.band_edges[i] = VJLINK_BAND_EDGES_DEFAULT[i];
 }
 
 static double clamp_double(double value, double min_value, double max_value)
@@ -116,6 +119,23 @@ static void apply_audio_response_to_context(void)
 	                                           0.80, 0.9999);
 	ctx->beat_gate_beats = (float)clamp_double(g_state.beat_gate_beats,
 	                                           0.0, 16.0);
+
+	/* Crossovers: write the whole array, then bump the version so the
+	 * audio engines re-map their FFT bins (only when something changed) */
+	float edges[VJLINK_BAND_EDGE_COUNT];
+	for (int i = 0; i < VJLINK_BAND_EDGE_COUNT; i++)
+		edges[i] = (float)g_state.band_edges[i];
+	vjlink_band_edges_sanitize(edges, edges);
+	bool edges_changed = false;
+	for (int i = 0; i < VJLINK_BAND_EDGE_COUNT; i++) {
+		g_state.band_edges[i] = edges[i];
+		if (ctx->band_edges_hz[i] != edges[i]) {
+			ctx->band_edges_hz[i] = edges[i];
+			edges_changed = true;
+		}
+	}
+	if (edges_changed)
+		ctx->band_edges_version++;
 }
 
 static void build_legacy_state_path(char *out, size_t out_size)
@@ -312,6 +332,11 @@ static cJSON *state_to_json(void)
 		                         g_state.peak_decay_rate);
 		cJSON_AddNumberToObject(audio_response, "beat_gate_beats",
 		                         g_state.beat_gate_beats);
+		cJSON *edges = cJSON_AddArrayToObject(audio_response,
+		                                      "band_edges");
+		for (int i = 0; edges && i < VJLINK_BAND_EDGE_COUNT; i++)
+			cJSON_AddItemToArray(edges, cJSON_CreateNumber(
+				g_state.band_edges[i]));
 	}
 
 	cJSON *chain = cJSON_AddArrayToObject(root, "chain");
@@ -501,6 +526,15 @@ static void parse_state(cJSON *root)
 		item = cJSON_GetObjectItem(audio_response, "beat_gate_beats");
 		if (cJSON_IsNumber(item))
 			g_state.beat_gate_beats = item->valuedouble;
+		item = cJSON_GetObjectItem(audio_response, "band_edges");
+		if (cJSON_IsArray(item) &&
+		    cJSON_GetArraySize(item) == VJLINK_BAND_EDGE_COUNT) {
+			for (int i = 0; i < VJLINK_BAND_EDGE_COUNT; i++) {
+				cJSON *edge = cJSON_GetArrayItem(item, i);
+				if (cJSON_IsNumber(edge))
+					g_state.band_edges[i] = edge->valuedouble;
+			}
+		}
 	}
 
 	cJSON *chain = cJSON_GetObjectItem(root, "chain");
@@ -1236,5 +1270,16 @@ void vjlink_state_set_beat_gate(double beats)
 		vjlink_state_init();
 
 	g_state.beat_gate_beats = clamp_double(beats, 0.0, 16.0);
+	apply_audio_response_to_context();
+}
+
+void vjlink_state_set_band_edges(const double *edges)
+{
+	if (!g_initialized)
+		vjlink_state_init();
+
+	for (int i = 0; i < VJLINK_BAND_EDGE_COUNT; i++)
+		g_state.band_edges[i] = edges ? edges[i]
+		                              : VJLINK_BAND_EDGES_DEFAULT[i];
 	apply_audio_response_to_context();
 }

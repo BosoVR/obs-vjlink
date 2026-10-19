@@ -1,5 +1,6 @@
 #include "state/state_recovery.h"
 #include "audio/manual_bpm_mailbox.h"
+#include "audio/band_edges.h"
 #include "controls/pending_param_queue.h"
 #include "rendering/effect_load_guard.h"
 #include "rendering/strobe_limiter.h"
@@ -245,6 +246,51 @@ static bool test_audio_routing_survives_save(void)
 	return true;
 }
 
+static bool test_band_edges_stay_ordered_and_audible(void)
+{
+	float out[VJLINK_BAND_EDGE_COUNT];
+
+	/* Defaults pass through unchanged */
+	vjlink_band_edges_sanitize(VJLINK_BAND_EDGES_DEFAULT, out);
+	for (int i = 0; i < VJLINK_BAND_EDGE_COUNT; i++)
+		CHECK(out[i] == VJLINK_BAND_EDGES_DEFAULT[i],
+		      "default band edges must not change");
+
+	/* Crossed, out-of-range and too-close edges get sorted out */
+	const float messy[VJLINK_BAND_EDGE_COUNT] = { 2.0f, 500.0f, 400.0f, 401.0f, 99999.0f };
+	vjlink_band_edges_sanitize(messy, out);
+	CHECK(out[0] >= VJLINK_BAND_EDGE_MIN_HZ && out[4] <= VJLINK_BAND_EDGE_MAX_HZ,
+	      "band edges must stay in the audible range");
+	for (int i = 1; i < VJLINK_BAND_EDGE_COUNT; i++)
+		CHECK(out[i] >= out[i - 1] * VJLINK_BAND_EDGE_MIN_RATIO * 0.999f,
+		      "band edges must ascend with a minimum spacing");
+
+	/* Everything pushed against the top still leaves four bands */
+	const float top[VJLINK_BAND_EDGE_COUNT] = { 20000.0f, 20000.0f, 20000.0f, 20000.0f, 20000.0f };
+	vjlink_band_edges_sanitize(top, out);
+	CHECK(out[4] <= VJLINK_BAND_EDGE_MAX_HZ && out[0] < out[1] && out[3] < out[4],
+	      "edges crowded at the top must still form four bands");
+
+	/* NaN falls back to the defaults */
+	const float bad[VJLINK_BAND_EDGE_COUNT] = { 20.0f, NAN, 900.0f, 4000.0f, 12000.0f };
+	vjlink_band_edges_sanitize(bad, out);
+	CHECK(out[1] == VJLINK_BAND_EDGES_DEFAULT[1], "NaN edges must fall back to defaults");
+
+	/* Bins: defaults at 48 kHz match the old fixed ranges, never overlap */
+	int lo[4], hi[4];
+	vjlink_band_edges_to_bins(VJLINK_BAND_EDGES_DEFAULT, 48000.0f, 2048, lo, hi);
+	CHECK(lo[0] == 1 && hi[0] == 9 && lo[1] == 10 && hi[3] == 511,
+	      "default edges must map to the expected FFT bins");
+	for (int b = 1; b < 4; b++)
+		CHECK(lo[b] > hi[b - 1] && hi[b] >= lo[b], "band bins must not overlap");
+	/* Moving the bass edge up moves the bins with it */
+	const float wide_bass[VJLINK_BAND_EDGE_COUNT] = { 20.0f, 400.0f, 984.0f, 3984.0f, 12000.0f };
+	int lo2[4], hi2[4];
+	vjlink_band_edges_to_bins(wide_bass, 48000.0f, 2048, lo2, hi2);
+	CHECK(hi2[0] > hi[0] && lo2[1] == hi2[0] + 1, "a higher bass edge must widen the bass band");
+	return true;
+}
+
 int main(void)
 {
 	if (!test_state_recovers_backup_after_interrupted_rotation() ||
@@ -253,7 +299,8 @@ int main(void)
 	    !test_strobe_limit_clamps_existing_rate() ||
 	    !test_failed_effect_load_waits_for_source_change() ||
 	    !test_audio_input_routing() ||
-	    !test_audio_routing_survives_save())
+	    !test_audio_routing_survives_save() ||
+	    !test_band_edges_stay_ordered_and_audible())
 		return 1;
 	puts("All core regression tests passed.");
 	return 0;

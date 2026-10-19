@@ -2,6 +2,7 @@
 #include "audio_engine.h"
 #include "bpm_detector.h"
 #include "kiss_fft.h"
+#include "band_edges.h"
 #include "../vjlink_context.h"
 #include <math.h>
 #include <string.h>
@@ -75,6 +76,7 @@ struct vjlink_audio_engine {
 	 * so at 44.1 kHz every band sat ~9 % too high) */
 	int              band_lo[VJLINK_NUM_BANDS];
 	int              band_hi[VJLINK_NUM_BANDS];
+	long             band_edges_version; /* ctx version the bins were built for */
 	float            hop_dt;            /* seconds per analysis hop */
 
 	/* Auto-level: per-band dynamic range tracking */
@@ -138,6 +140,26 @@ static float db_to_normalized(float rms_val)
 	return normalized;
 }
 
+/* Re-map the band FFT bins when the crossovers in the context changed
+ * (SetBandEdges). Runs on the audio thread; the context array is written
+ * whole before its version is bumped, and a torn read is re-done on the
+ * next hop because the version is read before the array. */
+static void update_band_bins(struct vjlink_audio_engine *engine, bool force)
+{
+	struct vjlink_context *ctx = vjlink_get_context();
+	long version = ctx->band_edges_version;
+	if (!force && version == engine->band_edges_version)
+		return;
+	float edges[VJLINK_BAND_EDGE_COUNT];
+	for (int k = 0; k < VJLINK_BAND_EDGE_COUNT; k++)
+		edges[k] = ctx->band_edges_hz[k];
+	vjlink_band_edges_sanitize(edges, edges);
+	float sr = engine->sample_rate ? (float)engine->sample_rate : 48000.0f;
+	vjlink_band_edges_to_bins(edges, sr, VJLINK_FFT_SIZE,
+	                          engine->band_lo, engine->band_hi);
+	engine->band_edges_version = version;
+}
+
 struct vjlink_audio_engine *vjlink_audio_engine_create(uint32_t sample_rate)
 {
 	struct vjlink_audio_engine *engine = calloc(1, sizeof(*engine));
@@ -159,25 +181,11 @@ struct vjlink_audio_engine *vjlink_audio_engine_create(uint32_t sample_rate)
 	/* Precompute Hann window */
 	compute_hann_window(engine->window, VJLINK_FFT_SIZE);
 
-	/* Band edges in Hz -> FFT bins for this sample rate */
+	/* Band edges in Hz (user-adjustable crossovers) -> FFT bins for this
+	 * sample rate */
 	{
-		static const float edges[VJLINK_NUM_BANDS + 1] = {
-			20.0f, 234.0f, 984.0f, 3984.0f, 12000.0f
-		};
-		int half = VJLINK_FFT_SIZE / 2;
 		float sr = sample_rate > 0 ? (float)sample_rate : 48000.0f;
-		int prev_hi = 0;
-		for (int b = 0; b < VJLINK_NUM_BANDS; b++) {
-			int lo = (int)(edges[b] * VJLINK_FFT_SIZE / sr + 0.5f);
-			int hi = (int)(edges[b + 1] * VJLINK_FFT_SIZE / sr + 0.5f) - 1;
-			if (lo <= prev_hi) lo = prev_hi + 1;
-			if (lo < 1) lo = 1;
-			if (hi > half) hi = half;
-			if (hi < lo) hi = lo;
-			engine->band_lo[b] = lo;
-			engine->band_hi[b] = hi;
-			prev_hi = hi;
-		}
+		update_band_bins(engine, true);
 		engine->hop_dt = (float)VJLINK_FFT_HOP / sr;
 	}
 
@@ -815,6 +823,14 @@ void vjlink_audio_engine_process(struct vjlink_audio_engine *engine,
 {
 	if (!engine || !data || frames == 0 || channels == 0)
 		return;
+
+	update_band_bins(engine, false);
+	{
+		struct vjlink_context *ctx = vjlink_get_context();
+		if (ctx->audio_owner == engine || ctx->audio_owner == NULL)
+			ctx->audio_sample_rate = engine->sample_rate
+				? (float)engine->sample_rate : 48000.0f;
+	}
 
 	/* Manual tempo (TapBPM / SetBPM) arrives through a mailbox and is
 	 * applied here on the audio thread, by the engine that drives the

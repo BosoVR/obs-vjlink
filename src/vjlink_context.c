@@ -1,5 +1,6 @@
 #include "vjlink_context.h"
 #include "rendering/strobe_limiter.h"
+#include "audio/band_edges.h"
 #include <string.h>
 #include <math.h>
 #include <obs-module.h>
@@ -52,6 +53,10 @@ bool vjlink_context_init(void)
 	ctx->onset_boost = 1.0f;
 	ctx->beat_gate_beats = 2.0f;
 	ctx->beat_active = 0.0f;
+	for (int i = 0; i < VJLINK_BAND_EDGE_COUNT; i++)
+		ctx->band_edges_hz[i] = VJLINK_BAND_EDGES_DEFAULT[i];
+	ctx->band_edges_version = 0;
+	ctx->audio_sample_rate = 48000.0f;
 	ctx->audio_auto_level = true;
 	ctx->peak_decay_rate = 0.995f;
 	strncpy(ctx->audio_response_profile, "balanced",
