@@ -291,6 +291,37 @@ static bool test_band_edges_stay_ordered_and_audible(void)
 	return true;
 }
 
+static bool test_spectrum_bars_each_read_their_own_frequency(void)
+{
+	/* Magnitude = bin index, so a bar's value tells which frequency it read */
+	static float mags[1025];
+	for (int k = 0; k < 1025; k++)
+		mags[k] = (float)k;
+
+	float prev = -1.0f;
+	for (int b = 0; b < 64; b++) {
+		float v = vjlink_spectrum_bar_magnitude(mags, 1024, b, 64);
+		CHECK(v > prev, "every spectrum bar must read a higher frequency than the one before");
+		prev = v;
+	}
+
+	/* A wide bar still shows the loudest bin of its range */
+	for (int k = 0; k < 1025; k++)
+		mags[k] = 0.0f;
+	mags[300] = 0.9f;
+	float hit = 0.0f;
+	for (int b = 0; b < 64; b++) {
+		float v = vjlink_spectrum_bar_magnitude(mags, 1024, b, 64);
+		if (v > hit)
+			hit = v;
+	}
+	CHECK(hit > 0.89f, "a peak inside a wide bar must not be lost");
+	CHECK(vjlink_spectrum_bar_magnitude(NULL, 1024, 0, 64) == 0.0f &&
+	      vjlink_spectrum_bar_magnitude(mags, 1024, 64, 64) == 0.0f,
+	      "invalid spectrum bar requests must return 0");
+	return true;
+}
+
 int main(void)
 {
 	if (!test_state_recovers_backup_after_interrupted_rotation() ||
@@ -300,7 +331,8 @@ int main(void)
 	    !test_failed_effect_load_waits_for_source_change() ||
 	    !test_audio_input_routing() ||
 	    !test_audio_routing_survives_save() ||
-	    !test_band_edges_stay_ordered_and_audible())
+	    !test_band_edges_stay_ordered_and_audible() ||
+	    !test_spectrum_bars_each_read_their_own_frequency())
 		return 1;
 	puts("All core regression tests passed.");
 	return 0;

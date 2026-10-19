@@ -44,6 +44,49 @@ void vjlink_band_edges_sanitize(const float in[VJLINK_BAND_EDGE_COUNT],
 		out[k] = e[k];
 }
 
+float vjlink_spectrum_bar_magnitude(const float *magnitudes, int half,
+                                    int bar, int bars)
+{
+	if (!magnitudes || half < 2 || bars < 1 || bar < 0 || bar >= bars)
+		return 0.0f;
+	float lo = powf(512.0f, (float)bar / bars);
+	float hi = powf(512.0f, (float)(bar + 1) / bars);
+	if (hi > (float)(half - 1))
+		hi = (float)(half - 1);
+	if (lo > hi)
+		lo = hi;
+
+	if (hi - lo < 1.0f) {
+		/* Narrower than one FFT bin: sample at the bar's center */
+		float c = sqrtf(lo * hi);
+		int k0 = (int)c;
+		if (k0 < 1)
+			k0 = 1;
+		if (k0 > half - 2)
+			k0 = half - 2;
+		float t = c - (float)k0;
+		if (t < 0.0f)
+			t = 0.0f;
+		if (t > 1.0f)
+			t = 1.0f;
+		return magnitudes[k0] * (1.0f - t) + magnitudes[k0 + 1] * t;
+	}
+
+	int k_lo = (int)ceilf(lo);
+	int k_hi = (int)floorf(hi);
+	if (k_lo < 1)
+		k_lo = 1;
+	if (k_hi < k_lo)
+		k_hi = k_lo;
+	if (k_hi > half - 1)
+		k_hi = half - 1;
+	float peak = 0.0f;
+	for (int k = k_lo; k <= k_hi; k++)
+		if (magnitudes[k] > peak)
+			peak = magnitudes[k];
+	return peak;
+}
+
 void vjlink_band_edges_to_bins(const float edges[VJLINK_BAND_EDGE_COUNT],
                                float sample_rate, int fft_size,
                                int lo[VJLINK_BAND_EDGE_COUNT - 1],

@@ -652,15 +652,10 @@ static void write_audio_texture(struct vjlink_audio_engine *engine)
 		float gain = ctx->audio_master_gain;
 		if (gain < 0.01f) gain = 0.01f;
 		for (int b = 0; b < VJLINK_SPECTRUM_BINS; b++) {
-			int lo = (int)(powf(512.0f, (float)b / VJLINK_SPECTRUM_BINS));
-			int hi = (int)(powf(512.0f, (float)(b + 1) / VJLINK_SPECTRUM_BINS));
-			if (lo < 1) lo = 1;
-			if (hi <= lo) hi = lo + 1;
-			if (hi > half) hi = half;
-			float peak = 0.0f;
-			for (int k = lo; k < hi; k++)
-				if (engine->fft_magnitudes[k] > peak)
-					peak = engine->fft_magnitudes[k];
+			/* Every bar reads its own frequency (low bars are narrower
+			 * than one FFT bin and used to repeat the same bin) */
+			float peak = vjlink_spectrum_bar_magnitude(
+				engine->fft_magnitudes, half, b, VJLINK_SPECTRUM_BINS);
 			/* Treble needs a tilt like the band gains (pink noise) */
 			float tilt = 1.0f + 4.0f * (float)b / VJLINK_SPECTRUM_BINS;
 			ctx->spectrum[b] = db_to_normalized(peak * tilt * gain);
