@@ -118,8 +118,11 @@ float4 PSHardtechnoStrobe(VertInOut vert_in) : TARGET
     float activation = saturate(max(max(reactor, band_activation), max(transient * 0.75, pad)));
 
     float phase = frac(time * rate + beat_1_16 * 0.12);
-    float gate = phase < saturate(pulse_width) ? 1.0 : 0.0;
-    float blackout = phase > (1.0 - saturate(black_ratio)) ? 0.0 : 1.0;
+    /* A fresh hit always opens the first flash; at 60 fps the free
+     * running rate alone decided by chance whether the kick frame lit */
+    float hit_lock = step(0.5, transient) + step(0.5, pad);
+    float gate = saturate((phase < saturate(pulse_width) ? 1.0 : 0.0) + hit_lock);
+    float blackout = (phase > (1.0 - saturate(black_ratio)) && hit_lock < 0.5) ? 0.0 : 1.0;
     float flash = saturate(activation * gate * blackout);
     float safety_value = strobe_safety > 0.001 ? strobe_safety : 1.0;
     float safety = safety_enable > 0.5 ? saturate(safety_value) : 1.0;

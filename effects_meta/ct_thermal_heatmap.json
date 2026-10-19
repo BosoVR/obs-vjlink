@@ -371,5 +371,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "temp_gain", "amount": 0.12, "curve": "punch"},
+    {"on": "snare", "param": "heat_ring", "amount": 0.3, "curve": "punch"}
   ]
 }

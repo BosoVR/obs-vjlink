@@ -352,5 +352,10 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "zoom_punch", "amount": 0.3, "curve": "punch"},
+    {"on": "snare", "param": "spike_length", "amount": 0.15, "curve": "punch"},
+    {"on": "energy", "param": "melt", "amount": 0.15, "smoothing": 0.6}
   ]
 }

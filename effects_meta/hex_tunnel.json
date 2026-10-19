@@ -60,7 +60,7 @@
                        "default":  0,
                        "min":  0,
                        "max":  2,
-                       "step":  1
+                       "step":  1, "options": ["Off", "Beat", "1/8"]
                    }
                ],
   "reactions": [

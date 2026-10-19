@@ -52,5 +52,8 @@
       "max": 2,
       "step": 0.01
     }
+  ],
+  "reactions": [
+    {"on": "snare", "param": "tracking", "amount": 0.3, "curve": "punch"}
   ]
 }

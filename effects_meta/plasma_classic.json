@@ -59,7 +59,7 @@
                        "default":  0,
                        "min":  0,
                        "max":  2,
-                       "step":  1
+                       "step":  1, "options": ["Beat", "Beat hard", "1/8"]
                    }
                ],
   "reactions": [

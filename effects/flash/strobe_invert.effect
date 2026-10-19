@@ -63,7 +63,10 @@ float4 PSStrobeInvert(VertInOut vert_in) : TARGET
     float width = clamp(pulse_width, 0.02, 0.95);
     /* strobe_rate is real Hz (matches hardtechno_strobe.flash_rate). */
     float phase = frac(beat_1_8 + time * rate * lerp(0.5, 1.5, macro_speed));
-    float pulse = phase < width ? 1.0 : 0.0;
+    /* A fresh hit always flashes: the free-running rate alone let most
+     * kicks land in the dark part of the cycle and never flash */
+    float hit_lock = step(0.5, transient) + step(0.5, pad);
+    float pulse = saturate((phase < width ? 1.0 : 0.0) + hit_lock);
 
     /* Binary inversion on beat/onset activation. */
     float safety = strobe_safety > 0.001 ? saturate(strobe_safety) : 1.0;
@@ -73,20 +76,11 @@ float4 PSStrobeInvert(VertInOut vert_in) : TARGET
 
     float3 inverted = 1.0 - src.rgb;
     float3 color = lerp(src.rgb, inverted, invert_amount);
-    float out_alpha = max(max(color.r, color.g), color.b);
-    /* HDR Reinhard polish */
-
-    float3 _vjp_c = saturate((color) / (1.0 + (color) * 0.4));
-
-    /* Saturation boost */
-
-    float _vjp_lum = dot(_vjp_c, float3(0.299, 0.587, 0.114));
-
-    _vjp_c = lerp(float3(_vjp_lum, _vjp_lum, _vjp_lum), _vjp_c, 1.18);
-
-    _vjp_c = saturate(_vjp_c);
-
-    return float4(_vjp_c, max(max(max(_vjp_c.r, _vjp_c.g), _vjp_c.b), 0.0));
+    /* Pass the picture through untouched and let the flash reach full
+     * brightness (a tonemap here dimmed the scene while idle and
+     * capped a white flash at ~70 %) */
+    color = saturate(color);
+    return float4(color, max(max(color.r, color.g), color.b));
 }
 
 technique Draw

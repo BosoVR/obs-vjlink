@@ -380,5 +380,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "disc_size", "amount": 0.12, "curve": "punch"},
+    {"on": "drop", "param": "red_amount", "amount": 0.3}
   ]
 }

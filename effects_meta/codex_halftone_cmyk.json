@@ -61,5 +61,8 @@
       "max": 1,
       "step": 0.05
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "registration", "amount": 0.25, "curve": "punch"}
   ]
 }

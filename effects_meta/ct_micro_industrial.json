@@ -370,5 +370,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "snare", "param": "text_density", "amount": 0.2, "curve": "punch"},
+    {"on": "drop", "param": "frame_amount", "amount": 0.4}
   ]
 }

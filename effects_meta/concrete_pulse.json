@@ -55,7 +55,7 @@
                        "default":  1.0,
                        "min":  0.0,
                        "max":  3.0,
-                       "step":  1.0
+                       "step":  1.0, "options": ["Beat", "Beat hard", "1/8"]
                    },
                    {
                        "name":  "bg_disable",

@@ -61,5 +61,9 @@
       "max": 1,
       "step": 0.01
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "intensity", "amount": 0.15, "curve": "punch"},
+    {"on": "energy", "param": "detail", "amount": 0.2, "smoothing": 0.6}
   ]
 }

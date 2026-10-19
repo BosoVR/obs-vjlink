@@ -57,8 +57,11 @@ float3 hsv2rgb(float3 c)
 float2 hexCell(float2 p, out float2 id)
 {
     float2 H = float2(1.0, 1.7320508);
-    float2 a = fmod(p, H) - H * 0.5;
-    float2 b = fmod(p + H * 0.5, H) - H * 0.5;
+    /* Floored modulo: HLSL fmod keeps the sign, so negative angles
+     * (the upper-left part of the tunnel) broke the hex grid */
+    float2 a = p - H * floor(p / H) - H * 0.5;
+    float2 pb = p + H * 0.5;
+    float2 b = pb - H * floor(pb / H) - H * 0.5;
     float2 ab = dot(a, a) < dot(b, b) ? a : b;
     id = p - ab;
     /* Distance to nearest hex edge */

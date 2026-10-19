@@ -13,7 +13,9 @@ onset. Curves: linear (default), punch, soft, gate, stomp.
 
 Rules used here: never speed/rotation params (time * speed would jump),
 never counts or modes, no reactions for effects that already have their
-own beat logic (strobes, flashes, spectrum/waveform, logo pulse).
+own beat logic (strobes, flashes, spectrum/waveform, logo pulse) or
+their own per-layer audio routing (code_orbit), none for Mandelbrot Zoom
+(its only free params are speed, iterations, palette and position).
 
 Usage:
     python tools/effect_reactions.py          # write into effects_meta
@@ -30,6 +32,9 @@ R = lambda on, param, amount, curve=None, smoothing=None: dict(
     on=on, param=param, amount=amount,
     **({"curve": curve} if curve else {}),
     **({"smoothing": smoothing} if smoothing is not None else {}))
+
+# The codex_* scenes share one control set (scale, detail, intensity, hue)
+GENERIC = [R("kick", "intensity", 0.15, "punch"), R("energy", "detail", 0.2, smoothing=0.6)]
 
 REACTIONS = {
     "acid_mandala": [R("kick", "spiral_warp", 0.25, "punch"), R("energy", "complexity", 0.12, smoothing=0.6), R("drop", "spiral_warp", 0.4)],
@@ -90,6 +95,41 @@ REACTIONS = {
     "voronoi": [R("kick", "edge_width", 0.15, "punch")],
     "wireframe_city": [R("kick", "fog_density", 0.15, "punch"), R("drop", "fog_density", 0.4)],
     "witch_sigil": [R("kick", "drip_amount", 0.25, "punch"), R("drop", "sigil_size", 0.2)],
+    "logo_runner": [R("kick", "logo_scale", 0.12, "punch"), R("drop", "trail", 0.5)],
+    "ct_acid_wave": [R("kick", "wave_amp", 0.2, "punch"), R("snare", "melt_amount", 0.2, "punch"), R("drop", "squelch", 0.3)],
+    "ct_acid_y2k": [R("kick", "zoom_punch", 0.3, "punch"), R("snare", "spike_length", 0.15, "punch"), R("energy", "melt", 0.15, smoothing=0.6)],
+    "ct_ascii_terminal": [R("snare", "scramble", 0.3, "punch"), R("kick", "glow_amount", 0.25, "punch")],
+    "ct_baugasm": [R("kick", "hero_size", 0.08, "punch"), R("drop", "gradient_mix", 0.4)],
+    "ct_biomorph": [R("kick", "membrane_glow", 0.15, "punch"), R("energy", "breath_amount", 0.2, smoothing=0.6)],
+    "ct_computer_vision": [R("kick", "edge_amount", 0.2, "punch"), R("snare", "scan_amount", 0.2, "punch")],
+    "ct_dreamscape": [R("kick", "bob_amount", 0.15, "punch"), R("drop", "star_amount", 0.3), R("hat", "mote_amount", 0.2)],
+    "ct_halftone": [R("snare", "dot_gain", 0.2, "punch")],
+    "ct_hyper_bloom": [R("kick", "core_intensity", 0.15, "punch"), R("energy", "halation", 0.2, smoothing=0.6)],
+    "ct_industrial": [R("kick", "ray_amount", 0.2, "punch"), R("drop", "smoke_density", 0.3)],
+    "ct_micro_industrial": [R("snare", "text_density", 0.2, "punch"), R("drop", "frame_amount", 0.4)],
+    "ct_neo_swiss": [R("kick", "disc_size", 0.12, "punch"), R("drop", "red_amount", 0.3)],
+    "ct_surreal_3d": [R("kick", "float_amount", 0.15, "punch"), R("drop", "fog_density", 0.3)],
+    "ct_thermal_heatmap": [R("kick", "temp_gain", 0.12, "punch"), R("snare", "heat_ring", 0.3, "punch")],
+    "ct_vaporwave_os": [R("kick", "floor_pulse", 0.3, "punch"), R("snare", "glitch_amount", 0.25, "punch")],
+    "ct_y2k_bubble": [R("kick", "squash_amount", 0.25, "punch"), R("hat", "sparkle", 0.3)],
+    "codex_acid_wave": [R("kick", "warp", 0.25, "punch"), R("drop", "lime_mix", 0.3)],
+    "codex_acid_y2k": [R("kick", "ripple_amount", 0.25, "punch"), R("energy", "chrome_power", 0.1, smoothing=0.6)],
+    "codex_ascii_furnace": [R("kick", "ember_glow", 0.3, "punch"), R("snare", "contrast", 0.1, "punch")],
+    "codex_baugasm_ribbon": GENERIC,
+    "codex_biomorph_cells": GENERIC,
+    "codex_cv_contours": [R("kick", "edge_gain", 0.12, "punch"), R("snare", "scan_width", 0.2, "punch")],
+    "codex_dreamscape": GENERIC,
+    "codex_halftone_bass": [R("kick", "ink_amount", 0.2, "punch")],
+    "codex_halftone_cmyk": [R("kick", "registration", 0.25, "punch")],
+    "codex_hyper_bloom": GENERIC,
+    "codex_industrial_gate": [R("kick", "gate_open", 0.25, "punch"), R("snare", "roughness", 0.2, "punch")],
+    "codex_micro_industrial": [R("kick", "accent", 0.3, "punch")],
+    "codex_neo_swiss": [R("kick", "red_weight", 0.2, "punch")],
+    "codex_surreal_orbit": GENERIC,
+    "codex_thermal_bodies": [R("kick", "contrast", 0.12, "punch"), R("energy", "body_size", 0.15, smoothing=0.6)],
+    "codex_vapor_broadcast": [R("snare", "tracking", 0.3, "punch")],
+    "codex_vapor_plaza": [R("kick", "column_height", 0.15, "punch")],
+    "codex_y2k_chrome": GENERIC,
 }
 
 SPEEDISH = ("speed", "rate", "rotation", "spin", "scroll", "fly", "flow")

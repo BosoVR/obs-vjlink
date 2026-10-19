@@ -356,5 +356,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "float_amount", "amount": 0.15, "curve": "punch"},
+    {"on": "drop", "param": "fog_density", "amount": 0.3}
   ]
 }

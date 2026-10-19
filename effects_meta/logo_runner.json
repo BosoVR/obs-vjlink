@@ -12,5 +12,9 @@
     { "name": "count", "label": "Logo Count", "type": "float", "default": 3.0, "min": 1.0, "max": 10.0, "step": 1.0 },
     { "name": "trail", "label": "Trail", "type": "float", "default": 0.3, "min": 0.0, "max": 1.0, "step": 0.01 },
     { "name": "logo_switch_speed", "label": "Logo Switch Speed", "type": "float", "default": 0.0, "min": 0.0, "max": 5.0, "step": 0.1 }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "logo_scale", "amount": 0.12, "curve": "punch"},
+    {"on": "drop", "param": "trail", "amount": 0.5}
   ]
 }

@@ -366,5 +366,10 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "bob_amount", "amount": 0.15, "curve": "punch"},
+    {"on": "drop", "param": "star_amount", "amount": 0.3},
+    {"on": "hat", "param": "mote_amount", "amount": 0.2}
   ]
 }

@@ -99,6 +99,8 @@ float4 PSTunnel(VertInOut vert_in) : TARGET
                   : (bs < 1.5 ? beat_1_4 : beat_1_8);
     float beat = 1.0 - bphase;
     beat = beat * beat * beat;
+    if (bs >= 0.5 && bs < 1.5)
+        beat *= beat; /* "Beat hard": shorter, punchier pulse */
 
     /* Camera setup: fly through tunnel — kick onset adds extra punch */
     float fly_speed = tunnel_speed * (1.0 + bass * 1.5 + kick * 0.6);
@@ -140,7 +142,10 @@ float4 PSTunnel(VertInOut vert_in) : TARGET
         float ring = ringPattern(z_local, ring_count);
 
         /* Angular ribs for stage-like tunnel structure */
-        float angle = atan2(pos.y - cam_offset.y, pos.x - cam_offset.x);
+        /* The first step starts exactly on the tunnel axis: atan2(0, 0)
+         * is NaN on the GPU and used to turn every pixel black */
+        float2 rel = pos.xy - cam_offset;
+        float angle = atan2(rel.y, rel.x + (rel.x < 0.0 ? -1e-5 : 1e-5));
         float hex = sin(angle * 6.0 + pos.z * 3.0 + time) * 0.5 + 0.5;
         float ribs = pow(0.5 + 0.5 * sin(angle * 12.0 + pos.z * 0.9 - time * 1.4), 10.0);
         float hard_ring = pow(ring, 2.5);

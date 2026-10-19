@@ -374,5 +374,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "floor_pulse", "amount": 0.3, "curve": "punch"},
+    {"on": "snare", "param": "glitch_amount", "amount": 0.25, "curve": "punch"}
   ]
 }

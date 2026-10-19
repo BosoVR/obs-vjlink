@@ -359,5 +359,8 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "snare", "param": "dot_gain", "amount": 0.2, "curve": "punch"}
   ]
 }

@@ -52,5 +52,9 @@
       "max": 3,
       "step": 0.01
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "contrast", "amount": 0.12, "curve": "punch"},
+    {"on": "energy", "param": "body_size", "amount": 0.15, "smoothing": 0.6}
   ]
 }

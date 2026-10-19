@@ -57,14 +57,19 @@ float4 PSStrobeGate(VertInOut vert_in) : TARGET
     /* Rhythmic gate: subdivide beat phase */
     float spd = max(gate_speed, 1.0) * lerp(0.75, 1.75, macro_speed);
     float phase = frac(beat_phase * spd);
-    float gate = phase < 0.48 ? 1.0 : 0.0;
+    /* Open on the beat, closed in the second half of every slice (it
+     * used to be closed right on the kick) */
+    float gate = phase >= 0.5 ? 1.0 : 0.0;
 
+    /* Gate while the bass is playing, not only for the ~50 ms after a
+     * hit, so it chops the picture through the whole groove and stops
+     * in a breakdown */
     float transient = max(kick_onset, max(snare_onset * 0.5, hat_onset * 0.35));
+    float groove = smoothstep(0.12, 0.45, bands.x);
     float pad = pad_trigger * max(0.25, pad_velocity);
-    float reactor = saturate(max(band_activation, max(transient, pad)) * max(audio_drive, 0.0) *
-        lerp(0.75, 1.5, macro_energy));
+    float reactor = saturate(max(band_activation, max(max(transient, groove), pad)) *
+        max(audio_drive, 0.0) * lerp(0.75, 1.5, macro_energy));
 
-    /* Only gate when band/onset/pad is active. */
     float safety = strobe_safety > 0.001 ? saturate(strobe_safety) : 1.0;
     float strength = gate * reactor *
         ( intensity > 0.01 ? saturate(intensity) : 1.0 ) *
@@ -72,20 +77,11 @@ float4 PSStrobeGate(VertInOut vert_in) : TARGET
 
     /* Darken image when gate is closed */
     float3 color = src.rgb * (1.0 - strength * 0.9);
-    float out_alpha = max(max(color.r, color.g), color.b);
-    /* HDR Reinhard polish */
-
-    float3 _vjp_c = saturate((color) / (1.0 + (color) * 0.4));
-
-    /* Saturation boost */
-
-    float _vjp_lum = dot(_vjp_c, float3(0.299, 0.587, 0.114));
-
-    _vjp_c = lerp(float3(_vjp_lum, _vjp_lum, _vjp_lum), _vjp_c, 1.18);
-
-    _vjp_c = saturate(_vjp_c);
-
-    return float4(_vjp_c, max(max(max(_vjp_c.r, _vjp_c.g), _vjp_c.b), 0.0));
+    /* Pass the picture through untouched and let the flash reach full
+     * brightness (a tonemap here dimmed the scene while idle and
+     * capped a white flash at ~70 %) */
+    color = saturate(color);
+    return float4(color, max(max(color.r, color.g), color.b));
 }
 
 technique Draw

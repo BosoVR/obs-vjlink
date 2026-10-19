@@ -52,5 +52,8 @@
       "max": 1,
       "step": 0.01
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "column_height", "amount": 0.15, "curve": "punch"}
   ]
 }

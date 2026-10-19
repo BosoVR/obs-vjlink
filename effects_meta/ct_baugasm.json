@@ -351,5 +351,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "hero_size", "amount": 0.08, "curve": "punch"},
+    {"on": "drop", "param": "gradient_mix", "amount": 0.4}
   ]
 }

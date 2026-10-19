@@ -380,5 +380,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "ray_amount", "amount": 0.2, "curve": "punch"},
+    {"on": "drop", "param": "smoke_density", "amount": 0.3}
   ]
 }

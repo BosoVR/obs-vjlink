@@ -52,5 +52,8 @@
       "max": 1,
       "step": 0.01
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "accent", "amount": 0.3, "curve": "punch"}
   ]
 }

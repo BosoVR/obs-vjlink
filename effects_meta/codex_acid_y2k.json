@@ -61,5 +61,9 @@
       "max": 2,
       "step": 0.05
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "ripple_amount", "amount": 0.25, "curve": "punch"},
+    {"on": "energy", "param": "chrome_power", "amount": 0.1, "smoothing": 0.6}
   ]
 }

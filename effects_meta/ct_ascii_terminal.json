@@ -362,5 +362,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "snare", "param": "scramble", "amount": 0.3, "curve": "punch"},
+    {"on": "kick", "param": "glow_amount", "amount": 0.25, "curve": "punch"}
   ]
 }

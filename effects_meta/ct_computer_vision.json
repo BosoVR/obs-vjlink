@@ -381,5 +381,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "edge_amount", "amount": 0.2, "curve": "punch"},
+    {"on": "snare", "param": "scan_amount", "amount": 0.2, "curve": "punch"}
   ]
 }

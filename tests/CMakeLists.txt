@@ -33,6 +33,24 @@ else()
     message(STATUS "Node.js not found: skipping Web UI regression test")
 endif()
 
+find_program(PYTHON_EXECUTABLE NAMES python3 python)
+if(PYTHON_EXECUTABLE)
+    add_test(
+        NAME vjlink-effect-system-audit
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/effect_audit.py"
+    )
+    add_test(
+        NAME vjlink-effect-reactions-current
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/effect_reactions.py" --check
+    )
+    add_test(
+        NAME vjlink-embedded-effect-meta-current
+        COMMAND "${PYTHON_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/gen_ui_effect_meta.py" --check
+    )
+else()
+    message(STATUS "Python not found: skipping effect metadata checks")
+endif()
+
 if(WIN32)
     set(POWERSHELL_EXECUTABLE "$ENV{SystemRoot}/System32/WindowsPowerShell/v1.0/powershell.exe")
     if(NOT EXISTS "${POWERSHELL_EXECUTABLE}")

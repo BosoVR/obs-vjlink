@@ -342,5 +342,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "core_intensity", "amount": 0.15, "curve": "punch"},
+    {"on": "energy", "param": "halation", "amount": 0.2, "smoothing": 0.6}
   ]
 }

@@ -70,5 +70,9 @@
       "max": 1,
       "step": 0.05
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "ember_glow", "amount": 0.3, "curve": "punch"},
+    {"on": "snare", "param": "contrast", "amount": 0.1, "curve": "punch"}
   ]
 }

@@ -332,5 +332,9 @@
       ],
       "group": "Color"
     }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "membrane_glow", "amount": 0.15, "curve": "punch"},
+    {"on": "energy", "param": "breath_amount", "amount": 0.2, "smoothing": 0.6}
   ]
 }
