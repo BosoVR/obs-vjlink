@@ -612,7 +612,11 @@ body.midi-learn-active #blackoutBtn { outline: 1px dashed var(--warn); outline-o
     <!-- Effects -->
     <div class="pane on" id="wsPane_effects">
       <section class="panel effects-section">
-        <div class="effect-categories" id="categoryBtns"></div>
+        <div class="row" style="justify-content:space-between;align-items:flex-start">
+          <div class="effect-categories grow" id="categoryBtns"></div>
+          <input type="text" id="effectSearch" placeholder="Search effects" style="max-width:220px" oninput="renderEffects()" onkeydown="if(event.key==='Escape'){this.value='';renderEffects()}">
+        </div>
+        <div class="hint" id="effectDesc" style="min-height:18px">Hover an effect to read what it does. Click to play it, ★ to keep it in Favorites.</div>
         <div class="effects-grid" id="effectsGrid"></div>
       </section>
     </div>
@@ -2958,6 +2962,20 @@ async function syncAudioControlsFromServer() {
     updateAudioControlLabels(gain, fall);
     const responsePreset = d.audio_response_profile || d.audio_response_preset || d.audio_response || d.audioResponsePreset;
     if (responsePreset) setAudioResponseUI(typeof responsePreset === 'string' ? responsePreset : (responsePreset.profile || responsePreset.preset));
+    /* Manual: show what the plugin really uses, not this browser's copy */
+    if (responsePreset === 'manual') {
+      const fromPlugin = {
+        attack: d.audio_attack_rate, raw_mix: d.audio_raw_mix, onset_boost: d.onset_boost,
+        peak_decay: d.peak_decay_rate, kick_threshold: d.kick_onset_threshold,
+        snare_threshold: d.snare_onset_threshold, hat_threshold: d.hat_onset_threshold,
+      };
+      Object.entries(fromPlugin).forEach(([k, v]) => { if (Number.isFinite(v)) manualResponse[k] = v; });
+      saveManualResponse();
+      const panel = document.getElementById('manualResponsePanel');
+      if (panel && !panel.hidden) renderManualRespSliders();
+    }
+    const autoLevel = document.getElementById('audioAutoLevel');
+    if (autoLevel && typeof d.audio_auto_level === 'boolean') autoLevel.checked = d.audio_auto_level;
   }
 }
 
@@ -4868,20 +4886,33 @@ function renderEffects() {
     favHeader.className = 'effects-group-title';
     favHeader.textContent = 'Favorites';
     grid.appendChild(favHeader);
-    [...effectFavs].forEach(id => grid.appendChild(buildEffectButton(id)));
+    const q = (document.getElementById('effectSearch')?.value || '').trim().toLowerCase();
+    [...effectFavs].filter(id => !q || id.toLowerCase().includes(q) ||
+      String(effectNames[id] || '').toLowerCase().includes(q))
+      .forEach(id => grid.appendChild(buildEffectButton(id)));
   }
 
+  const query = (document.getElementById('effectSearch')?.value || '').trim().toLowerCase();
+  const matches = id => !query || id.toLowerCase().includes(query) ||
+    String(effectNames[id] || '').toLowerCase().includes(query);
+  let shown = 0;
   categories.forEach(([key, cat]) => {
     if (!cat) return;
+    const ids = cat.effects.filter(id => matches(id) && (!showFavsOnly || effectFavs.has(id)));
+    if (!ids.length) return;
     const title = document.createElement('div');
     title.className = 'effects-group-title';
     title.textContent = cat.label + (cat.note ? ' · ' + cat.note : '');
     grid.appendChild(title);
-    cat.effects.forEach(id => {
-      if (showFavsOnly && !effectFavs.has(id)) return;
-      grid.appendChild(buildEffectButton(id));
-    });
+    ids.forEach(id => { grid.appendChild(buildEffectButton(id)); shown++; });
   });
+  if (!shown) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.style.gridColumn = '1 / -1';
+    empty.textContent = query ? 'No effect matches "' + query + '". Clear the search or pick another group.' : 'No effects here yet.';
+    grid.appendChild(empty);
+  }
 }
 
 const EFFECT_CAT_COLORS = {
@@ -4912,6 +4943,10 @@ function buildEffectButton(id) {
 
   /* Hover tooltip */
   btn.title = EFFECT_DESCRIPTIONS[id] || effectNames[id] || id;
+  btn.onmouseenter = () => {
+    const d = document.getElementById('effectDesc');
+    if (d) d.textContent = label + ' · ' + (EFFECT_DESCRIPTIONS[id] || ((cat ? cat.label : 'Effect') + '. Its parameters appear in the inspector.'));
+  };
   btn.onclick = () => selectEffect(id);
   return btn;
 }
