@@ -41,6 +41,11 @@ struct vjlink_band_effects {
 	int      render_order[VJLINK_NUM_BANDS];
 	gs_texrender_t *composite_target;  /* ping-pong buffer A */
 	gs_texrender_t *composite_target2; /* ping-pong buffer B */
+	gs_effect_t    *opacity_effect;    /* common/vjlink_blend "Opacity" */
+	gs_eparam_t    *opacity_image;
+	gs_eparam_t    *opacity_value;
+	gs_eparam_t    *opacity_mode;
+	bool            opacity_failed;
 	uint32_t width;
 	uint32_t height;
 	int      log_counter;

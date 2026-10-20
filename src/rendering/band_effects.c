@@ -130,6 +130,11 @@ void vjlink_band_effects_destroy(struct vjlink_band_effects *bfx)
 		gs_texrender_destroy(bfx->composite_target2);
 		bfx->composite_target2 = NULL;
 	}
+	if (bfx->opacity_effect) {
+		gs_effect_destroy(bfx->opacity_effect);
+		bfx->opacity_effect = NULL;
+	}
+	bfx->opacity_failed = false;
 
 	bfx->initialized = false;
 }
@@ -330,13 +335,39 @@ void vjlink_band_effects_update(struct vjlink_band_effects *bfx)
 	}
 }
 
+static bool ensure_opacity_effect(struct vjlink_band_effects *bfx)
+{
+	if (bfx->opacity_effect)
+		return true;
+	if (bfx->opacity_failed)
+		return false;
+	char *path = obs_module_file("effects/common/vjlink_blend.effect");
+	if (path) {
+		char *errors = NULL;
+		bfx->opacity_effect = gs_effect_create_from_file(path, &errors);
+		if (!bfx->opacity_effect)
+			blog(LOG_ERROR, "[VJLink] Band FX: failed to load vjlink_blend: %s",
+			     errors ? errors : "unknown");
+		bfree(errors);
+		bfree(path);
+	}
+	if (!bfx->opacity_effect) {
+		bfx->opacity_failed = true;
+		return false;
+	}
+	bfx->opacity_image = gs_effect_get_param_by_name(bfx->opacity_effect, "image");
+	bfx->opacity_value = gs_effect_get_param_by_name(bfx->opacity_effect, "opacity");
+	bfx->opacity_mode = gs_effect_get_param_by_name(bfx->opacity_effect, "blend_mode");
+	return true;
+}
+
 static void render_band_slot(struct vjlink_band_effects *bfx,
                               struct vjlink_band_slot *slot,
                               gs_texture_t *input_tex)
 {
 	bool continuous_visual = is_continuous_visual_slot(slot);
 	if (!slot->entry || !slot->enabled ||
-	    (!continuous_visual && slot->current_activation <= 0.001f))
+	    (!continuous_visual && slot->current_activation < VJLINK_BAND_FX_VISIBLE))
 		return;
 
 	if (!vjlink_effect_ensure_loaded(slot->entry))
@@ -404,7 +435,7 @@ gs_texture_t *vjlink_band_effects_render(struct vjlink_band_effects *bfx,
 	bool any_active = false;
 	for (int i = 0; i < VJLINK_NUM_BANDS; i++) {
 		if (bfx->slots[i].enabled &&
-		    (bfx->slots[i].current_activation > 0.001f ||
+		    (bfx->slots[i].current_activation >= VJLINK_BAND_FX_VISIBLE ||
 		     continuous_slot_visible(bfx, i))) {
 			any_active = true;
 			break;
@@ -424,7 +455,7 @@ gs_texture_t *vjlink_band_effects_render(struct vjlink_band_effects *bfx,
 		struct vjlink_band_slot *slot = &bfx->slots[i];
 		if (!slot->enabled ||
 		    (!continuous_slot_visible(bfx, i) &&
-		     slot->current_activation <= 0.001f))
+		     slot->current_activation < VJLINK_BAND_FX_VISIBLE))
 			continue;
 		render_band_slot(bfx, slot, input_tex);
 		active[active_count++] = i;
@@ -463,6 +494,7 @@ gs_texture_t *vjlink_band_effects_render(struct vjlink_band_effects *bfx,
 		gs_blend_state_pop();
 	}
 
+	bool have_opacity = ensure_opacity_effect(bfx);
 	for (int k = 0; k < active_count; k++) {
 		struct vjlink_band_slot *slot = &bfx->slots[active[k]];
 		gs_texture_t *band_tex =
@@ -470,11 +502,26 @@ gs_texture_t *vjlink_band_effects_render(struct vjlink_band_effects *bfx,
 		if (!band_tex)
 			continue;
 
-		/* Blend band effect on top with activation-scaled alpha */
+		/* Blend band effect on top with activation-scaled opacity, so
+		 * it fades with its trigger (it used to be drawn at full
+		 * strength through the whole release tail) */
+		float opacity = vjlink_band_fx_opacity(slot->current_activation,
+			is_continuous_visual_slot(slot)) * slot->blend_alpha;
 		apply_band_blend_mode(slot->blend_mode);
-		gs_effect_set_texture(img, band_tex);
-		while (gs_effect_loop(default_effect, "Draw")) {
-			gs_draw_sprite(band_tex, 0, bfx->width, bfx->height);
+		if (have_opacity) {
+			/* Normal and Add take straight alpha; Multiply and
+			 * Screen need the shader's own encoding */
+			float mode = slot->blend_mode == VJLINK_BLEND_ADD
+				? 0.0f : (float)slot->blend_mode;
+			gs_effect_set_texture(bfx->opacity_image, band_tex);
+			gs_effect_set_float(bfx->opacity_value, opacity);
+			gs_effect_set_float(bfx->opacity_mode, mode);
+			while (gs_effect_loop(bfx->opacity_effect, "Opacity"))
+				gs_draw_sprite(band_tex, 0, bfx->width, bfx->height);
+		} else {
+			gs_effect_set_texture(img, band_tex);
+			while (gs_effect_loop(default_effect, "Draw"))
+				gs_draw_sprite(band_tex, 0, bfx->width, bfx->height);
 		}
 		gs_blend_state_pop();
 	}

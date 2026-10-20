@@ -347,6 +347,19 @@ static bool test_band_fx_master_mute_solo_and_test_fire(void)
 	return true;
 }
 
+static bool test_band_fx_fades_with_its_trigger(void)
+{
+	/* glitch_basic ignores band_activation for its look: drawn at full
+	 * strength it stayed on through the whole release tail */
+	CHECK(vjlink_band_fx_opacity(0.0f, false) == 0.0f, "no trigger, nothing drawn");
+	CHECK(vjlink_band_fx_opacity(0.01f, false) == 0.0f, "the last tail percent is not drawn");
+	CHECK(vjlink_band_fx_opacity(0.25f, false) == 0.5f, "half way down the tail it is half visible");
+	CHECK(vjlink_band_fx_opacity(0.8f, false) == 1.0f, "a real hit shows the effect fully");
+	CHECK(vjlink_band_fx_opacity(0.0f, true) == 1.0f, "continuous visuals stay on");
+	CHECK(vjlink_band_fx_opacity(0.0f / 0.0f, false) == 0.0f, "NaN draws nothing");
+	return true;
+}
+
 int main(void)
 {
 	if (!test_state_recovers_backup_after_interrupted_rotation() ||
@@ -358,7 +371,8 @@ int main(void)
 	    !test_audio_routing_survives_save() ||
 	    !test_band_edges_stay_ordered_and_audible() ||
 	    !test_spectrum_bars_each_read_their_own_frequency() ||
-	    !test_band_fx_master_mute_solo_and_test_fire())
+	    !test_band_fx_master_mute_solo_and_test_fire() ||
+	    !test_band_fx_fades_with_its_trigger())
 		return 1;
 	puts("All core regression tests passed.");
 	return 0;
