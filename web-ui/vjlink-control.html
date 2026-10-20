@@ -8859,14 +8859,34 @@ updateState = function(state) {
     if (bar) bar.style.width = (levels[i] * 100).toFixed(1) + '%';
     const val = document.getElementById('bandLiveVal_' + i);
     if (val) val.textContent = Math.round(levels[i] * 100) + '%';
-    const firing = !!bandSlots[i].effect && (bandSlots[i].activation || 0) > 0.5;
+    /* Lit while the band fires. The activation is attack/release
+     * smoothed and often peaks well below 0.5, and a hit can fall
+     * between two polls: so any real activation (or target) lights it,
+     * its strength sets the brightness, and every hit stays visible for
+     * at least 150 ms. The effect comes from OBS when the UI slot does
+     * not know it (e.g. after reloading the page). */
+    const bfx = state.band_effects || {};
+    const hasEffect = !!(bandSlots[i].effect || bfx['band_' + i + '_effect']);
+    const act = Math.max(+bfx['band_' + i + '_activation'] || 0, +bfx['band_' + i + '_target'] || 0,
+      bandSlots[i].activation || 0);
+    const now = performance.now();
+    if (hasEffect && act > 0.06) { bandLampHold[i] = now + 150; bandLampLevel[i] = act; }
+    const firing = hasEffect && now < bandLampHold[i];
+    if (!firing) bandLampLevel[i] = 0;
+    const glow = firing ? Math.min(1, 0.45 + bandLampLevel[i]) : 0;
     const lamp = document.getElementById('bandLamp_' + i);
-    if (lamp) lamp.classList.toggle('on', firing);
+    if (lamp) { lamp.classList.toggle('on', firing); lamp.style.opacity = firing ? glow : ''; }
     const card = document.getElementById('bandCard_' + i);
     if (card) card.classList.toggle('firing', firing);
-    if (lamps[i]) lamps[i].style.background = firing ? SPEC_BAND_COLORS[i] : '';
+    if (lamps[i]) {
+      lamps[i].style.background = firing ? SPEC_BAND_COLORS[i] : '';
+      lamps[i].style.opacity = firing ? glow : '';
+      lamps[i].style.boxShadow = firing ? `0 0 6px ${SPEC_BAND_COLORS[i]}` : '';
+    }
   }
 };
+const bandLampHold = [0, 0, 0, 0];
+const bandLampLevel = [0, 0, 0, 0];
 
 /* --- Band FX performance controls (plugin: SetBandFxControl /
  * TestBandEffect, reported back in GetState band_effects). Not saved:
