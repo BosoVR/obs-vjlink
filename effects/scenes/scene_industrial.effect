@@ -1,0 +1,210 @@
+/*
+ * VJLink Scene - Industrial
+ * Warehouse techno machinery: big rotating fan behind a grate throwing
+ * sodium-light god rays through smoke, slamming pistons on the beat,
+ * concrete/rust walls, red warning beacon, sparks, strobe and shake.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+uniform float     audio_drive;
+
+uniform float fan_size;       /* 0.1-0.5, default 0.32 */
+uniform float fan_blades;     /* 3-9, default 5 */
+uniform float fan_speed;      /* 0-5, default 1.5 */
+uniform float ray_amount;     /* 0-2, default 1 */
+uniform float smoke_density;  /* 0-1, default 0.45 */
+uniform float light_temp;     /* 0 sodium .. 1 cold white, default 0.2 */
+uniform float grate_amount;   /* 0-1, default 0.85 */
+uniform float rust;           /* 0-1, default 0.3 */
+uniform float pistons_on;     /* 0/1, default 1 */
+uniform float piston_travel;  /* 0-0.6, default 0.33 */
+uniform float spark_amount;   /* 0-2, default 1 */
+uniform float beacon_on;      /* 0/1, default 1 */
+uniform float beacon_speed;   /* 0-10, default 4 */
+uniform float strobe_amount;  /* 0-1, default 0.4 */
+uniform float shake_amount;   /* 0-1, default 0.35 */
+uniform float grain_amount;   /* 0-0.2, default 0.05 */
+
+/* ---- Scene common controls (identical in every scene_ effect) ----
+ * Motion speed is ONLY controlled by `speed` - audio never scales time,
+ * audio only modulates size / brightness / amplitude. */
+uniform float speed;            /* 0-4, default 1 */
+uniform float beat_amount;      /* 0-2, default 1 - beat pulse strength */
+uniform float bass_amount;      /* 0-2, default 1 */
+uniform float mid_amount;       /* 0-2, default 1 */
+uniform float treble_amount;    /* 0-2, default 1 */
+uniform float kick_amount;      /* 0-2, default 1 */
+uniform float zoom;             /* 0.25-4, default 1 */
+uniform float offset_x;         /* -1..1, default 0 */
+uniform float offset_y;         /* -1..1, default 0 */
+uniform float rotation;         /* -180..180 deg, default 0 */
+uniform float mirror_mode;      /* 0 Off 1 X 2 Y 3 XY */
+uniform float color_hue;        /* 0-1, default 0 */
+uniform float color_saturation; /* 0-2, default 1 */
+uniform float color_brightness; /* 0-2, default 1 */
+uniform float color_contrast;   /* 0-2, default 1 */
+uniform float tint_hue;         /* 0-1, default 0 */
+uniform float tint_amount;      /* 0-1, default 0 */
+uniform float invert_colors;    /* 0/1, default 0 */
+
+float ctT() { return time * speed; }
+
+float2 ctUV(float2 uv)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    int mm = (int)floor(mirror_mode + 0.5);
+    if (mm == 1 || mm == 3) p.x = -abs(p.x);
+    if (mm == 2 || mm == 3) p.y = -abs(p.y);
+    float a = radians(rotation);
+    float ca = cos(a); float sa = sin(a);
+    p = float2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+    p /= max(zoom, 0.05);
+    p -= float2(offset_x, offset_y);
+    return p / float2(aspect, 1.0) + 0.5;
+}
+
+float3 ctHueRotate(float3 c, float a)
+{
+    float3 k = float3(0.57735, 0.57735, 0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+float3 ctPost(float3 c)
+{
+    c = ctHueRotate(c, color_hue * 6.2831853);
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    c = lerp(float3(l, l, l), c, color_saturation);
+    c = (c - 0.5) * color_contrast + 0.5;
+    c *= color_brightness;
+    float3 tint = 0.5 + 0.5 * cos(6.2831853 * (tint_hue + float3(0.0, 0.333, 0.667)));
+    float l2 = dot(saturate(c), float3(0.299, 0.587, 0.114));
+    c = lerp(c, tint * l2 * 1.6, saturate(tint_amount));
+    c = saturate(c);
+    if (invert_colors > 0.5) c = 1.0 - c;
+    return c;
+}
+/* ---- end common ---- */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float vnoise(float2 p)
+{
+    float2 i = floor(p); float2 f = frac(p); f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(hash21(i), hash21(i + float2(1, 0)), f.x),
+                lerp(hash21(i + float2(0, 1)), hash21(i + float2(1, 1)), f.x), f.y);
+}
+float fbm(float2 p)
+{
+    float v = 0.0; float a = 0.5;
+    for (int i = 0; i < 4; i++) { v += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+    return v;
+}
+float sdBox(float2 p, float2 b) { float2 d = abs(p) - b; return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0); }
+
+float4 PSIndustrial(VertInOut vert_in) : TARGET
+{
+    float2 uv = ctUV(vert_in.uv);
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad * bass_amount);
+    float treb = saturate(bands.w * ad * treble_amount);
+    float kick = saturate(kick_onset * ad * kick_amount);
+    float pulse = pow(saturate(1.0 - beat_phase), 4.0) * beat_amount;
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float aa = 1.5 / resolution.y;
+    float T = ctT();
+
+    float st = floor(time * 30.0);
+    float2 shake = (float2(hash21(float2(st, 1.0)), hash21(float2(st, 2.0))) - 0.5) * shake_amount * kick * 0.03;
+    float2 p = (uv - 0.5 + shake) * float2(aspect, 1.0);
+
+    float3 lightC = lerp(float3(1.0, 0.55, 0.15), float3(0.85, 0.92, 1.0), saturate(light_temp));
+
+    float n = fbm(p * 6.0);
+    float3 col = float3(0.35, 0.34, 0.32) * (0.25 + n * 0.35);
+    float rm = smoothstep(0.55, 0.75, fbm(p * 3.0 + 7.0)) * rust;
+    col = lerp(col, float3(0.45, 0.18, 0.07) * (0.4 + n * 0.5), rm);
+    col *= 1.0 - (1.0 - smoothstep(0.0, 0.015, abs(fbm(p * 2.5 + 3.0) - 0.5))) * 0.5;
+
+    float2 fc = p - float2(0.0, -0.05);
+    float r = length(fc);
+    float a = atan2(fc.y, fc.x);
+    float nb = floor(clamp(fan_blades, 3.0, 9.0) + 0.5);
+    float bladeA = frac((a + T * fan_speed) / 6.2831 * nb);
+    float gap = smoothstep(0.30, 0.38, bladeA) * smoothstep(0.98, 0.90, bladeA);
+    float fanR = fan_size;
+    float housing = 1.0 - smoothstep(0.005, 0.012, abs(r - fanR));
+    float hub = 1.0 - smoothstep(fanR * 0.14, fanR * 0.16, r);
+
+    float smoke = fbm(p * 2.5 + float2(T * 0.08, -T * 0.12)) * (0.4 + smoke_density);
+    float rays = gap * exp(-max(r - fanR, 0.0) * 2.5) * step(fanR, r);
+    rays *= smoke * (0.8 + bass * 1.2 + pulse * 0.6) * ray_amount;
+    float inner = step(r, fanR) * gap * (0.8 + bass * 0.6);
+    col = lerp(col, lightC * 1.4, inner);
+    col += lightC * rays * 1.2;
+    col = lerp(col, float3(0.05, 0.05, 0.06), saturate(hub + housing * 0.8));
+
+    float2 gg = frac(fc * 34.0) - 0.5;
+    float grate = (1.0 - smoothstep(0.38, 0.44, max(abs(gg.x), abs(gg.y)))) * step(r, fanR);
+    col = lerp(col, float3(0.08, 0.08, 0.09), (1.0 - grate) * step(r, fanR) * grate_amount);
+
+    if (pistons_on > 0.5) {
+        for (int k = 0; k < 2; k++) {
+            float side = (k == 0) ? -1.0 : 1.0;
+            float px = side * 0.62 * aspect / 1.78;
+            float slam = pow(saturate(1.0 - beat_phase), 6.0) * saturate(beat_amount);
+            float headY = -0.05 + slam * piston_travel;
+            float2 pp = p - float2(px, 0.0);
+            float rod = sdBox(pp - float2(0.0, (headY - 0.5) * 0.5), float2(0.018, (headY + 0.5) * 0.5));
+            float head = sdBox(pp - float2(0.0, headY), float2(0.075, 0.035));
+            float cyl = sdBox(pp - float2(0.0, -0.42), float2(0.06, 0.10));
+            float d = min(rod, min(head, cyl));
+            float brushed = 0.55 + 0.25 * vnoise(float2(pp.x * 200.0, pp.y * 4.0)) + 0.2 * cos(pp.x * 40.0);
+            float3 steel = float3(0.22, 0.25, 0.28) * brushed * 1.6;
+            steel += lightC * 0.25 * saturate(-pp.x * side * 20.0);
+            col = lerp(col, steel, 1.0 - smoothstep(-aa, aa, d));
+            float2 sp = pp - float2(0.0, headY + 0.04);
+            float2 sg = floor(float2(sp.x * 60.0, (sp.y + T * 1.5) * 25.0));
+            float spark = step(0.985 - treb * 0.03, hash21(sg + k * 7.0)) * exp(-length(sp) * 12.0) * (pulse + treb);
+            col += float3(1.0, 0.75, 0.3) * spark * 3.0 * spark_amount;
+        }
+    }
+
+    if (beacon_on > 0.5) {
+        float2 bc = p - float2(-0.75 * aspect / 1.78, -0.42);
+        float sweep = cos(atan2(bc.y, bc.x) - T * beacon_speed);
+        col += float3(1.0, 0.05, 0.02) * smoothstep(0.85, 1.0, sweep) * exp(-length(bc) * 1.5) * 0.9;
+        col += float3(1.0, 0.1, 0.05) * exp(-length(bc) * 40.0) * (0.6 + 0.4 * sweep);
+    }
+
+    col += lightC * smoke * smoke_density * 0.15;
+    col = lerp(col, float3(1.0, 0.98, 0.95), strobe_amount * kick * step(0.5, kick) * 0.6);
+    col += (hash21(vert_in.uv * resolution + frac(T) * 77.0) - 0.5) * (grain_amount + treb * 0.04);
+    col *= 1.0 - 0.6 * dot(vert_in.uv - 0.5, vert_in.uv - 0.5) * 2.0;
+    return float4(ctPost(saturate(col)), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSIndustrial(vert_in);
+    }
+}

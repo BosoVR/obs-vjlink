@@ -1,0 +1,370 @@
+{
+  "id": "scene_ascii_terminal",
+  "name": "ASCII Terminal",
+  "category": "scenes",
+  "role": "filter",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Bit-packed 5x5 glyph text mode: ramp, blocks, binary rain, edge-aware. Filter or procedural.",
+  "params": [
+    {
+      "name": "cell_size",
+      "label": "Cell Size (px)",
+      "type": "float",
+      "default": 10,
+      "min": 4,
+      "max": 32,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "char_aspect",
+      "label": "Char Height",
+      "type": "float",
+      "default": 1.25,
+      "min": 1,
+      "max": 2,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "charset",
+      "label": "Charset",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "options": [
+        "Ramp",
+        "Blocks",
+        "Binary Rain",
+        "Edge-Aware"
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "color_mode",
+      "label": "Color",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "options": [
+        "Phosphor",
+        "Source",
+        "CGA",
+        "Amber"
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "lum_gain",
+      "label": "Brightness Gain",
+      "type": "float",
+      "default": 1,
+      "min": 0.5,
+      "max": 3,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "edge_threshold",
+      "label": "Edge Threshold",
+      "type": "float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "scramble",
+      "label": "Scramble",
+      "type": "float",
+      "default": 0.2,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "flicker_rate",
+      "label": "Glyph Change Rate",
+      "type": "float",
+      "default": 6,
+      "min": 1,
+      "max": 30,
+      "step": 0.5,
+      "group": "Main"
+    },
+    {
+      "name": "rain_speed",
+      "label": "Rain Speed",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 3,
+      "step": 0.05,
+      "group": "Main"
+    },
+    {
+      "name": "glow_amount",
+      "label": "Glow",
+      "type": "float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "scanline_amount",
+      "label": "Scanlines",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "cursor_on",
+      "label": "Cursor",
+      "type": "int",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "kick_invert",
+      "label": "Invert on Kick",
+      "type": "int",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Main"
+    },
+    {
+      "name": "speed",
+      "label": "Speed (Tempo)",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 4,
+      "step": 0.05,
+      "group": "Motion"
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Master",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "beat_amount",
+      "label": "Beat Pulse",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "bass_amount",
+      "label": "Bass React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "mid_amount",
+      "label": "Mid React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "treble_amount",
+      "label": "Treble/Hats React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "kick_amount",
+      "label": "Kick React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "zoom",
+      "label": "Zoom",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.25,
+      "max": 4,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_x",
+      "label": "Offset X",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_y",
+      "label": "Offset Y",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "rotation",
+      "label": "Rotation",
+      "type": "float",
+      "default": 0.0,
+      "min": -180,
+      "max": 180,
+      "step": 1,
+      "group": "Transform"
+    },
+    {
+      "name": "mirror_mode",
+      "label": "Mirror",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "options": [
+        "Off",
+        "X",
+        "Y",
+        "X+Y"
+      ],
+      "group": "Transform"
+    },
+    {
+      "name": "color_hue",
+      "label": "Hue Shift",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_saturation",
+      "label": "Saturation",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_brightness",
+      "label": "Brightness",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_contrast",
+      "label": "Contrast",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_hue",
+      "label": "Tint Color",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_amount",
+      "label": "Tint Amount",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "invert_colors",
+      "label": "Invert Colors",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Color"
+    }
+  ],
+  "reactions": [
+    {"on": "snare", "param": "scramble", "amount": 0.3, "curve": "punch"},
+    {"on": "kick", "param": "glow_amount", "amount": 0.25, "curve": "punch"}
+  ]
+}

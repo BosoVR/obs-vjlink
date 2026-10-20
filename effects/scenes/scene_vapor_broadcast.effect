@@ -1,0 +1,30 @@
+// VJLink Scene - Acid Rings. Procedural, no external assets.
+uniform float4x4 ViewProj;
+uniform float2 resolution;
+uniform float time;
+uniform float4 bands;
+uniform float speed;
+uniform float audio_drive;
+uniform float tracking;
+uniform float scan_density;
+uniform float panel_scale;
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertInOut VSDefault(VertInOut vert_in) { VertInOut o; o.pos=mul(float4(vert_in.pos.xyz,1.0),ViewProj); o.uv=vert_in.uv; return o; }
+float4 PSMain(VertInOut v) : TARGET { float2 p=(v.uv-0.5)*2.0; p.x*=resolution.x/max(resolution.y,1.0); float t=time*speed; float a=saturate(bands.x)*audio_drive;
+
+float stripe=floor(v.uv.y*18.0);float warp=sin(stripe*31.7+floor(t*3.0))*tracking*(1.0+a);p.x+=warp;
+float3 col=lerp(float3(0.11,0.12,0.3),float3(0.9,0.45,0.66),v.uv.y);
+float2 cell=frac((p+float2(t*0.035,0.0))*float2(3.0,2.0)*panel_scale)-0.5;
+float frame=(1.0-smoothstep(0.014,0.027,abs(max(abs(cell.x),abs(cell.y))-0.39)));
+col=lerp(col,float3(0.48,0.92,0.95),frame*0.9);
+float wave=sin((p.x+sin(p.y*6.0+t)*0.2)*9.0+t);col+=float3(0.16,0.01,0.18)*wave;
+float scan=0.88+0.12*sin(v.uv.y*scan_density*6.28318);
+float trackBand=1.0-smoothstep(0.012,0.024,abs(v.uv.y-frac(t*0.12)));
+col=col*scan+trackBand*float3(0.24,0.3,0.32);
+float mark=step(0.82,v.uv.y)*step(0.5,frac(v.uv.x*36.0))*step(0.88,frac(v.uv.y*24.0));col+=mark*0.35;
+return float4(saturate(col),1.0);
+}
+
+technique Draw { pass { vertex_shader = VSDefault(vert_in); pixel_shader = PSMain(v); } }
+
+

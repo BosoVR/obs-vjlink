@@ -29,8 +29,7 @@ static const struct {
 	{"audio_viz",   "VJLinkCategory.audio_viz"},
 	{"postprocess", "VJLinkCategory.postprocess"},
 	{"flash",       "VJLinkCategory.flash"},
-	{"claude_test", "VJLinkCategory.claude_test"},
-	{"codex_test", "VJLinkCategory.codex_test"},
+	{"scenes",      "VJLinkCategory.scenes"},
 	{NULL, NULL}
 };
 

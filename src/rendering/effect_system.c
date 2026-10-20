@@ -127,7 +127,7 @@ static gs_texture_t *halo_motion_texture(void)
 static const char *effect_categories[] = {
 	"tunnel", "plasma", "particles", "fractal",
 	"geometric", "glitch", "retro", "audio_viz",
-	"postprocess", "3d", "flash", "claude_test", "codex_test", "common",
+	"postprocess", "3d", "flash", "scenes", "common",
 	NULL
 };
 

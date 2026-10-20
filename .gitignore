@@ -33,3 +33,9 @@ desktop.ini
 *.log
 *.bak
 .worktrees/
+
+# Local work folders (never part of the plugin)
+backups/
+docs/design/
+Session-*/
+analysis/

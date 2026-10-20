@@ -1,0 +1,26 @@
+// VJLink Scene - Acid Rings. Procedural, no external assets.
+uniform float4x4 ViewProj;
+uniform float2 resolution;
+uniform float time;
+uniform float4 bands;
+uniform float speed;
+uniform float audio_drive;
+uniform float ring_density;
+uniform float warp;
+uniform float lime_mix;
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+VertInOut VSDefault(VertInOut vert_in) { VertInOut o; o.pos=mul(float4(vert_in.pos.xyz,1.0),ViewProj); o.uv=vert_in.uv; return o; }
+float4 PSMain(VertInOut v) : TARGET { float2 p=(v.uv-0.5)*2.0; p.x*=resolution.x/max(resolution.y,1.0); float t=time*speed; float a=saturate(bands.x)*audio_drive;
+
+float rad=length(p);float ang=atan2(p.y,p.x);float flow=rad+sin(ang*5.0+t)*warp*0.1+sin(p.y*7.0-t)*warp*0.1;
+float rings=0.5+0.5*sin(flow*ring_density*6.28318-t*2.0-a*0.4);
+float edge=smoothstep(0.4,0.6,rings);
+float3 col=lerp(float3(0.025,0.01,0.055),lerp(float3(1.0,0.04,0.62),float3(0.64,1.0,0.015),lime_mix),edge);
+float teeth=step(0.55,frac(ang*5.0+t*0.1))*step(0.78,frac(rad*5.0));col=lerp(col,float3(0.85,0.055,0.85),teeth*0.7);
+float core=1.0-smoothstep(0.11,0.12,rad);col=lerp(col,float3(0.75,1.0,0.04),core);
+return float4(col,1.0);
+}
+
+technique Draw { pass { vertex_shader = VSDefault(vert_in); pixel_shader = PSMain(v); } }
+
+

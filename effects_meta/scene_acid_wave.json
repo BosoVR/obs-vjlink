@@ -1,0 +1,371 @@
+{
+  "id": "scene_acid_wave",
+  "name": "Acid Wave",
+  "category": "scenes",
+  "role": "generator",
+  "requires_input": false,
+  "performance_group": "main_visual",
+  "genre": [
+    "rave",
+    "techno",
+    "test"
+  ],
+  "description": "Acid house flyer: wobbling stripes, checker tunnel, warped smileys, 303 squelch envelope.",
+  "params": [
+    {
+      "name": "wave_amp",
+      "label": "Wave Amount",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "stripe_freq",
+      "label": "Stripe Count",
+      "type": "float",
+      "default": 9,
+      "min": 2,
+      "max": 40,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "stripe_speed",
+      "label": "Stripe Speed",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 3,
+      "step": 0.05,
+      "group": "Main"
+    },
+    {
+      "name": "squelch",
+      "label": "303 Squelch",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "checker_mix",
+      "label": "Checker Tunnel",
+      "type": "float",
+      "default": 0.35,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "tunnel_speed",
+      "label": "Tunnel Speed",
+      "type": "float",
+      "default": 0.6,
+      "min": 0,
+      "max": 3,
+      "step": 0.05,
+      "group": "Main"
+    },
+    {
+      "name": "tunnel_segments",
+      "label": "Tunnel Segments",
+      "type": "float",
+      "default": 12,
+      "min": 4,
+      "max": 32,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "beat_step",
+      "label": "Tunnel Beat Jump",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "smiley_density",
+      "label": "Smiley Grid (0=one)",
+      "type": "float",
+      "default": 3,
+      "min": 0,
+      "max": 8,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "smiley_size",
+      "label": "Smiley Size",
+      "type": "float",
+      "default": 1,
+      "min": 0.3,
+      "max": 2,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "smiley_spin",
+      "label": "Smiley Spin",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Main"
+    },
+    {
+      "name": "smiley_amount",
+      "label": "Smiley Amount",
+      "type": "float",
+      "default": 0.65,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "melt_amount",
+      "label": "Melt",
+      "type": "float",
+      "default": 0.5,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "ripple_amount",
+      "label": "Beat Ripple",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Main"
+    },
+    {
+      "name": "posterize_levels",
+      "label": "Posterize",
+      "type": "float",
+      "default": 4,
+      "min": 2,
+      "max": 8,
+      "step": 1,
+      "group": "Main"
+    },
+    {
+      "name": "speed",
+      "label": "Speed (Tempo)",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 4,
+      "step": 0.05,
+      "group": "Motion"
+    },
+    {
+      "name": "audio_drive",
+      "label": "Audio Master",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "beat_amount",
+      "label": "Beat Pulse",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "bass_amount",
+      "label": "Bass React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "mid_amount",
+      "label": "Mid React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "treble_amount",
+      "label": "Treble/Hats React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "kick_amount",
+      "label": "Kick React",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "group": "Audio"
+    },
+    {
+      "name": "zoom",
+      "label": "Zoom",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.25,
+      "max": 4,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_x",
+      "label": "Offset X",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "offset_y",
+      "label": "Offset Y",
+      "type": "float",
+      "default": 0.0,
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "group": "Transform"
+    },
+    {
+      "name": "rotation",
+      "label": "Rotation",
+      "type": "float",
+      "default": 0.0,
+      "min": -180,
+      "max": 180,
+      "step": 1,
+      "group": "Transform"
+    },
+    {
+      "name": "mirror_mode",
+      "label": "Mirror",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 3,
+      "step": 1,
+      "options": [
+        "Off",
+        "X",
+        "Y",
+        "X+Y"
+      ],
+      "group": "Transform"
+    },
+    {
+      "name": "color_hue",
+      "label": "Hue Shift",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_saturation",
+      "label": "Saturation",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_brightness",
+      "label": "Brightness",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "color_contrast",
+      "label": "Contrast",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_hue",
+      "label": "Tint Color",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "tint_amount",
+      "label": "Tint Amount",
+      "type": "float",
+      "default": 0.0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "group": "Color"
+    },
+    {
+      "name": "invert_colors",
+      "label": "Invert Colors",
+      "type": "int",
+      "default": 0,
+      "min": 0,
+      "max": 1,
+      "step": 1,
+      "options": [
+        "Off",
+        "On"
+      ],
+      "group": "Color"
+    }
+  ],
+  "reactions": [
+    {"on": "kick", "param": "wave_amp", "amount": 0.2, "curve": "punch"},
+    {"on": "snare", "param": "melt_amount", "amount": 0.2, "curve": "punch"},
+    {"on": "drop", "param": "squelch", "amount": 0.3}
+  ]
+}

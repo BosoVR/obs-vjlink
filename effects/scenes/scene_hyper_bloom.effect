@@ -1,0 +1,194 @@
+/*
+ * VJLink Scene - Hyper Bloom
+ * Light is the subject: orbiting neon orbs and flowing light ribbons with
+ * analytic single-pass bloom (no blur pass), chromatic halation,
+ * anamorphic streaks, ACES tonemap and hyper-saturation.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+uniform float     audio_drive;
+
+uniform float orb_count;      /* 0-24, default 12 */
+uniform float orb_size;       /* 0.3-3, default 1 */
+uniform float orb_speed;      /* 0-3, default 1 */
+uniform float orbit_radius;   /* 0.3-2, default 1 */
+uniform float ribbon_count;   /* 0-3, default 3 */
+uniform float ribbon_speed;   /* 0-3, default 1 */
+uniform float ribbon_width;   /* 0.3-3, default 1 */
+uniform float bloom_radius;   /* 0.2-3, default 1.0 */
+uniform float core_intensity; /* 0-3, default 1.5 */
+uniform float halation;       /* 0-1, chromatic spread, default 0.5 */
+uniform float streak;         /* 0-1, default 0.4 */
+uniform float exposure;       /* 0.2-4, default 1.2 */
+uniform float saturation;     /* 0.5-2.5, default 1.4 */
+
+/* ---- Scene common controls (identical in every scene_ effect) ----
+ * Motion speed is ONLY controlled by `speed` - audio never scales time,
+ * audio only modulates size / brightness / amplitude. */
+uniform float speed;            /* 0-4, default 1 */
+uniform float beat_amount;      /* 0-2, default 1 - beat pulse strength */
+uniform float bass_amount;      /* 0-2, default 1 */
+uniform float mid_amount;       /* 0-2, default 1 */
+uniform float treble_amount;    /* 0-2, default 1 */
+uniform float kick_amount;      /* 0-2, default 1 */
+uniform float zoom;             /* 0.25-4, default 1 */
+uniform float offset_x;         /* -1..1, default 0 */
+uniform float offset_y;         /* -1..1, default 0 */
+uniform float rotation;         /* -180..180 deg, default 0 */
+uniform float mirror_mode;      /* 0 Off 1 X 2 Y 3 XY */
+uniform float color_hue;        /* 0-1, default 0 */
+uniform float color_saturation; /* 0-2, default 1 */
+uniform float color_brightness; /* 0-2, default 1 */
+uniform float color_contrast;   /* 0-2, default 1 */
+uniform float tint_hue;         /* 0-1, default 0 */
+uniform float tint_amount;      /* 0-1, default 0 */
+uniform float invert_colors;    /* 0/1, default 0 */
+
+float ctT() { return time * speed; }
+
+float2 ctUV(float2 uv)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    int mm = (int)floor(mirror_mode + 0.5);
+    if (mm == 1 || mm == 3) p.x = -abs(p.x);
+    if (mm == 2 || mm == 3) p.y = -abs(p.y);
+    float a = radians(rotation);
+    float ca = cos(a); float sa = sin(a);
+    p = float2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+    p /= max(zoom, 0.05);
+    p -= float2(offset_x, offset_y);
+    return p / float2(aspect, 1.0) + 0.5;
+}
+
+float3 ctHueRotate(float3 c, float a)
+{
+    float3 k = float3(0.57735, 0.57735, 0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+float3 ctPost(float3 c)
+{
+    c = ctHueRotate(c, color_hue * 6.2831853);
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    c = lerp(float3(l, l, l), c, color_saturation);
+    c = (c - 0.5) * color_contrast + 0.5;
+    c *= color_brightness;
+    float3 tint = 0.5 + 0.5 * cos(6.2831853 * (tint_hue + float3(0.0, 0.333, 0.667)));
+    float l2 = dot(saturate(c), float3(0.299, 0.587, 0.114));
+    c = lerp(c, tint * l2 * 1.6, saturate(tint_amount));
+    c = saturate(c);
+    if (invert_colors > 0.5) c = 1.0 - c;
+    return c;
+}
+/* ---- end common ---- */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash11(float p) { p = frac(p * 0.1031); p *= p + 33.33; p *= p + p; return frac(p); }
+
+float3 bloomPal(float x)
+{
+    int i = (int)floor(frac(x) * 4.0);
+    if (i == 0) return float3(0.05, 0.40, 1.00);
+    if (i == 1) return float3(1.00, 0.05, 0.75);
+    if (i == 2) return float3(1.00, 0.40, 0.02);
+    return float3(0.10, 1.00, 0.45);
+}
+
+float3 aces(float3 x)
+{
+    return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+}
+
+float3 glow3(float d, float rad)
+{
+    float3 rr = rad * (1.0 + halation * float3(0.0, 0.2, 0.44));
+    float3 q = d / rr;
+    return 1.0 / (1.0 + q * q);
+}
+
+float4 PSHyperBloom(VertInOut vert_in) : TARGET
+{
+    float2 uv = ctUV(vert_in.uv);
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad * bass_amount);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad * mid_amount);
+    float treb = saturate(bands.w * ad * treble_amount);
+    float kick = saturate(kick_onset * ad * kick_amount);
+    float pulse = pow(saturate(1.0 - beat_phase), 3.0) * beat_amount;
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    float br = max(bloom_radius, 0.05) * (1.0 + bass * 0.5 + kick * 0.4);
+    float T = ctT();
+
+    float3 col = float3(0.01, 0.0, 0.03);
+
+    int nr = (int)floor(ribbon_count + 0.5);
+    float tr = T * 0.5 * ribbon_speed;
+    for (int j = 0; j < 3; j++) {
+        if (j < nr) {
+            float fj = (float)j;
+            float y = sin(p.x * (2.0 + fj * 0.7) + tr * (0.8 + fj * 0.3) + fj * 2.0) * (0.18 + fj * 0.04)
+                    + sin(p.x * 5.0 - tr * 1.3 + fj) * 0.03 * (1.0 + mids * 2.0);
+            float d = abs(p.y - y + (fj - 1.0) * 0.12);
+            float3 c = bloomPal(fj * 0.25 + 0.1 + tr * 0.02);
+            col += c * glow3(d, 0.012 * br * ribbon_width) * 0.55;
+            col += c * exp(-d * 400.0 / ribbon_width) * core_intensity;
+        }
+    }
+
+    int n = (int)floor(orb_count + 0.5);
+    float to = T * 0.5 * orb_speed;
+    for (int i = 0; i < 24; i++) {
+        if (i < n) {
+            float fi = (float)i;
+            float ph = fi / max((float)n, 1.0) * 6.2831;
+            float rr = (0.18 + 0.28 * hash11(fi + 1.0)) * orbit_radius;
+            float2 c = float2(cos(ph + to * (0.3 + hash11(fi) * 0.4)) * rr * 1.5,
+                              sin(ph * 2.0 + to * (0.25 + hash11(fi + 5.0) * 0.3)) * rr * 0.8);
+            c *= 1.0 + pulse * 0.08;
+            float2 dv = p - c;
+            float d = length(dv);
+            float size = (0.006 + 0.008 * hash11(fi + 2.0)) * orb_size;
+            float3 oc = bloomPal(hash11(fi + 9.0) + to * 0.03);
+            float energy = 0.6 + bass * 0.8 + pulse * 0.4;
+            col += oc * glow3(d, size * 3.0 * br) * 0.35 * energy;
+            col += float3(1.0, 0.95, 0.9) * exp(-d * d / (size * size)) * core_intensity * energy;
+            float sl = 0.4 + streak * 3.0 + treb * 1.5;
+            col += oc * exp(-abs(dv.y) * 260.0) * exp(-abs(dv.x) * 6.0 / sl) * streak * energy * 0.8;
+        }
+    }
+
+    col += float3(1.0, 0.9, 0.95) * exp(-length(p) * 6.0) * saturate(onset_strength * ad * kick_amount) * 0.6;
+
+    col *= exposure * (1.0 + kick * 0.5);
+    col = aces(col);
+    float l = dot(col, float3(0.299, 0.587, 0.114));
+    col = lerp(float3(l, l, l), col, saturation);
+    return float4(ctPost(saturate(col)), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSHyperBloom(vert_in);
+    }
+}

@@ -1,0 +1,214 @@
+/*
+ * VJLink Scene - Baugasm
+ * Bauhaus poster language (Pedro Veneziano's "Baugasm" series):
+ * quarter-circle / semicircle / triangle tiles that turn 90 deg every N
+ * beats, soft gradients inside shapes, a hero circle, multiply /
+ * difference overlaps on cream paper, heavy film grain.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+uniform float     audio_drive;
+
+uniform float tile_count;      /* 1-12, default 4 */
+uniform float empty_amount;    /* 0-1, share of empty tiles, default 0.2 */
+uniform float turn_on_beat;    /* 0/1, default 1 */
+uniform float turn_beats;      /* 1-16, turn every N beats, default 1 */
+uniform float turn_ease;       /* 0.05-1, default 0.3 */
+uniform float turn_share;      /* 0-1, share of tiles that turn, default 0.55 */
+uniform float blend_mode;      /* 0 Multiply 1 Difference 2 Normal */
+uniform float gradient_mix;    /* 0-1, default 0.5 */
+uniform float hero_size;       /* 0-0.6, default 0.28 */
+uniform float hero_drift;      /* 0-2, default 1 */
+uniform float satellite_count; /* 0-5, default 5 */
+uniform float grain;           /* 0-0.3, default 0.08 */
+uniform float vignette;        /* 0-1, default 0.15 */
+
+/* ---- Scene common controls (identical in every scene_ effect) ----
+ * Motion speed is ONLY controlled by `speed` - audio never scales time,
+ * audio only modulates size / brightness / amplitude. */
+uniform float speed;            /* 0-4, default 1 */
+uniform float beat_amount;      /* 0-2, default 1 - beat pulse strength */
+uniform float bass_amount;      /* 0-2, default 1 */
+uniform float mid_amount;       /* 0-2, default 1 */
+uniform float treble_amount;    /* 0-2, default 1 */
+uniform float kick_amount;      /* 0-2, default 1 */
+uniform float zoom;             /* 0.25-4, default 1 */
+uniform float offset_x;         /* -1..1, default 0 */
+uniform float offset_y;         /* -1..1, default 0 */
+uniform float rotation;         /* -180..180 deg, default 0 */
+uniform float mirror_mode;      /* 0 Off 1 X 2 Y 3 XY */
+uniform float color_hue;        /* 0-1, default 0 */
+uniform float color_saturation; /* 0-2, default 1 */
+uniform float color_brightness; /* 0-2, default 1 */
+uniform float color_contrast;   /* 0-2, default 1 */
+uniform float tint_hue;         /* 0-1, default 0 */
+uniform float tint_amount;      /* 0-1, default 0 */
+uniform float invert_colors;    /* 0/1, default 0 */
+
+float ctT() { return time * speed; }
+
+float2 ctUV(float2 uv)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    int mm = (int)floor(mirror_mode + 0.5);
+    if (mm == 1 || mm == 3) p.x = -abs(p.x);
+    if (mm == 2 || mm == 3) p.y = -abs(p.y);
+    float a = radians(rotation);
+    float ca = cos(a); float sa = sin(a);
+    p = float2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+    p /= max(zoom, 0.05);
+    p -= float2(offset_x, offset_y);
+    return p / float2(aspect, 1.0) + 0.5;
+}
+
+float3 ctHueRotate(float3 c, float a)
+{
+    float3 k = float3(0.57735, 0.57735, 0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+float3 ctPost(float3 c)
+{
+    c = ctHueRotate(c, color_hue * 6.2831853);
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    c = lerp(float3(l, l, l), c, color_saturation);
+    c = (c - 0.5) * color_contrast + 0.5;
+    c *= color_brightness;
+    float3 tint = 0.5 + 0.5 * cos(6.2831853 * (tint_hue + float3(0.0, 0.333, 0.667)));
+    float l2 = dot(saturate(c), float3(0.299, 0.587, 0.114));
+    c = lerp(c, tint * l2 * 1.6, saturate(tint_amount));
+    c = saturate(c);
+    if (invert_colors > 0.5) c = 1.0 - c;
+    return c;
+}
+/* ---- end common ---- */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float2 rot2(float2 p, float a) { float c = cos(a); float s = sin(a); return float2(c * p.x - s * p.y, s * p.x + c * p.y); }
+
+float3 bauPal(float h)
+{
+    if (h < 0.30) return float3(0.86, 0.20, 0.15);
+    if (h < 0.55) return float3(0.12, 0.25, 0.62);
+    if (h < 0.78) return float3(0.98, 0.78, 0.10);
+    if (h < 0.90) return float3(0.08, 0.08, 0.09);
+    return float3(0.95, 0.62, 0.60);
+}
+
+float3 blendShape(float3 base, float3 sc, float m, int bm)
+{
+    float3 r;
+    if (bm == 1) r = abs(base - sc);
+    else if (bm == 2) r = sc;
+    else r = base * sc;
+    return lerp(base, r, m);
+}
+
+float4 PSBaugasm(VertInOut vert_in) : TARGET
+{
+    float2 uv = ctUV(vert_in.uv);
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad * bass_amount);
+    float mids = saturate((bands.y + bands.z) * 0.5 * ad * mid_amount);
+    float treb = saturate(bands.w * ad * treble_amount);
+    float kick = saturate(kick_onset * ad * kick_amount);
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    int bm = (int)floor(blend_mode + 0.5);
+    float aa = 1.5 / resolution.y;
+    float T = ctT();
+
+    float3 col = float3(0.94, 0.91, 0.84);
+
+    float N = max(floor(tile_count + 0.5), 1.0);
+    float2 gp = p * N + 0.5 * N;
+    float2 id = floor(gp);
+    float2 f = frac(gp) - 0.5;
+    float h = hash21(id);
+    float h2 = hash21(id + 13.7);
+    float h3 = hash21(id + 31.1);
+    float aaT = aa * N;
+
+    float turns = floor(h * 4.0);
+    if (turn_on_beat > 0.5 && h3 < turn_share) {
+        float tb = max(floor(turn_beats + 0.5), 1.0);
+        float ph = (beat_count + beat_phase) / tb;
+        turns += floor(ph) + smoothstep(0.0, max(turn_ease, 0.01), frac(ph));
+    }
+    float2 rf = rot2(f, turns * 1.5707963);
+
+    float sd = 1e3;
+    if (h2 >= empty_amount) {
+        int shape = (int)floor(frac(h2 * 7.31) * 4.0);
+        if (shape == 0) sd = length(rf - float2(-0.5, -0.5)) - 1.0;
+        else if (shape == 1) sd = max(length(rf) - 0.5, -rf.y);
+        else if (shape == 2) sd = max(rf.x + rf.y, max(-rf.x - 0.5, -rf.y - 0.5));
+        else sd = length(rf) - (0.30 + bass * 0.06);
+    }
+    float m = (1.0 - smoothstep(-aaT, aaT, sd)) * step(sd, 1.0);
+
+    float3 sc = bauPal(h);
+    float3 sc2 = bauPal(frac(h + 0.37));
+    float gdir = h3 * 6.2831 + mids * 1.5;
+    float gt = saturate(dot(rf, float2(cos(gdir), sin(gdir))) + 0.5);
+    sc = lerp(sc, lerp(sc, sc2, gt), gradient_mix);
+    col = blendShape(col, sc, m, bm);
+
+    if (hero_size > 0.001) {
+        float2 hc = float2(sin(T * 0.15) * 0.15, cos(T * 0.11) * 0.05) * hero_drift;
+        float hr = hero_size + bass * 0.04 + kick * 0.05;
+        float hd = length(p - hc);
+        float hm = 1.0 - smoothstep(hr - aa, hr + aa, hd);
+        float3 hcol = lerp(float3(0.86, 0.20, 0.15), float3(0.98, 0.78, 0.10),
+                           saturate((p.y - hc.y) / hr * 0.5 + 0.5) * gradient_mix);
+        col = blendShape(col, hcol, hm, bm == 2 ? 0 : bm);
+        float hph = (beat_count + beat_phase) / max(floor(turn_beats + 0.5), 1.0);
+        float2 hp = rot2(p - hc, (floor(hph) + smoothstep(0.0, max(turn_ease, 0.01), frac(hph))) * 1.5707963);
+        float half_ = hm * step(0.0, hp.y) * (1.0 - smoothstep(hr * 0.98 - aa, hr * 0.98, hd));
+        col = lerp(col, col * float3(0.12, 0.25, 0.62) * 1.4, half_ * 0.6);
+
+        int ns = (int)floor(satellite_count + 0.5);
+        for (int i = 0; i < 5; i++) {
+            if (i < ns) {
+                float fi = (float)i;
+                float a = fi * 1.2566 + T * 0.3;
+                float2 dp = hc + float2(cos(a), sin(a)) * (hr + 0.08 + fi * 0.02);
+                float dm = 1.0 - smoothstep(0.012 - aa, 0.012 + aa + treb * 0.01, length(p - dp));
+                col = lerp(col, float3(0.08, 0.08, 0.09), dm);
+            }
+        }
+    }
+
+    float gn = hash21(vert_in.uv * resolution + frac(T * 7.13) * 91.7) - 0.5;
+    col += gn * (grain + treb * 0.03);
+    col *= 1.0 - vignette * dot(p, p);
+
+    return float4(ctPost(saturate(col)), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSBaugasm(vert_in);
+    }
+}

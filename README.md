@@ -2,10 +2,6 @@
 
 Audio-reactive VJ visuals plugin for OBS Studio. Turn OBS into a real-time visual performance tool for DJs, VJs, and live streamers.
 
-> **Session-Dokumentation 2026-08-26:** Alle Anforderungen und Umsetzungen der aktuellen Entwicklungswelle liegen im Ordner [`Session-2026-08-26/`](Session-2026-08-26/README.md) – darin `anweisungen/` (Boso-Anforderungen) und `ausfuehrungen/` (Analysen, Fixes, neue Effekte, Build-/Test-Anleitung).
-
-> **Session-Dokumentation 2026-10-03:** Bug-Review (BPM-Erkennung, Chain-Blending, Effekt-Filter, Presets, Threading, Performance) – siehe [`Session-2026-10-03/`](Session-2026-10-03/README.md).
-
 Inspired by [AudioLink](https://github.com/llealloo/vrc-udon-audio-link) for VRChat.
 
 ---
@@ -16,7 +12,7 @@ Hey, I'm **Boso** (BosoVR on VRChat) - DJ and visual artist. You can find my mix
 
 ## Features
 
-- **53 Shader Effects** across 11 categories (Tunnels, Plasma, Particles, Fractals, Geometric, Glitch, Retro, 3D, Audio Viz, Post-Processing, Flash/Strobe)
+- **97 Shader Effects** across 12 categories (Tunnels, Plasma, Particles, Fractals, Geometric, Glitch, Retro, 3D, Audio Viz, Post-Processing, Flash/Strobe, Scenes)
 - **Real-Time Audio Analysis**: 4-band FFT (Bass, Low-Mid, High-Mid, Treble), BPM detection with phase tracking, onset detection, chronotensity
 - **Per-Band Effect Triggers**: Assign flash/strobe effects to specific frequency bands with threshold + intensity control
 - **Logo System**: Load custom logo images (PNG/JPG/GIF) into effects like Beat Blocks, Logo Runner, Logo Pulse, Strobe Grid
@@ -67,46 +63,49 @@ Open `http://localhost:8088` in any browser while OBS is running.
 - Blackout button
 - Band sensitivity controls
 
-### Halo Screen and 3D logo workshop (development)
+### Halo Screen and 3D logo workshop
 
-Screen Ring renders editable text on multiple 3D ring carriers around an imported logo. The text defaults to **BOSO**; ring spacing, band height, independent tilt, music-driven speed, white flashes and corruption layers have separate controls. The current GIF-inspired look is still under visual review and is not claimed to match the reference frame for frame.
+Screen Ring renders editable text on multiple 3D ring carriers around an imported logo. The text defaults to **BOSO**; ring spacing, band height, independent tilt, music-driven speed, white flashes and corruption layers have separate controls.
 
 Open `http://localhost:8088/logo-workshop.html` while OBS is running to turn a PNG, JPG or WebP into a bounded `.vjmesh` once. Adjust the mask and depth, then save the mesh or apply it to the active VJLink Compositor source. OBS stores the selected mesh path with the source so it reloads on restart. The Code Orbit effect (`code_orbit`) wraps random pseudo-code around a sphere, cylinder, roll, tunnel or wave with the selected logo in the middle; with no logo selected the middle stays empty.
 
-## Effect Catalog (53 Effects)
+## Effect Catalog (97 Effects)
 
-### Tunnels (4)
-Classic Tunnel, Hex Tunnel, Galaxy Tunnel, DNA Helix
+### Tunnels (6)
+Classic Tunnel, DNA Helix, Galaxy Tunnel, Hex Tunnel, Industrial Strobe Tunnel, Wireframe City
 
-### Plasma (3)
-Plasma Classic, Lava Lamp, Liquid Metal
+### Plasma (5)
+Classic Plasma, Demoscene Plasma, Lava Lamp, Liquid Metal, Liquid Sim
 
-### Particles (3)
-Fire Emitter, Galaxy Spiral, Particle Storm
+### Particles (4)
+Fire Emitter, Galaxy Spiral, Particle Storm, Toxic Sludge
 
 ### Fractals (3)
-Mandelbrot Zoom, Julia Set, IFS Fractal
+IFS Fractal, Julia Set, Mandelbrot Zoom
 
-### Geometric (7)
-Kaleidoscope, Voronoi, Sacred Geometry, **Beat Blocks**, **Beat Rings**, **Logo Runner**, **Logo Pulse**
+### Geometric (15)
+Acid Mandala, Analog Name Field, Beat Blocks, Beat Rings, Code Orbit, Concrete Pulse, Cyber Grid, Kaleidoscope, Logo Pulse, Logo Runner, Sacred Geometry, Screen Ring, Type Animator, Voronoi, Witch Sigil
 
-### Glitch (4)
-RGB Split, Datamosh, Pixel Sort, ASCII Art
+### Glitch (7)
+ASCII Art, Brutalist Scan Glitch, Datamosh, Glitch Basic, Mono Outline, Pixel Sort, RGB Split
 
-### Retro (3)
-Matrix Rain, CRT Scanlines, VHS Glitch
+### Retro (7)
+CRT Pro, CRT Scanlines, CRT Slit Field, Matrix Rain, Vaporwave Sunset, VHS Glitch, Virtual Drug
 
-### 3D (3)
-Sphere Field, Torus Knot, Metaballs
+### 3D (8)
+Hex Cell Reactor, Iridescent Mesh, Laser Fan Rig, Logo Extrude 3D, Metaballs, Particle Screen, Sphere Field, Torus Knot
 
 ### Audio Visualization (4)
-Waveform Bars, Spectrum Radial, Beat Flash, **Laser Scan**
+Beat Flash, Laser Scan, Spectrum Radial, Waveform Bars
 
-### Post-Processing (3)
-Color Grade, Feedback, Displacement
+### Post-Processing (6)
+Bloom Pro, Color Grade, Displacement, Feedback Loop, Holographic Foil, Smoke Volume
 
-### Flash/Strobe (9)
-Hard Strobe, Color Strobe, Kick Flash, Snare Flash, Invert Strobe, Radial Flash, Strobe Gate, Flash Shake, **Strobe Grid**
+### Flash/Strobe (12)
+Beat Cuts, Color Strobe, Flash Shake, Hard Strobe, Hardtechno Strobe Reactor, Invert Strobe, Kick Flash, Radial Flash, Sidewinda Flash Objects, Snare Flash, Strobe Gate, Strobe Grid
+
+### Scenes (20)
+3D Surrealism, Acid Rings, Acid Wave, ACID Y2K, ASCII Terminal, Baugasm, Biomorph, CMYK Rave Print, Computer Vision, Dreamscape, Halftone Press, Hyper Bloom, Industrial, Micro Industrial, Neo Swiss, Petal Cathedral, Thermal Heatmap, Vapor Broadcast, Vaporwave OS, Y2K Bubble
 
 ## Per-Band Effects
 
@@ -119,7 +118,7 @@ Assign any flash/strobe effect to a specific audio frequency band:
 | High-Mid | 984-3984 Hz | Hi-hats, synths |
 | Treble | 3984-12000 Hz | Cymbals, air |
 
-Each band has configurable **threshold** (when to trigger) and **intensity** (how strong). Effects only fire when the band energy exceeds the threshold.
+Each band has configurable **threshold** (when to trigger) and **intensity** (how strong). Effects only fire when the band energy exceeds the threshold and fade out with their trigger. The band edges can be dragged in the Web UI spectrum; the Band FX tab adds a master switch, mute, solo and test fire.
 
 ## Logo Effects
 

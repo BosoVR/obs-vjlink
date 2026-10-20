@@ -1,0 +1,225 @@
+/*
+ * VJLink Scene - ACID Y2K
+ * Acid graphics: melting liquid-chrome metaballs with fake environment
+ * reflection, spiky "tribal" star core, op-art moire iso-lines around the
+ * shapes, acid green / UV violet accents on black.
+ */
+
+uniform float4x4 ViewProj;
+uniform float2    resolution;
+uniform float     time;
+uniform float4    bands;
+uniform float     beat_phase;
+uniform float     beat_count;
+uniform float     kick_onset;
+uniform float     hat_onset;
+uniform float     onset_strength;
+uniform float     audio_drive;
+
+uniform float blob_count;        /* 1-8, default 5 */
+uniform float blob_size;         /* 0.3-2, default 1 */
+uniform float flow_speed;        /* 0-3, default 1 */
+uniform float melt;              /* 0-1, default 0.5 */
+uniform float chrome_sharpness;  /* 0-1, default 0.7 */
+uniform float acid_mix;          /* 0-1, default 0.45 */
+uniform float spike_count;       /* 0-12, default 6 */
+uniform float spike_length;      /* 0-2, default 1 */
+uniform float spike_spin;        /* -2..2, default 0.4 */
+uniform float moire_density;     /* 5-80, default 30 */
+uniform float moire_speed;       /* 0-6, default 3 */
+uniform float grid_amount;       /* 0-1, default 0.1 */
+uniform float zoom_punch;        /* 0-1, kick zoom, default 0.3 */
+uniform float outline_amount;    /* 0-1, default 0.6 */
+
+/* ---- Scene common controls (identical in every scene_ effect) ----
+ * Motion speed is ONLY controlled by `speed` - audio never scales time,
+ * audio only modulates size / brightness / amplitude. */
+uniform float speed;            /* 0-4, default 1 */
+uniform float beat_amount;      /* 0-2, default 1 - beat pulse strength */
+uniform float bass_amount;      /* 0-2, default 1 */
+uniform float mid_amount;       /* 0-2, default 1 */
+uniform float treble_amount;    /* 0-2, default 1 */
+uniform float kick_amount;      /* 0-2, default 1 */
+uniform float zoom;             /* 0.25-4, default 1 */
+uniform float offset_x;         /* -1..1, default 0 */
+uniform float offset_y;         /* -1..1, default 0 */
+uniform float rotation;         /* -180..180 deg, default 0 */
+uniform float mirror_mode;      /* 0 Off 1 X 2 Y 3 XY */
+uniform float color_hue;        /* 0-1, default 0 */
+uniform float color_saturation; /* 0-2, default 1 */
+uniform float color_brightness; /* 0-2, default 1 */
+uniform float color_contrast;   /* 0-2, default 1 */
+uniform float tint_hue;         /* 0-1, default 0 */
+uniform float tint_amount;      /* 0-1, default 0 */
+uniform float invert_colors;    /* 0/1, default 0 */
+
+float ctT() { return time * speed; }
+
+float2 ctUV(float2 uv)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    int mm = (int)floor(mirror_mode + 0.5);
+    if (mm == 1 || mm == 3) p.x = -abs(p.x);
+    if (mm == 2 || mm == 3) p.y = -abs(p.y);
+    float a = radians(rotation);
+    float ca = cos(a); float sa = sin(a);
+    p = float2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+    p /= max(zoom, 0.05);
+    p -= float2(offset_x, offset_y);
+    return p / float2(aspect, 1.0) + 0.5;
+}
+
+float3 ctHueRotate(float3 c, float a)
+{
+    float3 k = float3(0.57735, 0.57735, 0.57735);
+    float ca = cos(a);
+    return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca);
+}
+
+float3 ctPost(float3 c)
+{
+    c = ctHueRotate(c, color_hue * 6.2831853);
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    c = lerp(float3(l, l, l), c, color_saturation);
+    c = (c - 0.5) * color_contrast + 0.5;
+    c *= color_brightness;
+    float3 tint = 0.5 + 0.5 * cos(6.2831853 * (tint_hue + float3(0.0, 0.333, 0.667)));
+    float l2 = dot(saturate(c), float3(0.299, 0.587, 0.114));
+    c = lerp(c, tint * l2 * 1.6, saturate(tint_amount));
+    c = saturate(c);
+    if (invert_colors > 0.5) c = 1.0 - c;
+    return c;
+}
+/* ---- end common ---- */
+
+struct VertInOut { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+    VertInOut o;
+    o.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+    o.uv = vert_in.uv;
+    return o;
+}
+
+float hash21(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
+float hash11(float p) { p = frac(p * 0.1031); p *= p + 33.33; p *= p + p; return frac(p); }
+float vnoise(float2 p)
+{
+    float2 i = floor(p); float2 f = frac(p); f = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(hash21(i), hash21(i + float2(1, 0)), f.x),
+                lerp(hash21(i + float2(0, 1)), hash21(i + float2(1, 1)), f.x), f.y);
+}
+float fbm3(float2 p)
+{
+    float v = 0.0; float a = 0.5;
+    for (int i = 0; i < 3; i++) { v += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+    return v;
+}
+float smin(float a, float b, float k)
+{
+    float h = saturate(0.5 + 0.5 * (b - a) / k);
+    return lerp(b, a, h) - k * h * (1.0 - h);
+}
+
+float sceneSD(float2 p, float t, float bass, float pulse, float kick)
+{
+    float2 w = float2(fbm3(p * 1.6 + float2(t * 0.15, 0.0)), fbm3(p * 1.6 + float2(4.1, -t * 0.13))) - 0.5;
+    p += w * melt * 0.5;
+    p.y -= melt * 0.06 * (0.5 + 0.5 * sin(p.x * 7.0 + t * 0.7)) * smoothstep(-0.2, 0.6, p.y);
+    float d = 1e3;
+    int nb = (int)floor(blob_count + 0.5);
+    for (int i = 0; i < 8; i++) {
+        if (i < nb) {
+            float fi = (float)i;
+            float2 c = float2(sin(t * 0.37 * (1.0 + fi * 0.21) + fi * 2.1) * 0.75,
+                              cos(t * 0.29 * (1.0 + fi * 0.17) + fi * 1.3) * 0.38);
+            float r = (0.13 + 0.06 * hash11(fi + 3.0)) * blob_size + bass * 0.07;
+            d = smin(d, length(p - c) - r, 0.25);
+        }
+    }
+    float n = floor(max(spike_count, 0.0) + 0.5);
+    float ang = atan2(p.y, p.x);
+    float rr = length(p);
+    float spk = (0.10 + pulse * 0.25 + kick * 0.12) * spike_length
+              * pow(abs(cos(ang * n * 0.5 + ctT() * spike_spin)), 8.0) * step(0.5, n);
+    d = smin(d, rr - (0.16 * blob_size + bass * 0.05 + spk), 0.08);
+    return d;
+}
+
+float3 chromeEnv(float3 n, float t)
+{
+    float y = -n.y + 0.18 * sin(n.x * 3.0 + t * 0.5);
+    float3 sky = lerp(float3(0.50, 0.55, 0.65), float3(0.98, 0.99, 1.0), saturate(y * 2.0));
+    float3 grd = lerp(float3(0.28, 0.30, 0.36), float3(0.02, 0.02, 0.03), saturate(-y * 3.0));
+    float3 c = (y > 0.0) ? sky : grd;
+    c += exp(-abs(y) * lerp(8.0, 60.0, chrome_sharpness)) * 0.9;
+    c += smoothstep(0.85, 1.0, sin(y * 18.0 + n.x * 4.0)) * 0.25 * chrome_sharpness;
+    return c;
+}
+
+float4 PSAcidY2K(VertInOut vert_in) : TARGET
+{
+    float2 uv = ctUV(vert_in.uv);
+    float ad = max(audio_drive, 0.0);
+    float bass = saturate(bands.x * ad * bass_amount);
+    float treb = saturate(bands.w * ad * treble_amount);
+    float kick = saturate(kick_onset * ad * kick_amount);
+    float hat = saturate(hat_onset * ad * treble_amount);
+    float pulse = pow(saturate(1.0 - beat_phase), 4.0) * beat_amount;
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0) * 2.0;
+    p *= 1.0 - kick * 0.2 * zoom_punch;
+    float t = ctT() * 0.6 * flow_speed;
+
+    float3 acid = float3(0.70, 1.0, 0.05);
+    float3 uvv = float3(0.55, 0.20, 1.0);
+    float3 mag = float3(1.0, 0.10, 0.65);
+
+    float d = sceneSD(p, t, bass, pulse, kick);
+    float e = 0.004;
+    float2 g = float2(sceneSD(p + float2(e, 0), t, bass, pulse, kick) - sceneSD(p - float2(e, 0), t, bass, pulse, kick),
+                      sceneSD(p + float2(0, e), t, bass, pulse, kick) - sceneSD(p - float2(0, e), t, bass, pulse, kick)) / (2.0 * e);
+
+    float aa = 3.0 / resolution.y;
+    float inside = 1.0 - smoothstep(-aa, aa, d);
+
+    float3 bg = float3(0.02, 0.02, 0.03);
+    float md = max(moire_density, 1.0) * (1.0 + treb * 0.3);
+    float mt = ctT() * moire_speed;
+    float lines = smoothstep(0.55, 0.9, sin(d * md * 6.2831 - mt)) * exp(-max(d, 0.0) * 1.2);
+    float lines2 = smoothstep(0.7, 0.95, sin(d * md * 6.2831 * 1.07 + mt * 0.66)) * exp(-max(d, 0.0) * 2.0);
+    bg += lerp(float3(0.55, 0.58, 0.62), acid, acid_mix) * lines * 0.8;
+    bg += uvv * lines2 * 0.45 * acid_mix;
+    float2 gp = p + float2(sin(p.y * 3.0 + t), cos(p.x * 2.0 - t)) * 0.08 * melt;
+    float grid = max(smoothstep(0.96, 1.0, abs(sin(gp.x * 10.0))), smoothstep(0.96, 1.0, abs(sin(gp.y * 10.0))));
+    bg += acid * grid * grid_amount;
+    bg = lerp(bg, acid * 0.35, kick * 0.35 * acid_mix);
+
+    float depth = saturate(-d / 0.20);
+    float2 gn = g / max(length(g), 1e-4);
+    float2 nxy = gn * pow(1.0 - depth, lerp(0.5, 2.2, chrome_sharpness));
+    float3 n = float3(nxy, sqrt(saturate(1.0 - dot(nxy, nxy))));
+    float3 ch = chromeEnv(n, t);
+    float fres = pow(1.0 - n.z, 3.0);
+    float3 rim = lerp(uvv, acid, 0.5 + 0.5 * sin(t + p.x * 2.0));
+    ch = lerp(ch, ch * 0.4 + rim, fres * acid_mix);
+    float spec = pow(saturate(dot(n, normalize(float3(-0.4, -0.6, 0.7)))), 70.0);
+    ch += spec * (1.2 + treb * 2.0);
+    float2 sc = floor(uv * resolution / 6.0);
+    ch += step(0.996 - hat * 0.01, hash21(sc + floor(ctT() * 15.0))) * spec * 4.0;
+
+    float3 col = lerp(bg, ch, inside);
+    col *= 1.0 - (1.0 - smoothstep(0.0, aa * 2.0, abs(d))) * outline_amount;
+    col += mag * saturate(onset_strength * ad * kick_amount) * 0.08 * inside;
+
+    return float4(ctPost(saturate(col)), 1.0);
+}
+
+technique Draw {
+    pass {
+        vertex_shader = VSDefault(vert_in);
+        pixel_shader = PSAcidY2K(vert_in);
+    }
+}
