@@ -99,7 +99,7 @@ float segV(float2 p, float x, float y0, float y1, float w)
 
 float charMask(int ch, float2 p)
 {
-    float w = 0.075;
+    float w = 0.095;
     float top = segH(p,  0.34, -0.30, 0.30, w);
     float mid = segH(p,  0.00, -0.28, 0.28, w);
     float bot = segH(p, -0.34, -0.30, 0.30, w);
@@ -192,17 +192,24 @@ float nameLayer(float2 p, int i, float drive)
                      cos(time * (0.07 + depth * 0.05) + fi * 1.4)) * text_spread * 0.25;
     float angle = (hash11(fi * 31.0 + noise_seed) - 0.5) * 0.44 +
                   time * rotation_speed * (0.05 + depth * 0.05);
+    /* Layer 0 is the headline: near the centre, nearly level and sharp;
+     * the others are a dimmer echo behind it (all layers at nearly full
+     * brightness used to pile into an unreadable scribble) */
+    float lead = i == 0 ? 1.0 : 0.0;
+    offset *= lerp(1.0, 0.18, lead);
+    angle *= lerp(1.0, 0.3, lead);
     float scale = max(text_scale, 0.05) * lerp(1.55, 0.45, depth) * (1.0 + drive * 0.04);
     float2 q = rot2(p - offset, angle);
     float jitter = (hash11(floor(q.y * 38.0) + floor(time * 20.0) + fi) - 0.5) * glitch_amount * 0.10;
-    float2 cell = float2((q.x + jitter) / (scale * 1.95), q.y / (scale * 0.48));
+    /* uv y points down, the glyphs are drawn y-up: flip, or S reads as 2 */
+    float2 cell = float2((q.x + jitter) / (scale * 1.95), -q.y / (scale * 0.48));
     int choice = ((i & 1) == 0) ? (int)floor(main_text + 0.5) : (int)floor(alt_text + 0.5);
     float mask = wordMask(choice, cell);
     float plane = smoothstep(0.62, 0.48, max(abs(cell.x), abs(cell.y) * 1.25));
-    float focus = 1.0 - saturate(abs(depth - 0.42) * (1.2 + depth_blur));
+    float focus = lead > 0.5 ? 1.0 : 1.0 - saturate(abs(depth - 0.42) * (1.2 + depth_blur));
     float blur = lerp(0.38, 1.0, focus);
     float flick = 0.74 + 0.26 * hash11(floor(time * 9.0) + fi * 13.0 + noise_seed);
-    return mask * plane * blur * lerp(0.95, 0.34, depth) * flick;
+    return mask * plane * blur * lerp(lerp(0.5, 0.2, depth), 1.0, lead) * lerp(flick, 1.0, lead * 0.6);
 }
 
 float slitField(float2 uv, float drive)

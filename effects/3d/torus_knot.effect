@@ -25,9 +25,9 @@ uniform float     audio_drive;
 uniform float knot_p;          /* knot parameter p (default 3) */
 uniform float knot_q;          /* knot parameter q (default 2) */
 uniform float knot_radius;     /* major radius (default 2.0) */
-uniform float tube_radius;     /* tube radius (default 0.4) */
+uniform float tube_radius;     /* tube radius (default 0.3) */
 uniform float rotation_speed;  /* camera orbit speed (default 0.25) */
-uniform float camera_distance; /* camera distance (default 5.0) */
+uniform float camera_distance; /* camera distance (default 5.8) */
 uniform float camera_height;   /* camera height (default 2.0) */
 uniform float beat_pulse;      /* beat tube pulse amount (default 0.45) */
 uniform float deform_amount;   /* audio deformation amount (default 1.0) */
@@ -51,125 +51,145 @@ VertInOut VSDefault(VertInOut vert_in)
     return vert_out;
 }
 
-/* Torus knot curve point at parameter t */
-float3 knotPoint(float t, float pp, float qq, float R)
+/* Torus knot curve point at parameter t (audio warp included) */
+float3 knotPoint(float t, float pp, float qq, float R, float warp)
 {
     float r_minor = R * 0.4;
     float3 pt;
     pt.x = (R + r_minor * cos(qq * t)) * cos(pp * t);
     pt.y = (R + r_minor * cos(qq * t)) * sin(pp * t);
     pt.z = r_minor * sin(qq * t);
+    pt += sin(t * 3.0 + time) * warp;
     return pt;
 }
 
-/* Distance to torus knot via closest-point sampling */
-float sdTorusKnot(float3 p, float pp, float qq, float R, float tubeR)
+/* x = distance, y = curve parameter 0..1 at the closest point.
+ * A coarse search over 40 curve points finds the nearest one, Newton
+ * steps then put it on the smooth curve (the old version was
+ * 32 spheres and looked like a string of beads). Far from the knot the
+ * enclosing torus answers alone. */
+float2 knotSDF(float3 p, float pp, float qq, float R, float tubeR, float warp)
 {
-    float minDist = 1e10;
-    float drive = max(audio_drive, 0.0);
-    float bass_warp = bands.x * drive * max(deform_amount, 0.0) * 0.3;
+    float r_minor = R * 0.4;
+    float bound = length(float2(length(p.xy) - R, p.z)) - (r_minor + tubeR + abs(warp) * 1.8 + 0.25);
+    if (bound > 0.3)
+        return float2(bound, 0.0);
 
-    for (int i = 0; i < 32; i++) {
-        float t = float(i) / 32.0 * 6.28318;
-        float3 kp = knotPoint(t, pp, qq, R);
-
-        /* Audio warp */
-        kp += sin(t * 3.0 + time) * bass_warp;
-
-        float d = length(p - kp) - tubeR;
-        minDist = min(minDist, d);
+    const int N = 40;
+    float best = 1e10;
+    int bi = 0;
+    for (int i = 0; i < N; i++) {
+        float t = (float)i / (float)N * 6.2831853;
+        float3 d = p - knotPoint(t, pp, qq, R, warp);
+        float dd = dot(d, d);
+        if (dd < best) { best = dd; bi = i; }
     }
-    return minDist;
+    /* Newton steps on the curve parameter: the closest point moves onto
+     * the smooth curve, so the tube has no facets */
+    float tp = (float)bi / (float)N * 6.2831853;
+    const float eps = 0.002;
+    for (int k = 0; k < 3; k++) {
+        float3 c = knotPoint(tp, pp, qq, R, warp);
+        float3 c1 = knotPoint(tp + eps, pp, qq, R, warp);
+        float3 c0 = knotPoint(tp - eps, pp, qq, R, warp);
+        float3 d1 = (c1 - c0) / (2.0 * eps);
+        float3 d2 = (c1 - 2.0 * c + c0) / (eps * eps);
+        float3 r = c - p;
+        float g = dot(r, d1);
+        float hh = dot(d1, d1) + dot(r, d2);
+        tp -= g / max(hh, 1e-3);
+    }
+    float dist = length(p - knotPoint(tp, pp, qq, R, warp));
+    return float2(dist - tubeR, frac(tp / 6.2831853));
 }
 
-float sceneSDF(float3 p)
+float3 palette_knot(int pid, float t)
 {
-    float pp = max(knot_p, 1.0);
-    float qq = max(knot_q, 1.0);
-    float R = max(knot_radius, 0.5);
-    float tubeR = max(tube_radius, 0.05);
-
-    /* Beat pulse on tube radius */
-    float beat = 1.0 - beat_phase;
-    beat = beat * beat;
-    tubeR += beat * max(audio_drive, 0.0) * max(beat_pulse, 0.0) * 0.33;
-
-    return sdTorusKnot(p, pp, qq, R, tubeR);
-}
-
-float3 calcNormal(float3 p)
-{
-    float2 e = float2(0.01, 0.0);
-    return normalize(float3(
-        sceneSDF(p + e.xyy) - sceneSDF(p - e.xyy),
-        sceneSDF(p + e.yxy) - sceneSDF(p - e.yxy),
-        sceneSDF(p + e.yyx) - sceneSDF(p - e.yyx)
-    ));
+    if (pid == 1) return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 0.3, 0.2) * t + float3(0.0, 0.12, 0.18)));
+    if (pid == 2) return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 0.6, 0.2) * t + float3(0.0, 0.18, 0.32)));
+    if (pid == 3) return 0.5 + 0.5 * cos(6.28318 * (float3(0.55, 1.0, 0.5) * t + float3(0.25, 0.32, 0.18)));
+    if (pid == 4) return 0.5 + 0.5 * cos(6.28318 * (float3(0.6, 1.0, 1.0) * t + float3(0.55, 0.25, 0.1)));
+    if (pid == 5) { float v = 0.3 + 0.7 * t; return float3(v, v, v); }
+    return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 1.0, 1.0) * t + float3(0.0, 0.33, 0.67)));
 }
 
 float4 PSTorusKnot(VertInOut vert_in) : TARGET
 {
     float2 uv = vert_in.uv;
     float2 p = (uv - 0.5) * 2.0;
-    p.x *= resolution.x / resolution.y;
+    p.x *= resolution.x / max(resolution.y, 1.0);
 
-    /* Orbiting camera */
     float drive = max(audio_drive, 0.0);
     float bass = bands.x * drive;
     float treble = bands.w * drive;
-    float angle = time * max(rotation_speed, 0.0) + bass * 0.2;
-    float dist = max(camera_distance, 2.0);
-    float height = camera_height + sin(time * 0.3) * 0.6 * drive;
-    float3 ro = float3(cos(angle) * dist, height, sin(angle) * dist);
-    float3 ta = float3(0.0, 0.0, 0.0);
+    float kick = saturate(kick_onset * drive);
+    float snare = saturate(snare_onset * drive);
 
-    float3 ww = normalize(ta - ro);
+    float pp = max(round(knot_p), 1.0);
+    float qq = max(round(knot_q), 1.0);
+    float R = max(knot_radius, 0.5);
+    float beat = pow(saturate(1.0 - beat_phase), 2.0);
+    float tubeR = max(tube_radius, 0.05) + beat * drive * max(beat_pulse, 0.0) * 0.18 + kick * 0.06;
+    float warp = bass * max(deform_amount, 0.0) * 0.18 + snare * max(deform_amount, 0.0) * 0.12;
+
+    /* Orbiting camera */
+    float angle = time * max(rotation_speed, 0.0) + bass * 0.15;
+    float dist = max(camera_distance, 2.0);
+    float height = camera_height + sin(time * 0.3) * 0.6;
+    float3 ro = float3(cos(angle) * dist, height, sin(angle) * dist);
+    float3 ww = normalize(-ro);
     float3 uu = normalize(cross(ww, float3(0.0, 1.0, 0.0)));
     float3 vv = cross(uu, ww);
     float3 rd = normalize(p.x * uu + p.y * vv + 1.8 * ww);
 
-    /* Raymarch */
-    float t = 0.0;
-    float3 color = float3(0.02, 0.01, 0.04); /* dark background */
+    float3 bg = palette_knot((int)palette_id, 0.7) * 0.06 * (1.0 - 0.5 * length(p));
+    float3 color = bg;
     float glow = 0.0;
+    float t = 0.0;
+    float hit_t = -1.0;
+    float hit_u = 0.0;
 
-    /* GPU quality: fewer max march steps on LOW/MEDIUM */
-    int q_steps = quality < 0.5 ? 24 : (quality < 1.5 ? 36 : 48);
-    for (int i = 0; i < 48; i++) {
+    int q_steps = quality < 0.5 ? 40 : (quality < 1.5 ? 56 : 72);
+    for (int i = 0; i < 72; i++) {
         if (i >= q_steps) break;
-        float3 pos = ro + rd * t;
-        float d = sceneSDF(pos);
-
-        glow += 0.015 / (0.05 + d * d);
-
-        if (d < 0.01) {
-            float3 n = calcNormal(pos);
-            float3 light = normalize(float3(0.6, 0.8, -0.4));
-            float diff = max(dot(n, light), 0.0);
-            float spec = pow(max(dot(reflect(-light, n), -rd), 0.0), 16.0 + treble * 48.0);
-
-            /* Iridescent color based on position */
-            float hue = frac(atan2(pos.z, pos.x) * 0.5 / 3.14159 + time * 0.1);
-            float3 base;
-            base.r = abs(hue * 6.0 - 3.0) - 1.0;
-            base.g = 2.0 - abs(hue * 6.0 - 2.0);
-            base.b = 2.0 - abs(hue * 6.0 - 4.0);
-            base = saturate(base);
-
-            color = base * (diff * 0.7 + 0.3) + float3(1.0, 0.9, 0.8) * spec;
-            break;
-        }
-
-        t += d * 0.8;
-        if (t > 30.0) break;
+        float2 h = knotSDF(ro + rd * t, pp, qq, R, tubeR, warp);
+        glow += 0.02 / (0.06 + h.x * h.x);
+        if (h.x < 0.002) { hit_t = t; hit_u = h.y; break; }
+        t += h.x * 0.9;
+        if (t > dist + R * 2.5) break;
     }
 
-    /* Glow */
-    float3 glow_col = float3(0.4 + bands.y * drive * 0.6, 0.2, 0.6 + bands.z * drive * 0.4);
-    color += glow_col * glow * 0.01;
+    if (hit_t > 0.0) {
+        float3 pos = ro + rd * hit_t;
+        float2 e = float2(0.004, -0.004);
+        float3 n = normalize(
+            e.xyy * knotSDF(pos + e.xyy, pp, qq, R, tubeR, warp).x +
+            e.yyx * knotSDF(pos + e.yyx, pp, qq, R, tubeR, warp).x +
+            e.yxy * knotSDF(pos + e.yxy, pp, qq, R, tubeR, warp).x +
+            e.xxx * knotSDF(pos + e.xxx, pp, qq, R, tubeR, warp).x);
+        float3 light = normalize(float3(0.6, 0.8, -0.4));
+        float diff = saturate(dot(n, light));
+        float spec = pow(saturate(dot(reflect(-light, n), -rd)), 24.0 + treble * 60.0);
+        float fres = pow(1.0 - saturate(dot(n, -rd)), 3.0);
 
-    color = color / (1.0 + color);
-    return float4(color, 1.0);
+        /* Iridescent chrome: colour runs along the knot and shifts with
+         * the view angle; the reflected direction picks a sky gradient */
+        float3 base = palette_knot((int)palette_id, frac(hit_u * 2.0 + fres * 0.35 + time * 0.05));
+        float3 refl = reflect(rd, n);
+        float3 env = lerp(base * 0.15, float3(1.0, 1.0, 1.0) * 0.9, smoothstep(-0.2, 0.9, refl.y));
+        /* Kick: a bright band races along the knot */
+        float pulse_pos = frac(time * 0.35);
+        float band = exp(-pow(abs(frac(hit_u - pulse_pos + 0.5) - 0.5) * 18.0, 2.0)) * (0.25 + kick * 2.5);
+
+        color = base * (diff * 0.55 + 0.2) + env * (0.35 + fres * 0.8) + spec * 0.9 + base * band;
+    }
+
+    float3 glow_col = palette_knot((int)palette_id, 0.15 + bands.y * drive * 0.3);
+    color += glow_col * glow * 0.006 * (0.6 + bass);
+    color += float3(1.0, 1.0, 1.0) * kick * 0.05;
+
+    color = color / (1.0 + color * 0.55);
+    return float4(saturate(color), 1.0);
 }
 
 technique Draw

@@ -69,17 +69,31 @@ float4 PSFlashRadial(VertInOut vert_in) : TARGET
     float trigger = saturate(max(band_activation, max(kick_onset * 0.85, pad)) * max(audio_drive, 0.0) *
         lerp(0.8, 1.6, macro_energy));
 
-    /* Beat-reset expanding ring with trigger-controlled brightness. */
+    /* The ring grows while the hit decays: 1 -> 0 of the envelope maps
+     * to centre -> edge, so every kick sends a ring out. (It used to sit
+     * on the beat phase: on the kick the ring was still at the centre and
+     * gone by the time it expanded, leaving a dot.) */
     float spd = max(wave_speed, 0.5) * lerp(0.75, 1.6, macro_speed);
-    float ring_pos = frac(beat_1_4 * spd);
+    float env = saturate(trigger);
+    float reach = 0.55 * spd + 0.35;
     float wid = max(wave_width, 0.05);
-    float ring = 1.0 - smoothstep(0.0, wid, abs(dist - ring_pos));
+    float ring = 0.0;
+    for (int k = 0; k < 3; k++) {
+        float fk = (float)k;
+        float pos = (1.0 - pow(env, 0.35 + fk * 0.25)) * reach;
+        ring += (1.0 - smoothstep(0.0, wid * (1.0 + fk * 0.5), abs(dist - pos))) * (1.0 - fk * 0.3);
+    }
+    ring *= pow(env, 0.3);
+
+    /* Short rays out of the centre on the hit */
+    float ang = atan2(center.y, center.x + (center.x < 0.0 ? -1e-5 : 1e-5));
+    float rays = pow(abs(cos(ang * 8.0 + time * 0.5)), 24.0) * exp(-dist * 3.0) * env;
 
     /* Also add center glow */
-    float glow = trigger * exp(-dist * 4.0);
+    float glow = env * exp(-dist * 4.0) * 0.8;
 
     float safety = strobe_safety > 0.001 ? saturate(strobe_safety) : 1.0;
-    float strength = (ring * trigger + glow) *
+    float strength = (ring + rays * 0.6 + glow) *
         ( intensity > 0.01 ? saturate(intensity) : 1.0 ) *
         safety;
 

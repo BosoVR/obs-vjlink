@@ -122,9 +122,11 @@ float sdBox(float2 p, float2 b) { float2 d = abs(p) - b; return length(max(d, 0.
 
 float3 sky(float y, float hueT)
 {
-    float3 top = lerp(float3(0.70, 0.82, 1.00), float3(0.82, 0.74, 1.00), 0.5 + 0.5 * sin(hueT));
-    float3 col = lerp(top, float3(1.00, 0.78, 0.88), smoothstep(-0.5, 0.05, y - horizon_y + 0.12));
-    return lerp(col, float3(1.00, 0.93, 0.70), smoothstep(-0.05, 0.12, y - horizon_y + 0.12));
+    /* Deeper pastels: the old sky sat at ~85 % brightness and every
+     * glow on top burnt it to white */
+    float3 top = lerp(float3(0.36, 0.48, 0.92), float3(0.55, 0.38, 0.90), 0.5 + 0.5 * sin(hueT));
+    float3 col = lerp(top, float3(0.95, 0.55, 0.75), smoothstep(-0.5, 0.05, y - horizon_y + 0.12));
+    return lerp(col, float3(1.00, 0.82, 0.55), smoothstep(-0.05, 0.12, y - horizon_y + 0.12));
 }
 
 float3 world(float2 p, float t, float bass, float treb, float pulse, float hueT)
@@ -215,11 +217,11 @@ float4 PSDreamscape(VertInOut vert_in) : TARGET
         rp.x += ripple * 0.012 + sin(dy * 120.0 + T * 2.0) * 0.002;
         rp.y += ripple * 0.008;
         col = world(rp, t, bass, treb, pulse, hueT);
-        col = lerp(col, float3(0.82, 0.74, 1.0), 0.25 + dy * 0.6);
+        col = lerp(col, float3(0.50, 0.42, 0.85), 0.25 + dy * 0.6);
         col += smoothstep(0.92, 1.0, sin(p.x * 30.0 + dy * 200.0 + T)) * 0.05;
     }
 
-    col = lerp(col, float3(0.96, 0.95, 1.0), exp(-abs(p.y - horizon) * 18.0) * fog_amount * 0.7);
+    col = lerp(col, float3(0.96, 0.90, 0.95), exp(-abs(p.y - horizon) * 18.0) * fog_amount * 0.5);
 
     float2 mg = (p + float2(T * 0.01, -T * 0.02)) * 40.0;
     float2 mf = frac(mg) - 0.5;
@@ -227,8 +229,11 @@ float4 PSDreamscape(VertInOut vert_in) : TARGET
     float mote = step(1.0 - 0.03 * mote_amount - treb * 0.02 * mote_amount, mh) * exp(-dot(mf, mf) * 60.0);
     col += mote * 0.6 * (0.5 + 0.5 * sin(T * 2.0 + mh * 30.0));
 
+    /* Kick: warm light breathes out of the sun */
+    float2 sunp = p - float2(sun_x, horizon - 0.24);
+    col += float3(1.0, 0.8, 0.65) * exp(-length(sunp) * 2.5) * kick * 0.35 * glow;
     float l = dot(col, float3(0.299, 0.587, 0.114));
-    col += col * smoothstep(0.7, 1.0, l) * glow * (0.15 + bass * 0.2 + kick * 0.15);
+    col += col * smoothstep(0.75, 1.0, l) * (1.0 - l * 0.6) * glow * (0.1 + bass * 0.12 + kick * 0.12);
     col += (hash21(vert_in.uv * resolution + frac(T) * 33.0) - 0.5) * 0.03;
     col *= 1.0 - 0.35 * dot(vert_in.uv - 0.5, vert_in.uv - 0.5) * 2.0;
     return float4(ctPost(saturate(col)), 1.0);

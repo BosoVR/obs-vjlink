@@ -5,7 +5,7 @@
     "role":  "filter",
     "requires_input":  false,
     "performance_group":  "content_fx",
-    "description":  "Virtual Drug — underground category effect",
+    "description":  "Trippy warp filter: the picture below melts through a breathing, twisting distortion with RGB channel split; without an input it renders its own nebula",
     "params":  [
                    {
                        "id":  "trip_intensity",

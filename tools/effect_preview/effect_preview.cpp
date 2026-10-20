@@ -136,7 +136,8 @@ static void fill_audio_texture(std::vector<float> &buf, const Audio &a,
 		m *= 0.6f + 0.4f * hash1(i * 1.7f + floorf(t * 30.0f));
 		m *= 1.0f / (1.0f + i * 0.01f);
 		float *px = &buf[(0 * w + i) * 4];
-		px[0] = m * 4.0f; px[3] = 1.0f;
+		/* Real scale: |X| / (N/2), music bins around -60..-20 dB */
+		px[0] = powf(10.0f, (-62.0f + 44.0f * std::min(1.0f, m * 1.6f)) / 20.0f); px[3] = 1.0f;
 		float s = a.kick * sinf(i * 0.08f) * 0.8f +
 		          (a.hat + a.snare * 0.5f) * (hash1(i + t * 100.0f) - 0.5f) * 0.6f +
 		          a.bands_norm[1] * 0.2f * sinf(i * 0.37f + t * 10.0f);
@@ -462,8 +463,12 @@ static bool save_png(const wchar_t *path, const std::vector<uint32_t> &rgba, int
 	enc->Initialize(st.Get(), WICBitmapEncoderNoCache);
 	ComPtr<IWICBitmapFrameEncode> fr; enc->CreateNewFrame(&fr, nullptr);
 	fr->Initialize(nullptr); fr->SetSize(w, h);
+	/* The PNG encoder may answer with BGRA instead of the asked RGBA */
 	WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppRGBA; fr->SetPixelFormat(&fmt);
-	fr->WritePixels(h, w * 4, (UINT)(rgba.size() * 4), (BYTE *)rgba.data());
+	std::vector<uint32_t> px = rgba;
+	if (IsEqualGUID(fmt, GUID_WICPixelFormat32bppBGRA))
+		for (auto &p : px) p = (p & 0xFF00FF00u) | ((p & 255u) << 16) | ((p >> 16) & 255u);
+	fr->WritePixels(h, w * 4, (UINT)(px.size() * 4), (BYTE *)px.data());
 	fr->Commit(); enc->Commit();
 	return true;
 }
@@ -567,7 +572,9 @@ int main(int argc, char **argv)
 	/* capture moments: quiet, groove (between beats), right on a kick */
 	const float t_quiet = MUSIC_START - 0.1f;
 	const float t_groove = MUSIC_START + 9.6f * T;
-	const float t_kick = MUSIC_START + 13.0f * T + 0.5f / FPS; /* kick + snare */
+	/* kick + snare; FX_KICK_OFFSET_MS looks later into the hit */
+	const float kick_offset = getenv("FX_KICK_OFFSET_MS") ? (float)atof(getenv("FX_KICK_OFFSET_MS")) / 1000.0f : 0.0f;
+	const float t_kick = MUSIC_START + 13.0f * T + 0.5f / FPS + kick_offset;
 	const int frames = (int)ceilf((t_kick + 0.02f) * FPS);
 
 	std::ofstream metrics(out / "metrics.json");

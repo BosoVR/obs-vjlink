@@ -1,7 +1,10 @@
 /*
  * VJLink DNA Helix Effect
- * Raymarched double helix structure flying through a tunnel.
- * Bass pulses the helix radius, beat drives rotation speed.
+ * Flight along a field of raymarched double helices. The helix distance is
+ * analytic (one atan2 per strand instead of 70 capsules per step), the
+ * base-pair rungs are coloured A/T/G/C and each pair type lights up with
+ * its own band (bass, low-mid, high-mid, treble). Kick pulses the radius
+ * and flashes the rungs, the beat twists the strands.
  */
 
 uniform float4x4 ViewProj;
@@ -45,133 +48,176 @@ VertInOut VSDefault(VertInOut vert_in)
     return vert_out;
 }
 
-float sdCapsule(float3 p, float3 a, float3 b, float r)
+#define CELL 5.6      /* spacing of the helix field */
+#define TWIST 1.35    /* radians per unit along the axis */
+#define RUNG 0.62     /* distance between base pairs */
+
+float hash11(float x) { return frac(sin(x * 127.1) * 43758.5453); }
+float hash21(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+
+float wrap_pi(float a)
 {
-    float3 ab = b - a;
-    float3 ap = p - a;
-    float t = saturate(dot(ap, ab) / dot(ab, ab));
-    float3 c = a + ab * t;
-    return length(p - c) - r;
+    return a - 6.2831853 * floor((a + 3.1415927) / 6.2831853);
 }
 
-float sceneSDF(float3 p)
+float3 palette_dna(int pid, float t)
 {
-    float drive = max(audio_drive, 0.0);
-    float bass = bands.x * drive;
-    float rad = max(helix_radius, 0.1) + bass * 0.2;
-    float thick = max(strand_thickness, 0.02);
-    float rot = time * max(helix_speed, 0.1);
-
-    /* Beat pulse */
-    float beat = 1.0 - beat_phase;
-    beat = beat * beat;
-    rot += beat * drive * 0.5;
-
-    float d = 1e10;
-
-    /* Two helical strands */
-    for (int i = 0; i < 32; i++) {
-        float fi = float(i);
-        float t0 = fi / 32.0 * 6.28318;
-        float t1 = (fi + 1.0) / 32.0 * 6.28318;
-
-        /* Strand 1 */
-        float3 a1 = float3(rad * cos(t0 * 2.0 + rot), t0 - 3.14159, rad * sin(t0 * 2.0 + rot));
-        float3 b1 = float3(rad * cos(t1 * 2.0 + rot), t1 - 3.14159, rad * sin(t1 * 2.0 + rot));
-        d = min(d, sdCapsule(p, a1, b1, thick));
-
-        /* Strand 2 (180 degrees offset) */
-        float3 a2 = float3(rad * cos(t0 * 2.0 + rot + 3.14159), t0 - 3.14159, rad * sin(t0 * 2.0 + rot + 3.14159));
-        float3 b2 = float3(rad * cos(t1 * 2.0 + rot + 3.14159), t1 - 3.14159, rad * sin(t1 * 2.0 + rot + 3.14159));
-        d = min(d, sdCapsule(p, a2, b2, thick));
-
-        /* Cross-links every 4 segments */
-        if (i % 4 == 0) {
-            d = min(d, sdCapsule(p, a1, a2, thick * 0.5));
-        }
-    }
-
-    return d;
+    if (pid == 1) return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 0.3, 0.2) * t + float3(0.0, 0.12, 0.18)));
+    if (pid == 2) return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 0.6, 0.2) * t + float3(0.0, 0.18, 0.32)));
+    if (pid == 3) return 0.5 + 0.5 * cos(6.28318 * (float3(0.55, 1.0, 0.5) * t + float3(0.25, 0.32, 0.18)));
+    if (pid == 4) return 0.5 + 0.5 * cos(6.28318 * (float3(0.6, 1.0, 1.0) * t + float3(0.55, 0.25, 0.1)));
+    if (pid == 5) { float v = 0.35 + 0.65 * t; return float3(v, v, v); }
+    return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 1.0, 1.0) * t + float3(0.55, 0.75, 0.95)));
 }
 
-float3 calcNormal(float3 p)
+/* Base colours A, T, G, C (A-T and G-C pair up) */
+float3 base_color(float b)
 {
-    float2 e = float2(0.005, 0.0);
-    return normalize(float3(
-        sceneSDF(p + e.xyy) - sceneSDF(p - e.xyy),
-        sceneSDF(p + e.yxy) - sceneSDF(p - e.yxy),
-        sceneSDF(p + e.yyx) - sceneSDF(p - e.yyx)
-    ));
+    if (b < 0.5) return float3(1.0, 0.25, 0.35);
+    if (b < 1.5) return float3(1.0, 0.75, 0.15);
+    if (b < 2.5) return float3(0.2, 0.95, 0.55);
+    return float3(0.25, 0.55, 1.0);
+}
+
+/* Distance to a helix strand around the y axis (approximate, a lower
+ * bound good enough for marching with a safety factor) */
+float strand_dist(float3 p, float rad, float phase)
+{
+    float rho = length(p.xz);
+    float phi = atan2(p.z, p.x + (p.x < 0.0 ? -1e-5 : 1e-5));
+    float da = wrap_pi(phi - (p.y * TWIST + phase));
+    float arc = da * rad / sqrt(1.0 + rad * rad * TWIST * TWIST);
+    return length(float2(rho - rad, arc));
+}
+
+float capsule(float3 p, float3 a, float3 b, float r)
+{
+    float3 ab = b - a, ap = p - a;
+    float h = saturate(dot(ap, ab) / dot(ab, ab));
+    return length(ap - ab * h) - r;
+}
+
+/* x = distance, y = material (0 strand, 1+ base pair: 1 + type 0..3,
+ * +0.5 for the second half of the rung), z = rung id */
+float3 scene(float3 p, float rad, float thick, float rot)
+{
+    /* Field of helices; each cell gets its own phase */
+    float2 cell = floor((p.xz + CELL * 0.5) / CELL);
+    float3 q = p;
+    q.xz = p.xz - cell * CELL;
+    float phase = rot + hash21(cell) * 6.28;
+    q.y += hash21(cell + 7.3) * 20.0;
+
+    float s1 = strand_dist(q, rad, phase) - thick;
+    float s2 = strand_dist(q, rad, phase + 3.1415927) - thick;
+    float3 res = float3(min(s1, s2), 0.0, 0.0);
+
+    float id = floor(q.y / RUNG);
+    float yi = (id + 0.5) * RUNG;
+    float th = yi * TWIST + phase;
+    float3 a = float3(rad * cos(th), yi, rad * sin(th));
+    float3 b = float3(-a.x, yi, -a.z);
+    float3 mid = float3(0.0, yi, 0.0);
+    float rid = id + cell.x * 131.0 + cell.y * 17.0;
+    float type = floor(hash11(rid) * 4.0);
+    float pair = type < 1.5 ? 1.0 - type : 5.0 - type; /* A<->T, G<->C */
+    float r1 = capsule(q, a, mid, thick * 0.55);
+    float r2 = capsule(q, mid, b, thick * 0.55);
+    if (r1 < res.x) res = float3(r1, 1.0 + type, rid);
+    if (r2 < res.x) res = float3(r2, 1.5 + pair, rid);
+    return res;
 }
 
 float4 PSDnaHelix(VertInOut vert_in) : TARGET
 {
     float2 uv = vert_in.uv;
     float2 p = (uv - 0.5) * 2.0;
-    p.x *= resolution.x / resolution.y;
+    p.x *= resolution.x / max(resolution.y, 1.0);
 
     float drive = max(audio_drive, 0.0);
-    float bass = bands.x * drive;
-    float speed = max(fly_speed, 0.1);
-    float z_offset = time * speed;
+    float4 bnd = saturate(bands * drive);
+    float kick = saturate(kick_onset * drive);
+    float snare = saturate(snare_onset * drive);
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
 
-    /* Camera looking along Y axis (helix axis) */
-    float3 ro = float3(0.0, -3.5, 0.0);
-    ro.x += sin(time * 0.3) * 0.5;
-    ro.z += cos(time * 0.3) * 0.5;
+    float rad = max(helix_radius, 0.1) * (1.0 + kick * 0.22 + bnd.x * 0.08);
+    float thick = max(strand_thickness, 0.02) * (1.0 + kick * 0.5);
+    float rot = time * max(helix_speed, 0.0) * 0.6 + beat * drive * 0.35;
 
-    float3 ta = float3(0.0, 0.0, 0.0);
+    /* Camera flies up the axis of the nearest helix, slightly outside it,
+     * tilted so the field runs diagonally across the screen */
+    float fly = time * max(fly_speed, 0.0) * 1.2;
+    float3 ro = float3(1.9 + sin(time * 0.21) * 0.4, fly, -2.6 + cos(time * 0.17) * 0.3);
+    float3 ta = float3(0.0, fly + 2.2, 0.0);
     float3 ww = normalize(ta - ro);
-    float3 uu = normalize(cross(ww, float3(0.0, 0.0, 1.0)));
+    float roll = 0.35 + sin(time * 0.13) * 0.1;
+    float3 up = float3(sin(roll), 0.0, cos(roll));
+    float3 uu = normalize(cross(ww, up));
     float3 vv = cross(uu, ww);
-    float3 rd = normalize(p.x * uu + p.y * vv + 1.5 * ww);
+    float3 rd = normalize(p.x * uu + p.y * vv + 1.4 * ww);
 
-    /* Raymarch */
+    float3 bg_a = palette_dna((int)palette_id, 0.62) * 0.05;
+    float3 col = bg_a * (1.0 - 0.4 * length(p));
+    float3 glow = float3(0.0, 0.0, 0.0);
+
+    int steps = quality < 0.5 ? 48 : (quality < 1.5 ? 64 : 88);
     float t = 0.0;
-    float3 color = float3(0.01, 0.01, 0.03);
-    float glow = 0.0;
-
-    /* GPU quality: fewer max march steps on LOW/MEDIUM */
-    int q_steps = quality < 0.5 ? 30 : (quality < 1.5 ? 45 : 60);
-    for (int i = 0; i < 60; i++) {
-        if (i >= q_steps) break;
+    float3 hit = float3(1e9, 0.0, 0.0);
+    for (int i = 0; i < 88; i++) {
+        if (i >= steps) break;
         float3 pos = ro + rd * t;
-        float d = sceneSDF(pos);
-
-        glow += 0.01 / (0.05 + d * d);
-
-        if (d < 0.005) {
-            float3 n = calcNormal(pos);
-            float3 light = normalize(float3(0.5, -0.5, 0.8));
-            float diff = max(dot(n, light), 0.0);
-            float spec = pow(max(dot(reflect(-light, n), -rd), 0.0), 24.0);
-
-            /* Color based on strand position */
-            float hue = frac(pos.y * 0.1 + time * 0.05);
-            float3 base;
-            base.r = abs(hue * 6.0 - 3.0) - 1.0;
-            base.g = 2.0 - abs(hue * 6.0 - 2.0);
-            base.b = 2.0 - abs(hue * 6.0 - 4.0);
-            base = saturate(base);
-
-            /* Cyan/magenta dual coloring */
-            base = lerp(float3(0.0, 0.8, 1.0), float3(1.0, 0.2, 0.8),
-                       saturate(sin(pos.y * 2.0 + time) * 0.5 + 0.5));
-
-            color = base * (diff * 0.7 + 0.3) + float3(1.0, 1.0, 1.0) * spec * 0.5;
-            break;
+        float3 h = scene(pos, rad, thick, rot);
+        /* Near-miss glow: strands in the palette, rungs in their base
+         * colour scaled by the band of their pair type */
+        float g = 0.012 / (0.02 + h.x * h.x);
+        float fade = exp(-t * 0.08);
+        if (h.y < 0.5) {
+            glow += palette_dna((int)palette_id, frac(pos.y * 0.03 + 0.2)) * g * fade * (0.35 + bnd.x * 0.6);
+        } else {
+            float type = floor(h.y - 1.0);
+            float lvl = type < 0.5 ? bnd.x : (type < 1.5 ? bnd.y : (type < 2.5 ? bnd.z : bnd.w));
+            glow += base_color(type) * g * fade * (0.15 + lvl * 1.2 + kick * 0.6);
         }
-
-        t += d;
-        if (t > 20.0) break;
+        if (h.x < 0.002 * t + 0.002) { hit = float3(t, h.y, h.z); break; }
+        t += h.x * 0.75;
+        if (t > 40.0) break;
     }
 
-    /* Glow */
-    float3 glow_col = float3(0.0, 0.5, 0.8) + float3(0.8, 0.0, 0.5) * bass;
-    color += glow_col * glow * 0.015;
+    if (hit.x < 1e8) {
+        float3 pos = ro + rd * hit.x;
+        float2 e = float2(0.004, -0.004);
+        float3 n = normalize(
+            e.xyy * scene(pos + e.xyy, rad, thick, rot).x +
+            e.yyx * scene(pos + e.yyx, rad, thick, rot).x +
+            e.yxy * scene(pos + e.yxy, rad, thick, rot).x +
+            e.xxx * scene(pos + e.xxx, rad, thick, rot).x);
+        float3 light = normalize(float3(0.6, 0.4, -0.7));
+        float diff = saturate(dot(n, light)) * 0.75 + 0.25;
+        float rim = pow(1.0 - saturate(dot(n, -rd)), 3.0);
+        float spec = pow(saturate(dot(reflect(-light, n), -rd)), 32.0);
+        float3 base;
+        float lvl = 0.0;
+        if (hit.y < 0.5) {
+            base = palette_dna((int)palette_id, frac(pos.y * 0.03 + 0.2));
+            lvl = bnd.x;
+        } else {
+            float type = floor(hit.y - 1.0);
+            base = base_color(type);
+            lvl = type < 0.5 ? bnd.x : (type < 1.5 ? bnd.y : (type < 2.5 ? bnd.z : bnd.w));
+            /* snare: random rungs flash white */
+            base = lerp(base, float3(1.0, 1.0, 1.0), step(0.82, hash11(hit.z + floor(time * 8.0))) * snare);
+        }
+        float3 surf = base * diff * (0.8 + lvl * 1.0 + kick * 0.5) + spec * 0.6 + base * rim * 0.8;
+        float fog = exp(-hit.x * 0.06);
+        col = lerp(col, surf, fog);
+    }
 
-    color = color / (1.0 + color);
-    return float4(color, 1.0);
+    col += glow * 0.045;
+    col += float3(1.0, 1.0, 1.0) * kick * 0.06 * exp(-length(p) * 1.5);
+    col *= 1.0 - 0.25 * dot(p * 0.5, p * 0.5);
+
+    col = col / (1.0 + col * 0.45);
+    return float4(saturate(col), 1.0);
 }
 
 technique Draw

@@ -10,8 +10,8 @@
   "description": "Standalone rotating CRT slit-line field with tearing, smoke haze, flicker, bloom, and AudioLink response.",
   "author": "VJLink",
   "controls": [
-    { "param": "line_density", "label": "Line Density", "type": "float", "default": 82, "min": 6, "max": 220, "step": 1, "group": "Transform", "basic": true, "advanced": false, "audio_target": "treble", "save": true },
-    { "param": "line_width", "label": "Line Width", "type": "float", "default": 0.14, "min": 0.02, "max": 0.55, "step": 0.01, "group": "Transform", "basic": true, "advanced": false, "audio_target": null, "save": true },
+    { "param": "line_density", "label": "Line Density", "type": "float", "default": 46, "min": 6, "max": 220, "step": 1, "group": "Transform", "basic": true, "advanced": false, "audio_target": "treble", "save": true },
+    { "param": "line_width", "label": "Line Width", "type": "float", "default": 0.2, "min": 0.02, "max": 0.55, "step": 0.01, "group": "Transform", "basic": true, "advanced": false, "audio_target": null, "save": true },
     { "param": "rotation", "label": "Rotation", "type": "float", "default": 0.08, "min": -3.14, "max": 3.14, "step": 0.01, "group": "Transform", "basic": true, "advanced": false, "audio_target": null, "save": true },
     { "param": "rotation_speed", "label": "Rotation Speed", "type": "float", "default": 0.72, "min": -4, "max": 4, "step": 0.01, "group": "Transform", "basic": true, "advanced": false, "audio_target": "mid", "save": true },
     { "param": "drift_speed", "label": "Drift Speed", "type": "float", "default": 1.0, "min": -4, "max": 4, "step": 0.01, "group": "Transform", "basic": true, "advanced": false, "audio_target": "low_mid", "save": true },
@@ -32,8 +32,8 @@
     "targets": ["line_density", "rotation_speed", "drift_speed", "tear_amount", "glitch_amount", "brightness", "bloom_amount", "flicker", "smoke", "audio_react"]
   },
   "params": [
-    { "id": "line_density", "name": "Line Density", "type": "float", "default": 82, "min": 6, "max": 220, "step": 1 },
-    { "id": "line_width", "name": "Line Width", "type": "float", "default": 0.14, "min": 0.02, "max": 0.55, "step": 0.01 },
+    { "id": "line_density", "name": "Line Density", "type": "float", "default": 46, "min": 6, "max": 220, "step": 1 },
+    { "id": "line_width", "name": "Line Width", "type": "float", "default": 0.2, "min": 0.02, "max": 0.55, "step": 0.01 },
     { "id": "rotation", "name": "Rotation", "type": "float", "default": 0.08, "min": -3.14, "max": 3.14, "step": 0.01 },
     { "id": "rotation_speed", "name": "Rotation Speed", "type": "float", "default": 0.72, "min": -4, "max": 4, "step": 0.01 },
     { "id": "drift_speed", "name": "Drift Speed", "type": "float", "default": 1.0, "min": -4, "max": 4, "step": 0.01 },

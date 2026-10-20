@@ -56,7 +56,11 @@ float sample_fft(float norm_pos)
     /* Log-ish curve: emphasize low end, compress high end */
     float u = pow(saturate(norm_pos), 2.2) * 0.5; /* first half of 512 bins */
     float4 s = audio_tex.Sample(texSampler, float2(u, 0.125));
-    return s.r;
+    /* Raw FFT magnitudes are tiny (|X|/(N/2), ~0.001-0.05 for music):
+     * map -50..0 dB to 0..1 with a treble tilt, like the Web UI
+     * spectrum, so the bars follow the music instead of the volume */
+    float tilt = 1.0 + 4.0 * saturate(norm_pos);
+    return saturate((20.0 * log10(max(s.r * tilt, 1e-6)) + 50.0) / 50.0);
 }
 
 /* Color picker per bar based on color_mode */

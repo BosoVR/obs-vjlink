@@ -82,11 +82,12 @@ float4 PSIridescentMesh(VertInOut vert_in) : TARGET
 
     /* Surface height field via FBM */
     float h_center = fbm(p * scale + float2(t, 0.0));
-    float h_x = fbm(p * scale + float2(t + 0.01, 0.0));
-    float h_y = fbm(p * scale + float2(t, 0.01));
+    float h_x = fbm(p * scale + float2(t + 0.04, 0.0));
+    float h_y = fbm(p * scale + float2(t, 0.04));
 
-    /* Pseudo-normal from gradient */
-    float2 grad = float2(h_x - h_center, h_y - h_center) * 100.0;
+    /* Pseudo-normal from gradient (a 0.01 step amplified 100x turned the
+     * finest noise octave into grain) */
+    float2 grad = float2(h_x - h_center, h_y - h_center) * 22.0;
     float3 normal = normalize(float3(-grad.x, -grad.y, 1.0));
 
     /* Pseudo view direction (camera at +z, slight wobble on bass) */
@@ -118,7 +119,7 @@ float4 PSIridescentMesh(VertInOut vert_in) : TARGET
     float3 col;
     if (!bg_off) {
         /* Full iridescent surface */
-        col = col_film * (0.4 + fresnel * fresnel_strength * 0.7);
+        col = col_film * (0.55 + fresnel * fresnel_strength * 0.7);
         col += float3(1.0, 1.0, 1.0) * spec * 0.7;
         col += float3(1.0, 1.0, 1.0) * spec_bloom * 0.18;
         col *= 1.0 - metallic * 0.3;
@@ -130,12 +131,34 @@ float4 PSIridescentMesh(VertInOut vert_in) : TARGET
         col += float3(1.0, 1.0, 1.0) * spec_bloom * 0.20;
     }
 
+    /* The mesh: a triangle lattice bent by the surface, its wires glow
+     * with the bass and flash on the kick */
+    float2 mp = p * scale * 1.6 + (h_center - 0.5) * float2(0.9, 0.7) + float2(0.0, t * 0.5);
+    float wire = 0.0;
+    {
+        float2 d0 = float2(1.0, 0.0), d1 = float2(0.5, 0.8660254), d2 = float2(-0.5, 0.8660254);
+        float a0 = abs(frac(dot(mp, d0) * 2.0) - 0.5);
+        float a1 = abs(frac(dot(mp, d1) * 2.0) - 0.5);
+        float a2 = abs(frac(dot(mp, d2) * 2.0) - 0.5);
+        float w = min(a0, min(a1, a2));
+        float fw = fwidth(dot(mp, d0) * 2.0) + 0.002;
+        wire = 1.0 - smoothstep(0.0, fw * 1.5 + 0.015, w);
+    }
+    float3 wire_col = iridescent(view_t + 0.5, (int)palette_id);
+    col += wire_col * wire * (0.12 + bass * 0.45 + kick * 0.9) * (0.5 + fresnel);
+
     /* Audio: pulse on kick brightens whole surface */
     col *= 1.0 + kick * 0.3 + beat_4 * bass * 0.2;
 
     /* Treble adds extra sparkle (more sparkles than before) */
-    float sparkle = step(0.978 - treble * 0.05, hash21(p * resolution * 0.3 + floor(time * 8.0)));
-    col += float3(1.0, 1.0, 1.0) * sparkle * (0.5 + treble);
+    /* Treble sparkles: small round glints on a 60-cell grid (they used
+     * to be single random pixels, which read as noise) */
+    float2 sp = p * 30.0;
+    float2 sc = floor(sp);
+    float sh = hash21(sc + floor(time * 6.0));
+    float2 so = float2(hash21(sc + 3.1), hash21(sc + 7.7)) * 0.6 + 0.2;
+    float sparkle = step(0.93 - treble * 0.08, sh) * smoothstep(0.18, 0.0, length(frac(sp) - so));
+    col += float3(1.0, 1.0, 1.0) * sparkle * (0.6 + treble) * (0.4 + spec_bloom);
 
     /* Onset highlight */
     col += col_film * onset * 0.15;

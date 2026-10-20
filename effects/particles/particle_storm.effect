@@ -89,30 +89,37 @@ float4 PSParticleStorm(VertInOut vert_in) : TARGET
 
         float seed = hash21(cell_id + fl * 31.7);
         /* Particle exists threshold: more on bass */
-        float exists = step(0.78 - drive * 0.18 - intens * 0.1, seed);
+        float exists = step(0.82 - drive * 0.1 - intens * 0.04 + fl * 0.02, seed);
 
         /* Particle position within cell, animated */
         float2 ppos = float2(
             sin(time * 1.5 + seed * 6.28),
             cos(time * 1.7 + seed * 6.28)
-        ) * 0.35;
+        ) * 0.22;
 
-        float dist = length(cell_f - ppos);
-        /* Particle size varies + grows on kick */
-        float size = 0.04 + seed * 0.06 + kick * 0.025;
-        float particle = exp(-dist / size * 6.0) * exists;
+        /* Streaks: stretched along the flow, so the storm reads as motion */
+        float2 fdir = normalize(flow + float2(1e-4, 0.0));
+        float2 rel = cell_f - ppos;
+        float along = dot(rel, fdir);
+        float across = dot(rel, float2(-fdir.y, fdir.x));
+        float stretch = 1.0 + (1.2 + bass * 1.3) * saturate(length(flow) * 40.0);
+        float dist = length(float2(along / stretch, across));
+        /* Particle size varies + grows on kick (the old core was ~1 % of
+         * a cell and the storm looked empty) */
+        float size = 0.05 + seed * 0.05 + kick * 0.03;
+        float particle = smoothstep(size, size * 0.25, dist) * exists;
 
-        /* Tail/trail */
-        float trail = exp(-dist / size * 2.5) * exists * 0.18;
+        /* Glow around each particle */
+        float trail = exp(-dist / size * 1.6) * exists * 0.35;
 
         float hue = frac(seed * 0.5 + color_shift + time * 0.02 + fl * 0.12);
         float3 pcol = palette_storm((int)palette_id, hue);
 
         /* Layer fade (depth) */
-        float layer_brightness = 1.0 - fl * 0.18;
+        float layer_brightness = 1.0 - fl * 0.26;
 
         col += pcol * (particle + trail) * intens * layer_brightness *
-               (0.6 + drive * 0.6 + beat_4 * bass * 0.4);
+               (0.8 + drive * 0.5 + beat_4 * bass * 0.25);
     }
 
     /* Beat burst â€” bright streak shockwave from center on kick */

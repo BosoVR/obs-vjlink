@@ -7,6 +7,8 @@
 
 uniform float4x4 ViewProj;
 uniform texture2d audio_tex;
+uniform texture2d image;
+uniform float     has_input_source;
 uniform float2    resolution;
 uniform float     time;
 uniform float4    bands;
@@ -156,8 +158,18 @@ float4 PSVirtualDrug(VertInOut vert_in) : TARGET
     float2 uv_g = warped_uv;
     float2 uv_b = warped_uv - chroma_offset * (1.0 + treble * 0.5);
 
-    /* Generate procedural color at each UV */
+    /* Filter mode: the picture below is pulled through the warp, each
+     * colour channel from its own offset (it used to be thrown away
+     * and replaced by the nebula) */
     float3 color;
+    bool has_input = has_input_source > 0.5;
+    if (has_input) {
+        color.r = image.Sample(texSampler, uv_r).r;
+        color.g = image.Sample(texSampler, uv_g).g;
+        color.b = image.Sample(texSampler, uv_b).b;
+        float3 hue_shift = hsv2rgb(float3(frac(time * 0.05 + total_warp * 0.6 + bass * 0.1), 0.6, 1.0));
+        color = lerp(color, color * hue_shift * 1.3, saturate(trip * 0.35));
+    } else {
 
     /* Red channel */
     float r_pattern = fbm((uv_r - 0.5) * 3.0, time * 0.2);
@@ -176,6 +188,7 @@ float4 PSVirtualDrug(VertInOut vert_in) : TARGET
     float b_hue = frac(0.15 + time * 0.06 + b_pattern * 0.2);
     color.b = hsv2rgb(float3(b_hue, 0.9, 0.8)).b;
     color.b += smoothstep(0.6, 0.9, b_pattern) * 0.5 * treble;
+    }
 
     /* Trail decay: darker where heavily warped */
     color *= 1.0 - total_warp * (1.0 - decay) * 0.5;
@@ -191,13 +204,16 @@ float4 PSVirtualDrug(VertInOut vert_in) : TARGET
     float vortex = exp(-center_dist * 3.0) * (0.3 + bass * beat * 2.0);
     color += float3(1.0, 0.0, 0.8) * vortex * 0.4;
 
-    /* Strobo flashes on highmid */
-    float strobe = step(0.5, highmid) * hash21(floor(uv * 30.0) + floor(time * 15.0));
-    color += float3(1.0, 1.0, 1.0) * strobe * chroma * 0.2;
+    /* Sparse glints on the high mids (every block lit up at once before
+     * and turned the picture into a mosaic on loud passages) */
+    float2 gp = uv * float2(resolution.x / max(resolution.y, 1.0), 1.0) * 28.0;
+    float strobe = step(0.5, highmid) * step(0.93, hash21(floor(gp) + floor(time * 15.0)))
+        * smoothstep(0.35, 0.0, length(frac(gp) - 0.5));
+    color += float3(1.0, 1.0, 1.0) * strobe * chroma * 0.25;
 
     /* Vignette for focus */
     float vig = 1.0 - smoothstep(0.5, 1.5, center_dist);
-    color *= 0.5 + vig * 0.5;
+    color *= has_input ? 0.75 + vig * 0.25 : 0.5 + vig * 0.5;
 
     return float4(saturate(color), 1.0);
 }

@@ -78,6 +78,18 @@ float3 line_color(int cmode, float fi, float lc, float beat_pulse)
     }
 }
 
+/* One laser beam at distance d: a hot core at least ~1.5 px wide at any
+ * output size (0.003 used to be a sub-pixel, barely visible line at 720p)
+ * plus a tight glow and a wide soft one */
+float2 beam(float d, float lw, float glow)
+{
+    float px = 2.0 / max(resolution.y, 1.0);
+    float w = max(lw, px * 0.9);
+    float core = smoothstep(w * 1.6, 0.0, d);
+    float halo = (exp(-d / (w * 5.0 + 0.003)) * 0.7 + exp(-d * 9.0) * 0.1) * glow;
+    return float2(core, halo);
+}
+
 /* Distance from point to a line through origin with direction d (unit vector) */
 float dist_to_line_dir(float2 p, float2 d, float2 origin)
 {
@@ -124,12 +136,13 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
             float speed = spd * (0.4 + hash11(fi * 13.7) * 0.8) * (1.0 + bass * 0.6);
             float scan_y = (sin(time * speed * 0.5 + phase * 6.28) * 0.5 + 0.5) * 1.6 - 0.8;
             float dist = abs(p.y - scan_y);
-            float core = smoothstep(lwidth * 1.2, 0.0, dist);
-            float halo = exp(-dist * (35.0 - glow * 18.0)) * glow * 0.4;
+            float2 bm = beam(dist, lwidth * 1.2, glow);
+            float core = bm.x;
+            float halo = bm.y;
             float flick = 0.85 + sin(time * 12.0 + fi * 3.0) * 0.15;
             float3 c = line_color(cmode, fi, lc, beat * bass);
             float intensity = 0.6 + bass * 0.4 + beat * bass * 0.5;
-            col += c * (core + halo) * flick * intensity;
+            col += (c * (core * 1.4 + halo) + core * 0.65) * flick * intensity;
             alpha_acc = max(alpha_acc, core + halo * 0.5);
         }
     } else if (mode == 1) {
@@ -141,11 +154,12 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
             float speed = spd * (0.4 + hash11(fi * 13.7) * 0.8) * (1.0 + bass * 0.6);
             float scan_x = (sin(time * speed * 0.5 + phase * 6.28) * 0.5 + 0.5) * 2.0 * aspect - aspect;
             float dist = abs(p.x - scan_x);
-            float core = smoothstep(lwidth * 1.2, 0.0, dist);
-            float halo = exp(-dist * (35.0 - glow * 18.0)) * glow * 0.4;
+            float2 bm = beam(dist, lwidth * 1.2, glow);
+            float core = bm.x;
+            float halo = bm.y;
             float flick = 0.85 + sin(time * 12.0 + fi * 3.0) * 0.15;
             float3 c = line_color(cmode, fi, lc, beat * bass);
-            col += c * (core + halo) * flick * (0.6 + bass * 0.4);
+            col += (c * (core * 1.4 + halo) + core * 0.65) * flick * (0.6 + bass * 0.4);
             alpha_acc = max(alpha_acc, core + halo * 0.5);
         }
     } else if (mode == 2) {
@@ -155,7 +169,7 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
             if (i >= lci) break;
             float fi = (float)i;
             float phase = fi / lc;
-            float ang_base = (phase - 0.5) * 1.2;
+            float ang_base = (phase - 0.5) * 1.9;
             float ang = ang_base + sin(time * spd * 0.4 + fi * 2.1) * 0.3 + bass * 0.15;
             float2 dir = normalize(float2(sin(ang), cos(ang)));
             float2 v = p - src;
@@ -163,12 +177,13 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
             if (along < 0.0) continue;
             float2 perp = v - dir * along;
             float pd = length(perp);
-            float core = smoothstep(lwidth, 0.0, pd);
-            float halo = exp(-pd * (25.0 - glow * 12.0)) * glow * 0.35;
+            float2 bm = beam(pd, lwidth, glow);
+            float core = bm.x;
+            float halo = bm.y;
             float depth_fade = exp(-along * 0.25);
             float flick = 0.9 + hash11(floor(time * 12.0) + fi) * 0.1;
             float3 c = line_color(cmode, fi, lc, beat * bass);
-            col += c * (core + halo) * flick * depth_fade * (0.6 + bass * 0.4);
+            col += (c * (core * 1.4 + halo) + core * 0.65) * flick * depth_fade * (0.6 + bass * 0.4);
             alpha_acc = max(alpha_acc, (core + halo * 0.5) * depth_fade);
         }
     } else if (mode == 3) {
@@ -189,10 +204,11 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
                 float scan_y = scan_pos * 1.6 - 0.8;
                 dist = abs(p.y - scan_y);
             }
-            float core = smoothstep(lwidth * 1.2, 0.0, dist);
-            float halo = exp(-dist * (40.0 - glow * 20.0)) * glow * 0.3;
+            float2 bm = beam(dist, lwidth * 1.2, glow);
+            float core = bm.x;
+            float halo = bm.y;
             float3 c = line_color(cmode, fi, lc, beat * bass);
-            col += c * (core + halo) * (0.6 + bass * 0.4);
+            col += (c * (core * 1.4 + halo) + core * 0.65) * (0.6 + bass * 0.4);
             alpha_acc = max(alpha_acc, core + halo * 0.5);
         }
     } else if (mode == 4) {
@@ -209,12 +225,13 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
             float pd = length(perp);
             /* Width grows with distance */
             float lw_eff = lwidth * (1.0 + along * 0.2);
-            float core = smoothstep(lw_eff, 0.0, pd);
-            float halo = exp(-pd * (25.0 - glow * 12.0)) * glow * 0.35;
+            float2 bm = beam(pd, lw_eff, glow);
+            float core = bm.x;
+            float halo = bm.y;
             float depth_fade = exp(-along * 0.4);
             float pulse = pow(burst_amt, 1.5);
             float3 c = line_color(cmode, fi, lc, beat * bass);
-            col += c * (core + halo) * pulse * depth_fade;
+            col += (c * (core * 1.4 + halo) + core * 0.65) * pulse * depth_fade;
             alpha_acc = max(alpha_acc, (core + halo * 0.5) * pulse * depth_fade);
         }
         /* Center burst point */
@@ -228,10 +245,11 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
         float4 fft = audio_tex.Sample(texSampler, float2(fft_u, 0.125));
         float curve_y = 0.5 + (fft.r * 0.7 + bass * 0.1 - 0.4) * 1.2;
         float dist = abs(uv.y - curve_y);
-        float core = smoothstep(lwidth * 1.5, 0.0, dist);
-        float halo = exp(-dist * (35.0 - glow * 18.0)) * glow * 0.5;
+        float2 bm = beam(dist, lwidth * 1.5, glow);
+        float core = bm.x;
+        float halo = bm.y;
         float3 c = line_color(cmode, 0.0, lc, beat * bass);
-        col += c * (core + halo) * (0.7 + bass * 0.5);
+        col += (c * (core * 1.4 + halo) + core * 0.65) * (0.7 + bass * 0.5);
         alpha_acc = max(alpha_acc, core + halo * 0.6);
         /* Mirror reflection */
         float curve_y2 = 1.0 - curve_y;
@@ -241,6 +259,9 @@ float4 PSLaserScan(VertInOut vert_in) : TARGET
         col += c * (core2 + halo2);
         alpha_acc = max(alpha_acc, (core2 + halo2) * 0.5);
     }
+
+    /* Kick: every beam flares */
+    col *= 1.0 + beat * bass * 0.6;
 
     /* Volumetric haze â€” beams reveal in air */
     if (haze > 0.01) {

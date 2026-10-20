@@ -51,103 +51,68 @@ float2 rotate2d(float2 p, float angle)
     return float2(p.x * c - p.y * s, p.x * s + p.y * c);
 }
 
+float3 palette_ifs(int pid, float t)
+{
+    if (pid == 1) return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 0.3, 0.2) * t + float3(0.0, 0.12, 0.18)));
+    if (pid == 2) return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 0.6, 0.2) * t + float3(0.0, 0.18, 0.32)));
+    if (pid == 3) return 0.5 + 0.5 * cos(6.28318 * (float3(0.55, 1.0, 0.5) * t + float3(0.25, 0.32, 0.18)));
+    if (pid == 4) return 0.5 + 0.5 * cos(6.28318 * (float3(0.6, 1.0, 1.0) * t + float3(0.55, 0.25, 0.1)));
+    if (pid == 5) { float v = 0.2 + 0.8 * t; return float3(v, v, v); }
+    return 0.5 + 0.5 * cos(6.28318 * (float3(1.0, 1.0, 1.0) * t + float3(0.0, 0.33, 0.67)));
+}
+
 float4 PSIfs(VertInOut vert_in) : TARGET
 {
     float2 uv = vert_in.uv;
     float2 p = (uv - 0.5) * 4.0;
-    p.x *= resolution.x / resolution.y;
+    p.x *= resolution.x / max(resolution.y, 1.0);
 
     float drive = max(audio_drive, 0.0);
     float bass = bands.x * drive;
     float lowmid = bands.y * drive;
     float treble = bands.w * drive;
+    float kick = saturate(kick_onset * drive);
 
     int iters = clamp(int(ifs_iterations), 3, 16);
-    float scale = max(ifs_scale, 1.01) + bass * 0.3;
-    float rot = ifs_rotation + treble * 0.2;
+    float scale = max(ifs_scale, 1.01) + bass * 0.25;
+    float rot = ifs_rotation + treble * 0.15;
     float fold_amt = max(ifs_fold, 0.0);
 
-    /* Accumulate color from IFS orbit */
-    float3 color = float3(0.0, 0.0, 0.0);
-    float r_accum = 0.0;
-    float contrib = 1.0;
-
+    /* Orbit traps: the closest the orbit comes to a point and to two
+     * lines gives crisp, glowing fractal edges (the old soft distance
+     * average made a murky haze) */
     float2 z = p;
     float angle_offset = time * 0.2;
+    float trap_pt = 1e9, trap_ln = 1e9, trap_hue = 0.0;
+    float2 trap_c = float2(0.35 * sin(time * 0.3), 0.35 * cos(time * 0.23));
 
     for (int i = 0; i < 16; i++) {
         if (i >= iters) break;
-
-        /* Fold operations */
-        if (fold_amt > 0.0) {
+        if (fold_amt > 0.0)
             z = abs(z) - fold_amt;
-        }
-
-        /* Rotate */
         z = rotate2d(z, rot + angle_offset + float(i) * 0.1);
-
-        /* Scale and translate */
         z = z * scale - float2(scale - 1.0, scale - 1.0) * 0.5;
 
-        /* Accumulate distance for coloring */
-        float d = length(z);
-        r_accum += d * contrib;
-        contrib *= 0.7;
-
-        /* Color contribution from each iteration */
-        float fi = float(i);
-        float hue = frac(fi / float(iters) + time * 0.03 + lowmid * 0.1);
-        float brightness = exp(-d * 0.5) * 0.3;
-
-        float3 iter_col;
-        iter_col.r = abs(hue * 6.0 - 3.0) - 1.0;
-        iter_col.g = 2.0 - abs(hue * 6.0 - 2.0);
-        iter_col.b = 2.0 - abs(hue * 6.0 - 4.0);
-        iter_col = saturate(iter_col);
-
-        color += iter_col * brightness / (1.0 + fi * 0.5);
+        float dp = length(z - trap_c);
+        if (dp < trap_pt) { trap_pt = dp; trap_hue = float(i) / float(iters); }
+        trap_ln = min(trap_ln, min(abs(z.x), abs(z.y)));
     }
 
-    /* Final distance-based shading */
-    float d_final = length(z);
-    float glow = exp(-d_final * 0.3) * 0.5;
+    /* Scale-aware edges: the orbit grows by scale^iters */
+    float k = pow(scale, (float)iters) * 0.02;
+    float lines = exp(-trap_ln / max(k * 0.012, 1e-4));
+    float dots = exp(-trap_pt / max(k * 0.04, 1e-4));
 
-    float hue_final = frac(r_accum * 0.01 + time * 0.02);
-    float3 glow_col;
-    glow_col.r = abs(hue_final * 6.0 - 3.0) - 1.0;
-    glow_col.g = 2.0 - abs(hue_final * 6.0 - 2.0);
-    glow_col.b = 2.0 - abs(hue_final * 6.0 - 4.0);
-    glow_col = saturate(glow_col);
+    float3 c_line = palette_ifs((int)palette_id, frac(trap_hue + time * 0.03 + lowmid * 0.1));
+    float3 c_dot = palette_ifs((int)palette_id, frac(trap_hue + 0.45 + time * 0.03));
+    float3 color = c_line * lines * (1.5 + bass * 0.8) + c_dot * dots * (0.7 + treble * 0.8);
+    color += c_line * 0.05 * exp(-length(p) * 0.6);
 
-    color += glow_col * glow;
+    float beat = pow(saturate(1.0 - beat_phase), 3.0);
+    color *= 1.0 + beat * 0.4 * bass + kick * 0.6;
 
-    /* Beat pulse */
-    float beat = 1.0 - beat_phase;
-    beat = beat * beat * beat;
-    color *= 1.0 + beat * 0.5 * bass;
-
-    /* Tone mapping */
-    color = color / (1.0 + color);
-
-    /* HDR Reinhard polish */
-
-
-    float3 _vjp_c = saturate((color) / (1.0 + (color) * 0.4));
-
-
-    /* Saturation boost */
-
-
-    float _vjp_lum = dot(_vjp_c, float3(0.299, 0.587, 0.114));
-
-
-    _vjp_c = lerp(float3(_vjp_lum, _vjp_lum, _vjp_lum), _vjp_c, 1.18);
-
-
-    _vjp_c = saturate(_vjp_c);
-
-
-    return float4(_vjp_c, max(max(max(_vjp_c.r, _vjp_c.g), _vjp_c.b), 0.0));
+    color = color / (1.0 + color * 0.5);
+    return float4(saturate(color), 1.0);
 }
 
 technique Draw

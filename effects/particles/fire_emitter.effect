@@ -114,9 +114,11 @@ float4 PSFireEmitter(VertInOut vert_in) : TARGET
 
     /* Layered noise for flame shape */
     int oct = clamp((int)flame_detail, 1, 8);
-    float n1 = fbm(float2(x * 4.0, y * 2.5 - t * 1.5), oct);
-    float n2 = fbm(float2(x * 8.0, y * 5.0 - t * 2.5), oct);
-    float n = n1 * 0.7 + n2 * 0.3;
+    /* Domain-warped noise: the warp pulls the flame into tongues */
+    float warp = fbm(float2(x * 3.0, y * 2.0 - t * 1.1), 3) - 0.5;
+    float n1 = fbm(float2(x * 4.0 + warp * 0.9, y * 2.5 - t * 1.5), oct);
+    float n2 = fbm(float2(x * 9.0 + warp * 1.4, y * 5.5 - t * 2.8), oct);
+    float n = n1 * 0.65 + n2 * 0.35;
 
     /* Vertical falloff (flame shape) */
     float flame_mask = smoothstep(0.0, 0.05, y) * smoothstep(h, h * 0.3, y);
@@ -126,28 +128,39 @@ float4 PSFireEmitter(VertInOut vert_in) : TARGET
 
     /* Combine */
     float intensity = n * flame_mask * side * heat_intensity;
-    intensity *= 1.0 + bass_raw * 0.4 + kick * 0.3;
-    intensity = saturate(intensity);
+    intensity *= 1.0 + bass_raw * 0.3;
+    /* Defined flame edges instead of a soft blob; the kick makes the
+     * flame taller (h above), it no longer bleaches it white */
+    intensity = smoothstep(0.18, 0.85, intensity);
 
     /* Heat color from intensity */
-    float heat = saturate(intensity * 1.4);
+    /* Hottest at the base, cooler towards the tips, so the flame keeps
+     * its colours instead of turning into a white sheet */
+    float heat = saturate(intensity * lerp(0.98, 0.5, saturate(y / h)) * (0.85 + kick * 0.12));
     float3 col = palette_fire((int)palette_id, heat);
 
     /* Multiply by intensity to get smooth falloff outside flame */
     col *= smoothstep(0.0, 0.15, intensity);
 
     /* Sparks: small bright dots in upper flame area */
-    float spark_y = saturate(y * 1.4);
-    float spark_seed = hash21(floor(uv * 80.0) + floor(time * 12.0));
-    float spark = step(0.985 - kick * 0.04, spark_seed) * smoothstep(0.2, 0.6, spark_y);
-    col += float3(1.0, 0.85, 0.4) * spark * 0.7;
+    /* Embers: round sparks rising out of the flame and fading with
+     * height (they used to be square pixels all over the frame) */
+    float2 eg = float2(x * 26.0, y * 14.0 - time * (2.2 + bass));
+    float2 ec = floor(eg);
+    float eh = hash21(ec);
+    float2 eo = float2(hash21(ec + 1.7), hash21(ec + 5.3)) * 0.6 + 0.2;
+    eo.x += sin(time * 3.0 + eh * 20.0) * 0.15;
+    float ember = smoothstep(0.16, 0.0, length(frac(eg) - eo))
+        * step(0.86 - kick * 0.1, eh)
+        * smoothstep(0.45, 0.1, abs(x)) * smoothstep(h * 1.5, h * 0.4, y) * smoothstep(0.05, 0.3, y);
+    col += palette_fire((int)palette_id, 0.9) * ember * 1.2;
 
     /* Bottom hot core glow */
-    float core = exp(-y * 4.0) * intensity * 0.4;
+    float core = exp(-y * 6.0) * intensity * 0.25;
     col += palette_fire((int)palette_id, 0.95) * core;
 
     /* Onset flash */
-    col += palette_fire((int)palette_id, 0.85) * onset * 0.18;
+    col += palette_fire((int)palette_id, 0.85) * onset * 0.18 * flame_mask * side;
 
     /* HDR */
     col = col / (1.0 + col * 0.4);

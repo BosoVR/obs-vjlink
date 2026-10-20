@@ -106,11 +106,18 @@ float4 PSCrtSlitField(VertInOut vert_in) : TARGET
     float baseAngle = rotation + time * rotation_speed * 0.16;
     float d = max(line_density, 4.0);
     float lines = slitLayer(uv, d, baseAngle, drive, 0.0);
-    lines += slitLayer(uv, d * 0.55, baseAngle + 1.5708, drive, 17.0) * 0.32;
-    lines += slitLayer(uv, d * 1.8, baseAngle + 0.22, drive, 31.0) * 0.18;
+    lines += slitLayer(uv, d * 0.55, baseAngle + 1.5708, drive, 17.0) * 0.18;
 
     float2 p = (uv - 0.5) * 2.0;
     p.x *= resolution.x / max(resolution.y, 1.0);
+
+    /* Structure: the field lives in a lens-shaped window and a bright
+     * scan band rolls down once per beat (the even full-frame hatch
+     * read as moire noise) */
+    float lens = smoothstep(1.35, 0.3, length(p * float2(0.55, 0.95)));
+    float scan_y = frac(beat_phase + time * 0.05);
+    float band = exp(-pow((uv.y - scan_y) * 7.0, 2.0));
+    lines *= lens * (0.35 + 0.65 * band + beat * bass * 0.4);
     float haze = smoothstep(0.30, 0.95,
         noise2(p * 2.2 + time * 0.10) * 0.65 +
         noise2(p * 7.0 - time * 0.17 + 29.0) * 0.35) * smoke;

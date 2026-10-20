@@ -12,9 +12,9 @@
   "controls": [
     { "param": "main_text", "label": "Main Text", "type": "select", "default": 0, "min": 0, "max": 5, "step": 1, "group": "Main", "basic": true, "advanced": false, "audio_target": null, "save": true, "options": ["BOSO", "VJLINK", "RAVE", "HARDTECHNO", "VOID?", "GATE?"] },
     { "param": "alt_text", "label": "Alt Text", "type": "select", "default": 3, "min": 0, "max": 5, "step": 1, "group": "Main", "basic": true, "advanced": false, "audio_target": null, "save": true, "options": ["BOSO", "VJLINK", "RAVE", "HARDTECHNO", "VOID?", "GATE?"] },
-    { "param": "name_layers", "label": "Name Layers", "type": "float", "default": 7, "min": 1, "max": 8, "step": 1, "group": "Main", "basic": true, "advanced": false, "audio_target": null, "save": true },
+    { "param": "name_layers", "label": "Name Layers", "type": "float", "default": 4, "min": 1, "max": 8, "step": 1, "group": "Main", "basic": true, "advanced": false, "audio_target": null, "save": true },
     { "param": "text_scale", "label": "Text Size", "type": "float", "default": 0.78, "min": 0.25, "max": 2.0, "step": 0.01, "group": "Main", "basic": true, "advanced": false, "audio_target": null, "save": true },
-    { "param": "text_spread", "label": "Depth Spread", "type": "float", "default": 0.72, "min": 0.05, "max": 1.6, "step": 0.01, "group": "Main", "basic": true, "advanced": false, "audio_target": "mid", "save": true },
+    { "param": "text_spread", "label": "Depth Spread", "type": "float", "default": 1.05, "min": 0.05, "max": 1.6, "step": 0.01, "group": "Main", "basic": true, "advanced": false, "audio_target": "mid", "save": true },
     { "param": "drift_speed", "label": "Drift Speed", "type": "float", "default": 1.0, "min": -3, "max": 3, "step": 0.01, "group": "Transform", "basic": true, "advanced": false, "audio_target": "low_mid", "save": true },
     { "param": "rotation_speed", "label": "Rotation Speed", "type": "float", "default": 0.62, "min": -3, "max": 3, "step": 0.01, "group": "Transform", "basic": true, "advanced": false, "audio_target": "mid", "save": true },
     { "param": "line_density", "label": "Line Density", "type": "float", "default": 72, "min": 8, "max": 180, "step": 1, "group": "Transform", "basic": true, "advanced": false, "audio_target": "treble", "save": true },
@@ -40,9 +40,9 @@
   "params": [
     { "id": "main_text", "name": "Main Text", "type": "float", "default": 0, "min": 0, "max": 5, "step": 1 },
     { "id": "alt_text", "name": "Alt Text", "type": "float", "default": 3, "min": 0, "max": 5, "step": 1 },
-    { "id": "name_layers", "name": "Name Layers", "type": "float", "default": 7, "min": 1, "max": 8, "step": 1 },
+    { "id": "name_layers", "name": "Name Layers", "type": "float", "default": 4, "min": 1, "max": 8, "step": 1 },
     { "id": "text_scale", "name": "Text Size", "type": "float", "default": 0.78, "min": 0.25, "max": 2.0, "step": 0.01 },
-    { "id": "text_spread", "name": "Depth Spread", "type": "float", "default": 0.72, "min": 0.05, "max": 1.6, "step": 0.01 },
+    { "id": "text_spread", "name": "Depth Spread", "type": "float", "default": 1.05, "min": 0.05, "max": 1.6, "step": 0.01 },
     { "id": "drift_speed", "name": "Drift Speed", "type": "float", "default": 1.0, "min": -3, "max": 3, "step": 0.01 },
     { "id": "rotation_speed", "name": "Rotation Speed", "type": "float", "default": 0.62, "min": -3, "max": 3, "step": 0.01 },
     { "id": "line_density", "name": "Line Density", "type": "float", "default": 72, "min": 8, "max": 180, "step": 1 },

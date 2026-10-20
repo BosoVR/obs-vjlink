@@ -179,12 +179,17 @@ float4 PSPixelSort(VertInOut vert_in) : TARGET
     float3 color_accum = original.rgb;
     float weight_accum = 1.0;
 
-    int steps = min(int(local_len * max(resolution.x, resolution.y)), 48);
+    /* 48 samples spread over the whole streak length: one pixel per step
+     * capped every streak at 48 px, so sort_length 0.3 (a third of the
+     * frame) looked like a few pixels of blur */
+    float len_px = local_len * max(resolution.x, resolution.y);
+    int steps = clamp(int(len_px), 1, 48);
+    float stride = max(len_px / 48.0, 1.0);
 
     for (int i = 1; i <= 48; i++) {
         if (i > steps) break;
         float t = float(i) / float(steps);
-        float2 sample_uv = uv + sort_dir * float(i);
+        float2 sample_uv = uv + sort_dir * float(i) * stride;
         if (sample_uv.x < 0.0 || sample_uv.x > 1.0 ||
             sample_uv.y < 0.0 || sample_uv.y > 1.0) break;
         float4 s = image.Sample(texSampler, sample_uv);
@@ -197,7 +202,7 @@ float4 PSPixelSort(VertInOut vert_in) : TARGET
     }
 
     float3 avg_streak = color_accum / weight_accum;
-    float3 result = lerp(sorted_color.rgb, avg_streak, 0.4);
+    float3 result = lerp(sorted_color.rgb, avg_streak, 0.15);
 
     /* Chromatic separation */
     float chroma_shift = (bass + transient) * 0.003;
