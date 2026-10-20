@@ -117,7 +117,7 @@ static void load_config(void)
 
 /* About text */
 static const char *g_about_text =
-	"OBS-VJLink v1.5.0\r\n"
+	"OBS-VJLink v2.0.0\r\n"
 	"Audio-reactive VJ system for OBS Studio\r\n"
 	"\r\n"
 	"Built for live VJ sets, hardtechno/industrial LED walls,\r\n"

@@ -4,7 +4,7 @@ Dokumentation aller Releases. Neueste zuerst.
 
 | Version | Datum       | Highlight                                                          |
 |---------|-------------|--------------------------------------------------------------------|
-| [v1.6.0](v1.6.0.md) | 2026-10-20 | Control desk UI, Band FX controls, effect check (unreleased) |
+| [v2.0.0](v2.0.0.md) | 2026-10-20 | Major update: control desk UI, Band FX controls, effect check |
 | [v1.5.0](v1.5.0.md) | 2026-07-03 | OBS plugin refresh, Screen Ring split, safer state save |
 | [v1.4.0](v1.4.0.md) | 2026-05-17 | Full UI/settings overhaul, true 3D mesh path, effect automation |
 | [v1.3.3](v1.3.3.md) | 2026-04-30 | Effect Polish + Custom Text + bg_disable + STOP ALL Button |

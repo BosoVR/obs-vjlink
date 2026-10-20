@@ -356,7 +356,8 @@ static bool test_band_fx_fades_with_its_trigger(void)
 	CHECK(vjlink_band_fx_opacity(0.25f, false) == 0.5f, "half way down the tail it is half visible");
 	CHECK(vjlink_band_fx_opacity(0.8f, false) == 1.0f, "a real hit shows the effect fully");
 	CHECK(vjlink_band_fx_opacity(0.0f, true) == 1.0f, "continuous visuals stay on");
-	CHECK(vjlink_band_fx_opacity(0.0f / 0.0f, false) == 0.0f, "NaN draws nothing");
+	volatile float zero = 0.0f;
+	CHECK(vjlink_band_fx_opacity(zero / zero, false) == 0.0f, "NaN draws nothing");
 	return true;
 }
 
