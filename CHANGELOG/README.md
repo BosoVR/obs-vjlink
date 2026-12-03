@@ -4,6 +4,7 @@ Dokumentation aller Releases. Neueste zuerst.
 
 | Version | Datum       | Highlight                                                          |
 |---------|-------------|--------------------------------------------------------------------|
+| [v2.1.0](v2.1.0.md) | 2026-12-03 | OBS Studio 33 compatibility update |
 | [v2.0.0](v2.0.0.md) | 2026-10-20 | Major update: control desk UI, Band FX controls, effect check |
 | [v1.5.0](v1.5.0.md) | 2026-07-03 | OBS plugin refresh, Screen Ring split, safer state save |
 | [v1.4.0](v1.4.0.md) | 2026-05-17 | Full UI/settings overhaul, true 3D mesh path, effect automation |

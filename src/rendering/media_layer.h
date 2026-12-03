@@ -4,7 +4,7 @@
 #include "vjlink_context.h"
 #include <obs-module.h>
 #include <graphics/graphics.h>
-#include <graphics/image-file.h>
+#include "obs_image.h"
 #include <stdbool.h>
 
 #ifdef __cplusplus
@@ -23,7 +23,7 @@ enum vjlink_media_trigger_mode {
 
 /* A single media layer (image/GIF overlay) */
 struct vjlink_media_layer {
-	gs_image_file_t  image;
+	vjlink_image_t  image;
 	char             path[512];
 	bool             loaded;
 	bool             enabled;

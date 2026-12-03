@@ -1,6 +1,7 @@
 #include <obs-module.h>
 #include <string.h>
 #include "vjlink_context.h"
+#include "vjlink_version.h"
 #include "rendering/effect_system.h"
 #include "presets/preset_manager.h"
 #include "controls/hotkey_manager.h"
@@ -22,7 +23,7 @@ extern struct obs_source_info vjlink_videowall_source_info;
 bool obs_module_load(void)
 {
 	blog(LOG_INFO, "[VJLink] Loading OBS-VJLink v%s (build %s %s)",
-	     "2.0.0", __DATE__, __TIME__);
+	     VJLINK_VERSION, __DATE__, __TIME__);
 
 	/* Initialize global context */
 	if (!vjlink_context_init()) {

@@ -39,8 +39,8 @@ Hey, I'm **Boso** (BosoVR on VRChat) - DJ and visual artist. You can find my mix
 
 ## Quick Start
 
-1. Download the latest release ZIP from [Releases](https://github.com/vjlink/obs-vjlink/releases)
-2. Extract into your OBS Studio directory (merge the `obs-plugins` and `data` folders)
+1. Download the Windows x64 ZIP for your OBS major version (`obs33` or `obs32`) from [Releases](https://github.com/BosoVR/obs-vjlink/releases).
+2. With OBS closed, extract the ZIP into your OBS Studio directory and merge its `obs-plugins` and `data` folders.
 3. Restart OBS Studio
 4. Add **VJLink Audio Analyzer** filter to your Desktop Audio source
 5. Add **VJLink Compositor** as a source in your scene

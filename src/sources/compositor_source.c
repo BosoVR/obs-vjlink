@@ -3,6 +3,7 @@
 #include "rendering/compositor.h"
 #include "rendering/effect_system.h"
 #include "rendering/media_layer.h"
+#include "rendering/obs_image.h"
 #include "controls/osc_sender.h"
 #include "controls/source_trigger.h"
 #include "audio/audio_texture.h"
@@ -46,9 +47,9 @@ struct vjlink_compositor_data {
 	char                       logo_path2[512];
 	char                       logo_path3[512];
 	char                       logo_mesh_path[512];
-	gs_image_file_t            logo_image;
-	gs_image_file_t            logo_image2;
-	gs_image_file_t            logo_image3;
+	vjlink_image_t            logo_image;
+	vjlink_image_t            logo_image2;
+	vjlink_image_t            logo_image3;
 	bool                       logo_loaded;
 	bool                       logo_loaded2;
 	bool                       logo_loaded3;
@@ -64,7 +65,7 @@ struct vjlink_compositor_data {
 	volatile bool              logo_worker_done;
 	int                        logo_worker_slot;
 	char                       logo_worker_path[512];
-	gs_image_file_t            logo_worker_img;
+	vjlink_image_t            logo_worker_img;
 
 	/* Media layers and source triggers */
 	struct vjlink_media_layers    media_layers;
@@ -225,17 +226,17 @@ static void vjlink_compositor_destroy(void *data)
 	}
 
 	obs_enter_graphics();
-	gs_image_file_free(&comp->logo_worker_img);
+	vjlink_image_free(&comp->logo_worker_img);
 	if (comp->logo_loaded) {
-		gs_image_file_free(&comp->logo_image);
+		vjlink_image_free(&comp->logo_image);
 		comp->logo_loaded = false;
 	}
 	if (comp->logo_loaded2) {
-		gs_image_file_free(&comp->logo_image2);
+		vjlink_image_free(&comp->logo_image2);
 		comp->logo_loaded2 = false;
 	}
 	if (comp->logo_loaded3) {
-		gs_image_file_free(&comp->logo_image3);
+		vjlink_image_free(&comp->logo_image3);
 		comp->logo_loaded3 = false;
 	}
 	vjlink_media_layers_destroy(&comp->media_layers);
@@ -524,7 +525,7 @@ static void *logo_decode_thread(void *data)
 {
 	struct vjlink_compositor_data *comp = data;
 	os_set_thread_name("vjlink-logo-decode");
-	gs_image_file_init(&comp->logo_worker_img, comp->logo_worker_path);
+	vjlink_image_init(&comp->logo_worker_img, comp->logo_worker_path);
 	os_atomic_set_bool(&comp->logo_worker_done, true);
 	return NULL;
 }
@@ -605,7 +606,7 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 	/* Load/reload logo images (3 slots) */
 	{
 		char *paths[3] = { comp->logo_path, comp->logo_path2, comp->logo_path3 };
-		gs_image_file_t *images[3] = {
+		vjlink_image_t *images[3] = {
 			&comp->logo_image, &comp->logo_image2, &comp->logo_image3
 		};
 		bool *loaded[3] = {
@@ -634,14 +635,14 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 					blog(LOG_WARNING,
 					     "[VJLink] Failed to load logo %d: %s",
 					     li + 1, paths[li]);
-				gs_image_file_free(&comp->logo_worker_img);
+				vjlink_image_free(&comp->logo_worker_img);
 			} else {
 				if (*loaded[li]) {
-					gs_image_file_free(images[li]);
+					vjlink_image_free(images[li]);
 					*ctx_tex[li] = NULL;
 				}
 				*images[li] = comp->logo_worker_img;
-				gs_image_file_init_texture(images[li]);
+				vjlink_image_init_texture(images[li]);
 				*loaded[li] = true;
 				blog(LOG_INFO, "[VJLink] Logo %d loaded: %s",
 				     li + 1, paths[li]);
@@ -657,7 +658,7 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 			if (!paths[li][0]) {
 				/* Logo removed */
 				if (*loaded[li]) {
-					gs_image_file_free(images[li]);
+					vjlink_image_free(images[li]);
 					*loaded[li] = false;
 					*ctx_tex[li] = NULL;
 				}
@@ -759,10 +760,10 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 	}
 
 	/* Update logo textures for GIF animation + sync to context (3 slots).
-	 * gs_image_file_tick() takes elapsed *nanoseconds* (uint64); the
+	 * vjlink_image_tick() takes elapsed *nanoseconds* (uint64); the
 	 * former 0.016667f argument truncated to 0 and GIFs never moved. */
 	{
-		gs_image_file_t *images[3] = {
+		vjlink_image_t *images[3] = {
 			&comp->logo_image, &comp->logo_image2, &comp->logo_image3
 		};
 		bool loaded[3] = {
@@ -773,8 +774,8 @@ static void vjlink_compositor_video_render(void *data, gs_effect_t *obs_effect)
 		};
 		for (int li = 0; li < 3; li++) {
 			if (loaded[li]) {
-				if (anim_ns && gs_image_file_tick(images[li], anim_ns))
-					gs_image_file_update_texture(images[li]);
+				if (anim_ns && vjlink_image_tick(images[li], anim_ns))
+					vjlink_image_update_texture(images[li]);
 				*ctx_tex[li] = images[li]->texture;
 			}
 		}

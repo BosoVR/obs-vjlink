@@ -35,7 +35,7 @@ void vjlink_media_layers_destroy(struct vjlink_media_layers *ml)
 	for (int i = 0; i < VJLINK_MAX_MEDIA_LAYERS; i++) {
 		if (ml->layers[i].loaded) {
 			obs_enter_graphics();
-			gs_image_file_free(&ml->layers[i].image);
+			vjlink_image_free(&ml->layers[i].image);
 			obs_leave_graphics();
 			ml->layers[i].loaded = false;
 		}
@@ -80,15 +80,15 @@ void vjlink_media_layer_set(struct vjlink_media_layers *ml, int index,
 	 * against the render thread reading layer->image every frame.
 	 */
 	bool changed = !layer->loaded || strcmp(layer->path, path) != 0;
-	gs_image_file_t fresh;
+	vjlink_image_t fresh;
 	bool have_fresh = false;
 
 	if (changed && path[0]) {
 		memset(&fresh, 0, sizeof(fresh));
-		gs_image_file_init(&fresh, path);
+		vjlink_image_init(&fresh, path);
 		have_fresh = fresh.loaded;
 		if (!have_fresh) {
-			gs_image_file_free(&fresh);
+			vjlink_image_free(&fresh);
 			blog(LOG_WARNING, "[VJLink] Failed to load media: %s", path);
 		}
 	}
@@ -96,12 +96,12 @@ void vjlink_media_layer_set(struct vjlink_media_layers *ml, int index,
 	if (changed) {
 		obs_enter_graphics();
 		if (layer->loaded) {
-			gs_image_file_free(&layer->image);
+			vjlink_image_free(&layer->image);
 			layer->loaded = false;
 		}
 		if (have_fresh) {
 			layer->image = fresh;
-			gs_image_file_init_texture(&layer->image);
+			vjlink_image_init_texture(&layer->image);
 			layer->loaded = true;
 			layer->enabled = true;
 		}
@@ -130,7 +130,7 @@ void vjlink_media_layer_clear(struct vjlink_media_layers *ml, int index)
 
 	obs_enter_graphics();
 	if (layer->loaded) {
-		gs_image_file_free(&layer->image);
+		vjlink_image_free(&layer->image);
 		layer->loaded = false;
 	}
 	obs_leave_graphics();
@@ -228,10 +228,10 @@ static bool render_media_layers_internal(struct vjlink_media_layers *ml,
 		if (!layer->enabled || !layer->loaded)
 			continue;
 
-		/* Update GIF animation. gs_image_file_tick() takes elapsed
+		/* Update GIF animation. vjlink_image_tick() takes elapsed
 		 * nanoseconds; the former 0.016667f truncated to 0. */
-		if (elapsed_ns && gs_image_file_tick(&layer->image, elapsed_ns))
-			gs_image_file_update_texture(&layer->image);
+		if (elapsed_ns && vjlink_image_tick(&layer->image, elapsed_ns))
+			vjlink_image_update_texture(&layer->image);
 
 		/* Compute audio-reactive opacity */
 		layer->current_opacity = compute_media_opacity(layer);

@@ -8,17 +8,25 @@ on:
     branches: [main, master]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
-  OBS_VERSION: "32.1.2"
-  PLUGIN_NAME: "obs-vjlink"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   build-windows:
-    name: Build (Windows x64)
+    name: Build (Windows x64, OBS ${{ matrix.obs_version }})
     runs-on: windows-2022
+    strategy:
+      matrix:
+        include:
+          - obs_version: '32.0.4'
+            obs_major: '32'
+          - obs_version: '33.0.3'
+            obs_major: '33'
+    env:
+      OBS_VERSION: ${{ matrix.obs_version }}
+      OBS_MAJOR: ${{ matrix.obs_major }}
 
     steps:
       - name: Checkout
@@ -171,43 +179,43 @@ jobs:
 
       - name: Package
         run: |
-          New-Item -ItemType Directory -Path release/${{ env.PLUGIN_NAME }}/obs-plugins/64bit -Force
-          New-Item -ItemType Directory -Path release/${{ env.PLUGIN_NAME }}/data/obs-plugins/${{ env.PLUGIN_NAME }} -Force
-
-          # Copy DLL
-          $dll = Get-ChildItem -Path build -Recurse -Filter "${{ env.PLUGIN_NAME }}.dll" | Select-Object -First 1
-          if ($dll) {
-            Copy-Item $dll.FullName -Destination release/${{ env.PLUGIN_NAME }}/obs-plugins/64bit/
+          cmake --install build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = $env:GITHUB_SHA
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $version = $env:GITHUB_REF_NAME -replace '[\\/:*?"<>|]', '-'
           }
-
-          # Copy data files
-          Copy-Item -Path effects -Destination release/${{ env.PLUGIN_NAME }}/data/obs-plugins/${{ env.PLUGIN_NAME }}/effects -Recurse
-          Copy-Item -Path effects_meta -Destination release/${{ env.PLUGIN_NAME }}/data/obs-plugins/${{ env.PLUGIN_NAME }}/effects_meta -Recurse
-          Copy-Item -Path presets -Destination release/${{ env.PLUGIN_NAME }}/data/obs-plugins/${{ env.PLUGIN_NAME }}/presets -Recurse
-          Copy-Item -Path data/* -Destination release/${{ env.PLUGIN_NAME }}/data/obs-plugins/${{ env.PLUGIN_NAME }}/ -Recurse
-          if (Test-Path web-ui) {
-            Copy-Item -Path web-ui -Destination release/${{ env.PLUGIN_NAME }}/data/obs-plugins/${{ env.PLUGIN_NAME }}/web-ui -Recurse
-          }
-
-          # Create ZIP
-          $packageVersion = "${{ github.ref_name }}"
-          if (!$packageVersion -or $packageVersion -in @("main", "master")) {
-            $packageVersion = "${{ github.sha }}"
-          }
-          # PR builds have ref_name "<n>/merge"; a "/" in the file name
-          # made Compress-Archive fail. Tags (v1.2.3) are unchanged.
-          $packageVersion = $packageVersion -replace '[\\/:*?"<>|]', '-'
-          Compress-Archive -Path release/${{ env.PLUGIN_NAME }}/* -DestinationPath "OBS-VJLink-$packageVersion-win64.zip"
+          $zip = Join-Path $env:GITHUB_WORKSPACE "OBS-VJLink-$version-win64-obs$env:OBS_MAJOR.zip"
+          cmake -E chdir build/install cmake -E tar cf "$zip" --format=zip obs-plugins data
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.PLUGIN_NAME }}-win64
-          path: release/${{ env.PLUGIN_NAME }}/
+          name: obs-vjlink-win64-obs${{ matrix.obs_major }}
+          path: OBS-VJLink-*-win64-obs${{ matrix.obs_major }}.zip
+          if-no-files-found: error
 
-      - name: Upload Release Asset
-        if: startsWith(github.ref, 'refs/tags/v')
+  publish-release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-windows
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download both Windows packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: obs-vjlink-win64-obs*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish release and assets
         uses: softprops/action-gh-release@v2
         with:
           body_path: CHANGELOG/${{ github.ref_name }}.md
-          files: OBS-VJLink-${{ github.ref_name }}-win64.zip
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/OBS-VJLink-${{ github.ref_name }}-win64-obs32.zip
+            release-assets/OBS-VJLink-${{ github.ref_name }}-win64-obs33.zip

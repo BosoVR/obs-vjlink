@@ -1,5 +1,6 @@
 #include "tools_menu.h"
 #include "http_server.h"
+#include "vjlink_version.h"
 #include <obs-module.h>
 #include <util/platform.h>
 #include <stdio.h>
@@ -117,7 +118,7 @@ static void load_config(void)
 
 /* About text */
 static const char *g_about_text =
-	"OBS-VJLink v2.0.0\r\n"
+	"OBS-VJLink v" VJLINK_VERSION "\r\n"
 	"Audio-reactive VJ system for OBS Studio\r\n"
 	"\r\n"
 	"Built for live VJ sets, hardtechno/industrial LED walls,\r\n"

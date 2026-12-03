@@ -4,7 +4,7 @@
 #include "presets/cjson/cJSON.h"
 #include <obs-module.h>
 #include <graphics/matrix4.h>
-#include <graphics/image-file.h>
+#include "obs_image.h"
 #include <util/dstr.h>
 #include <util/platform.h>
 #include <string.h>
@@ -28,13 +28,13 @@ static bool g_initialized = false;
 
 /* 1x1 fallback texture so unbound texture2d params don't block draws */
 static gs_texture_t *g_fallback_tex = NULL;
-static gs_image_file_t g_halo_font_image;
+static vjlink_image_t g_halo_font_image;
 static bool g_halo_font_attempted = false;
-static gs_image_file_t g_halo_damage_image;
+static vjlink_image_t g_halo_damage_image;
 static bool g_halo_damage_attempted = false;
-static gs_image_file_t g_halo_motion_image;
+static vjlink_image_t g_halo_motion_image;
 static bool g_halo_motion_attempted = false;
-static gs_image_file_t g_code_font_image;
+static vjlink_image_t g_code_font_image;
 static bool g_code_font_attempted = false;
 
 static gs_texture_t *halo_font_texture(void)
@@ -43,9 +43,9 @@ static gs_texture_t *halo_font_texture(void)
 		g_halo_font_attempted = true;
 		char *path = obs_module_file("effects/assets/halo_serif_atlas.png");
 		if (path) {
-			gs_image_file_init(&g_halo_font_image, path);
+			vjlink_image_init(&g_halo_font_image, path);
 			if (g_halo_font_image.loaded)
-				gs_image_file_init_texture(&g_halo_font_image);
+				vjlink_image_init_texture(&g_halo_font_image);
 			blog(g_halo_font_image.texture ? LOG_INFO : LOG_WARNING,
 			     "[VJLink] Halo font atlas %s: decoded=%d gpu=%d",
 			     path, g_halo_font_image.loaded != 0,
@@ -66,9 +66,9 @@ static gs_texture_t *code_font_texture(void)
 		g_code_font_attempted = true;
 		char *path = obs_module_file("effects/assets/code_mono_atlas.png");
 		if (path) {
-			gs_image_file_init(&g_code_font_image, path);
+			vjlink_image_init(&g_code_font_image, path);
 			if (g_code_font_image.loaded)
-				gs_image_file_init_texture(&g_code_font_image);
+				vjlink_image_init_texture(&g_code_font_image);
 			blog(g_code_font_image.texture ? LOG_INFO : LOG_WARNING,
 			     "[VJLink] Code font atlas %s: decoded=%d gpu=%d",
 			     path, g_code_font_image.loaded != 0,
@@ -87,9 +87,9 @@ static gs_texture_t *halo_damage_texture(void)
 		g_halo_damage_attempted = true;
 		char *path = obs_module_file("effects/assets/halo_damage.png");
 		if (path) {
-			gs_image_file_init(&g_halo_damage_image, path);
+			vjlink_image_init(&g_halo_damage_image, path);
 			if (g_halo_damage_image.loaded)
-				gs_image_file_init_texture(&g_halo_damage_image);
+				vjlink_image_init_texture(&g_halo_damage_image);
 			blog(g_halo_damage_image.texture ? LOG_INFO : LOG_WARNING,
 			     "[VJLink] Halo damage atlas %s: decoded=%d gpu=%d",
 			     path, g_halo_damage_image.loaded != 0,
@@ -108,9 +108,9 @@ static gs_texture_t *halo_motion_texture(void)
 		g_halo_motion_attempted = true;
 		char *path = obs_module_file("effects/assets/halo_motion_atlas.png");
 		if (path) {
-			gs_image_file_init(&g_halo_motion_image, path);
+			vjlink_image_init(&g_halo_motion_image, path);
 			if (g_halo_motion_image.loaded)
-				gs_image_file_init_texture(&g_halo_motion_image);
+				vjlink_image_init_texture(&g_halo_motion_image);
 			blog(g_halo_motion_image.texture ? LOG_INFO : LOG_WARNING,
 			     "[VJLink] Halo motion atlas %s: decoded=%d gpu=%d",
 			     path, g_halo_motion_image.loaded != 0,
